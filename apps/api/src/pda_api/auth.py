@@ -135,7 +135,7 @@ def _emit_auth_audit_write_failed(
             updates["request_id"] = resolved_request
     try:
         if updates:
-            with trace_scope(**updates):
+            with trace_scope(None, **updates):
                 emit_audit_write_failed(
                     domain="auth", action=action, denied=denied, stage=stage
                 )

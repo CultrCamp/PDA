@@ -72,7 +72,7 @@ def _safe_slot_reason(reason: object, default: str = "unknown") -> str:
 
 
 def _safe_slot_state(state: object) -> str:
-    if state in ("idle", "active", "unknown"):
+    if isinstance(state, str) and state in ("idle", "active", "unknown"):
         return state
     return "unknown"
 
