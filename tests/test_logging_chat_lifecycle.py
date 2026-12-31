@@ -18,6 +18,7 @@ from collections.abc import AsyncGenerator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -38,6 +39,8 @@ from pda_agent_runtime.main_agent import (
     CHAT_VOICE_EVENT,
     ChatTurnLifecycle,
     MainAgent,
+    render_worker_turn_metrics,
+    reset_worker_turn_metrics,
 )
 from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_logging
 from pda_logging.context import clear_trace, trace_scope
@@ -797,3 +800,86 @@ def test_cancel_confirmation_failure_uses_distinct_reason_code(
     assert failed.fields["failure_stage"] == "persist"
     assert failed.fields["reason"] == "cancel_confirmation_failed"
     assert failed.fields["cancelled"] is False
+
+
+def test_worker_reports_persisted_queue_wait_ms(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _stream = capture
+    claim = _running_claim()
+    claim = replace(
+        claim,
+        turn=claim.turn.model_copy(
+            update={
+                "created_at": datetime.now(UTC) - timedelta(milliseconds=250)
+            }
+        ),
+    )
+    store = _FakeStore(claim_result=claim, history=[("user", "synthetic")])
+    provider = MockLLMProvider(model="mock-text", deltas=("reply",))
+    worker = _worker(tmp_path, uuid4(), store, provider)
+
+    assert asyncio.run(worker.tick()) is True
+
+    started = sink.find(event=CHAT_TURN_STARTED_EVENT)[0]
+    assert started.fields["queue_wait_ms"] >= 200
+    terminal = _terminal_events(sink)[0]
+    assert terminal.fields["queue_wait_ms"] == started.fields["queue_wait_ms"]
+
+
+def test_worker_lease_lost_emits_structured_safe_event(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _stream = capture
+    claim = _running_claim()
+    store = _FailingFinishStore(claim_result=claim, history=[("user", "synthetic")])
+    provider = MockLLMProvider(model="mock-text", deltas=("reply",))
+    worker = _worker(tmp_path, uuid4(), store, provider)
+
+    with pytest.raises(ChatUnavailable):
+        asyncio.run(worker.tick())
+
+    events = sink.find(event="chat.worker.lease_lost")
+    assert len(events) == 1
+    event = events[0]
+    assert event.component == "chat"
+    assert event.outcome == "failed"
+    assert event.reason == "unavailable"
+    assert event.fields["stage"] == "persist"
+    assert event.fields["reason"] == "unavailable"
+    assert event.trace is not None
+    assert event.trace.get("turn_id") == str(claim.turn.id)
+
+
+def test_worker_turn_metrics_use_bounded_enum_labels(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    reset_worker_turn_metrics()
+    try:
+        claim = _running_claim()
+        store = _FakeStore(claim_result=claim, history=[("user", "synthetic")])
+        provider = _ErrorProvider(LLMRateLimited("synthetic secret"))
+        worker = _worker(tmp_path, uuid4(), store, provider)
+
+        assert asyncio.run(worker.tick()) is True
+
+        metrics = render_worker_turn_metrics()
+        assert (
+            'pda_worker_turns_total{outcome="failed",stage="llm"} 1'
+            in metrics
+        )
+        assert (
+            'pda_worker_turn_duration_seconds_count{outcome="failed",stage="llm"} 1'
+            in metrics
+        )
+        assert (
+            'pda_worker_turn_duration_seconds_sum{outcome="failed",stage="llm"}'
+            in metrics
+        )
+        assert str(claim.turn.id) not in metrics
+        assert str(claim.request_id) not in metrics
+    finally:
+        reset_worker_turn_metrics()

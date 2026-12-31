@@ -53,6 +53,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import threading
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from typing import Any, Self
@@ -75,6 +76,8 @@ __all__ = [
     "DEFAULT_QUIET_ROUTES",
     "RequestLoggingMiddleware",
     "isolate_uvicorn_loggers",
+    "render_http_metrics",
+    "reset_http_metrics",
     "restore_uvicorn_loggers",
 ]
 
@@ -131,6 +134,102 @@ _STATUS_REASONS: dict[int, str] = {
     503: "unavailable",
     504: "timeout",
 }
+
+# Bounded-enum HTTP metric families (LOG-21 / #270 AC6). Labels are limited to
+# the allowlisted method, the server-defined route template or "<unmatched>",
+# and the bounded outcome set {"ok", "denied", "failed"}. Raw paths, query
+# strings, user IDs and request IDs are never used as labels.
+_HTTP_METRIC_LOCK = threading.Lock()
+_HTTP_REQUEST_COUNTS: dict[tuple[str, str, str], int] = {}
+_HTTP_REQUEST_DURATION_SUM: dict[tuple[str, str, str], float] = {}
+_HTTP_REQUEST_DURATION_COUNT: dict[tuple[str, str, str], int] = {}
+_HTTP_METRIC_OUTCOMES = frozenset({"ok", "denied", "failed"})
+
+
+def _metric_label(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+
+
+def _record_http_metric(
+    method: str,
+    route: str,
+    outcome: str,
+    duration_ms: int,
+) -> None:
+    safe_method = method if method in _SAFE_METHODS else "OTHER"
+    safe_route = str(route) if route else _UNMATCHED_ROUTE
+    safe_outcome = outcome if outcome in _HTTP_METRIC_OUTCOMES else "failed"
+    key = (safe_method, safe_route, safe_outcome)
+    seconds = max(0, int(duration_ms)) / 1000.0
+    try:
+        with _HTTP_METRIC_LOCK:
+            _HTTP_REQUEST_COUNTS[key] = _HTTP_REQUEST_COUNTS.get(key, 0) + 1
+            _HTTP_REQUEST_DURATION_SUM[key] = (
+                _HTTP_REQUEST_DURATION_SUM.get(key, 0.0) + seconds
+            )
+            _HTTP_REQUEST_DURATION_COUNT[key] = (
+                _HTTP_REQUEST_DURATION_COUNT.get(key, 0) + 1
+            )
+    except Exception:  # noqa: BLE001 - metrics must never break requests
+        return
+
+
+def reset_http_metrics() -> None:
+    """Clear the bounded-enum HTTP metric registry (for tests)."""
+
+    with _HTTP_METRIC_LOCK:
+        _HTTP_REQUEST_COUNTS.clear()
+        _HTTP_REQUEST_DURATION_SUM.clear()
+        _HTTP_REQUEST_DURATION_COUNT.clear()
+
+
+def render_http_metrics() -> str:
+    """Render bounded-enum HTTP request and duration metric families."""
+
+    with _HTTP_METRIC_LOCK:
+        keys = sorted(_HTTP_REQUEST_COUNTS)
+        counts = dict(_HTTP_REQUEST_COUNTS)
+        sums = dict(_HTTP_REQUEST_DURATION_SUM)
+        duration_counts = dict(_HTTP_REQUEST_DURATION_COUNT)
+    lines = [
+        "# HELP pda_http_requests_total Total HTTP requests by method, route template and outcome.",
+        "# TYPE pda_http_requests_total counter",
+    ]
+    for key in keys:
+        method, route, outcome = key
+        labels = (
+            f'method="{_metric_label(method)}",'
+            f'route="{_metric_label(route)}",'
+            f'outcome="{_metric_label(outcome)}"'
+        )
+        lines.append(f"pda_http_requests_total{{{labels}}} {counts[key]}")
+    lines.extend(
+        [
+            "# HELP pda_http_request_duration_seconds HTTP request duration in seconds by method, route template and outcome.",
+            "# TYPE pda_http_request_duration_seconds summary",
+        ]
+    )
+    for key in keys:
+        method, route, outcome = key
+        labels = (
+            f'method="{_metric_label(method)}",'
+            f'route="{_metric_label(route)}",'
+            f'outcome="{_metric_label(outcome)}"'
+        )
+        lines.append(
+            f"pda_http_request_duration_seconds_sum{{{labels}}} "
+            f"{sums.get(key, 0.0):.6f}"
+        )
+        lines.append(
+            f"pda_http_request_duration_seconds_count{{{labels}}} "
+            f"{duration_counts.get(key, 0)}"
+        )
+    return "\n".join(lines) + "\n"
 
 
 class _SafeRouteTemplate(str):
@@ -361,9 +460,10 @@ class RequestLoggingMiddleware:
                 duration_ms = timer.stop()
                 error_class, reason = classify_exception(exc)
                 final_status = status_code if status_code is not None else 500
+                route = _route_template(scope)
                 _emit_request_event(
                     method=method,
-                    route=_route_template(scope),
+                    route=route,
                     status_code=final_status,
                     duration_ms=duration_ms,
                     level="error",
@@ -371,6 +471,7 @@ class RequestLoggingMiddleware:
                     reason=reason,
                     error_class=error_class,
                 )
+                _record_http_metric(method, route, "failed", duration_ms)
                 raise
 
             duration_ms = timer.stop()
@@ -388,6 +489,7 @@ class RequestLoggingMiddleware:
                 outcome=outcome,
                 reason=reason,
             )
+            _record_http_metric(method, route, outcome, duration_ms)
 
 
 class _DropUvicornAccessLogFilter(logging.Filter):

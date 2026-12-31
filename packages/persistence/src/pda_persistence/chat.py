@@ -112,6 +112,7 @@ class Turn(BaseModel):
     trace_id: UUID
     version: int
     character_generation_id: UUID | None = None
+    created_at: datetime | None = None
 
 
 class ActiveSnapshot(BaseModel):

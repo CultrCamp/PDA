@@ -60,7 +60,15 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
-from pda_logging import LoggingRuntimeConfig, configure_logging
+from pda_logging import (
+    ContentCaptureConfig,
+    ContentCapturePolicy,
+    ContentFileSink,
+    LoggingRuntimeConfig,
+    configure_logging,
+    emit,
+    open_content_file_sink,
+)
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
@@ -186,6 +194,43 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
+
+
+def build_content_capture(
+    config: ServerEnvConfig,
+) -> tuple[ContentCapturePolicy, ContentFileSink | None]:
+    """Build the content-capture policy and isolated sink for production boot.
+
+    The isolated content sink is opened only when at least one content toggle
+    (including ``chat_logging``) is enabled. When no toggle is enabled the
+    policy is still returned with no sink so callers can pass it uniformly.
+    """
+
+    logging_config = config.resolved_logging
+    capture_config = ContentCaptureConfig(
+        chat_logging=logging_config.chat_logging,
+        log_user_messages=logging_config.log_user_messages,
+        log_assistant_responses=logging_config.log_assistant_responses,
+        log_tool_io=logging_config.log_tool_io,
+        tool_io_scope=logging_config.tool_io_scope,
+        log_raw_model_jsonc=logging_config.log_raw_model_jsonc,
+        log_stream_frames=logging_config.log_stream_frames,
+        log_network_metadata=logging_config.log_network_metadata,
+        content_file=logging_config.content_file,
+        operational_log_file=logging_config.file,
+    )
+    sink: ContentFileSink | None = None
+    content_path = capture_config.resolve_content_file()
+    if content_path is not None:
+        sink = open_content_file_sink(
+            content_path,
+            max_bytes=logging_config.max_bytes,
+            backup_count=logging_config.backup_count,
+            retention_days=logging_config.retention_days,
+            operational_emit=emit,
+        )
+    policy = ContentCapturePolicy(capture_config, sink, operational_emit=emit)
+    return policy, sink
 
 # Server-owned specialist tool classes and result allowlists (FR-11/FR-16).
 _SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
@@ -467,6 +512,15 @@ def create_server_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        server_started = False
+        emit(
+            "server",
+            "server.starting",
+            level="info",
+            message="",
+            outcome="ok",
+            fields={},
+        )
         frame_analysis = getattr(app.state, "frame_analysis", None)
         if frame_analysis is None:
             frame_analysis = FrameAnalysisStore()
@@ -490,6 +544,9 @@ def create_server_app(
             command_timeout=5.0,
         )
         sessions = create_sessionmaker(engine)
+        content_policy, content_sink = build_content_capture(config)
+        app.state.content_policy = content_policy
+        app.state.content_sink = content_sink
         try:
             timezone_store = PostgresServerTimezoneStore(sessions)
             timezone_resolver = ServerTimezoneResolver(
@@ -863,6 +920,13 @@ def create_server_app(
                 owner_exists = (
                     await session.execute(select(owner.c.id).limit(1))
                 ).scalar_one_or_none()
+            provider_service = ProviderService(
+                provider_store,
+                settings=ProviderAPISettings(
+                    slot_root=config.provider_slot_root,
+                    allow_private_network=config.allow_private_network,
+                ),
+            )
             if owner_exists is None:
                 token = secrets.token_urlsafe(32)
                 await app.state.auth.issue_setup_token(token, time.time() + 1800)
@@ -870,13 +934,6 @@ def create_server_app(
                 logger.warning("owner_setup_pending token=stdout")
             else:
                 if boot_providers:
-                    provider_service = ProviderService(
-                        provider_store,
-                        settings=ProviderAPISettings(
-                            slot_root=config.provider_slot_root,
-                            allow_private_network=config.allow_private_network,
-                        ),
-                    )
                     try:
                         applied_providers = await apply_install_providers(
                             provider_service,
@@ -949,6 +1006,26 @@ def create_server_app(
                     timezone_service=timezone_service,
                 )
 
+            reconcile_receipts = getattr(
+                provider_service, "reconcile_slot_audit_receipts", None
+            )
+            if callable(reconcile_receipts):
+                try:
+                    reconcile_summary = await reconcile_receipts()
+                    logger.info(
+                        "slot_audit_receipts_reconciled reconciled=%s failed=%s skipped=%s",
+                        getattr(reconcile_summary, "reconciled", 0),
+                        getattr(reconcile_summary, "failed", 0),
+                        getattr(reconcile_summary, "skipped", 0),
+                    )
+                except Exception as exc:  # noqa: BLE001 - startup reconcile is best effort.
+                    exception_class, reason = classify_exception(exc)
+                    logger.warning(
+                        "slot_audit_receipts_reconcile_failed exception_class=%s reason=%s",
+                        exception_class,
+                        reason,
+                    )
+
             redis_ok = await wakeup.reachable()
             logger.info(
                 "dependencies_connected postgres=ok redis=%s",
@@ -993,6 +1070,7 @@ def create_server_app(
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
                 chat_logging=config.resolved_logging.chat_logging,
+                content_policy=content_policy,
                 capture_writer=context_capture_store,
                 emotion=emotion_engine,
                 memory=memory_engine,
@@ -1125,9 +1203,27 @@ def create_server_app(
                 asyncio.create_task(source_loop(item)) for item in schedules
             ]
             worker_task = asyncio.create_task(worker_loop())
+            emit(
+                "server",
+                "server.started",
+                level="info",
+                message="",
+                outcome="ok",
+                fields={},
+            )
+            server_started = True
             try:
                 yield
             finally:
+                if server_started:
+                    emit(
+                        "server",
+                        "server.stopping",
+                        level="info",
+                        message="",
+                        outcome="ok",
+                        fields={},
+                    )
                 for task in source_tasks:
                     task.cancel()
                 await asyncio.gather(*source_tasks, return_exceptions=True)
@@ -1184,10 +1280,23 @@ def create_server_app(
                 app.state.server_timezone_service = None
                 app.state.server_timezone_resolver = None
                 app.state.server_timezone_store = None
+                app.state.content_policy = None
+                app.state.content_sink = None
+                if content_sink is not None:
+                    with suppress(Exception):
+                        content_sink.close(timeout=2.0)
         finally:
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
+            emit(
+                "server",
+                "server.stopped",
+                level="info",
+                message="",
+                outcome="ok",
+                fields={},
+            )
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
     # Keep request logging inside the existing request_context middleware so the

@@ -19,6 +19,8 @@ from pda_api import server as server_module
 from pda_api.logging_middleware import (
     RequestLoggingMiddleware,
     isolate_uvicorn_loggers,
+    render_http_metrics,
+    reset_http_metrics,
     restore_uvicorn_loggers,
 )
 from pda_api.server import create_server_app
@@ -539,3 +541,42 @@ def test_create_server_app_preserves_trace_header_and_matches_event_trace() -> N
     assert event.trace is not None
     assert event.trace["trace_id"] == trace_header
     _assert_no_secret_markers(event.to_json() + stream.getvalue())
+
+
+def test_bounded_enum_http_metrics_use_route_template_and_outcome() -> None:
+    reset_http_metrics()
+    try:
+        _sink, _stream = _configure()
+        app = _make_app()
+
+        with TestClient(app) as client:
+            assert (
+                client.get(
+                    "/items/SYNTH_SECRET_SEGMENT?token=SYNTH_SECRET_QUERY"
+                ).status_code
+                == 200
+            )
+            assert client.get("/denied/SYNTH_SECRET_SEGMENT").status_code == 403
+
+        metrics = render_http_metrics()
+        assert (
+            'pda_http_requests_total{method="GET",route="/items/{item_id}",outcome="ok"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_requests_total{method="GET",route="/denied/{item_id}",outcome="denied"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_request_duration_seconds_count{method="GET",route="/items/{item_id}",outcome="ok"} 1'
+            in metrics
+        )
+        assert (
+            'pda_http_request_duration_seconds_sum{method="GET",route="/items/{item_id}",outcome="ok"}'
+            in metrics
+        )
+        assert "SYNTH_SECRET_SEGMENT" not in metrics
+        assert "SYNTH_SECRET_QUERY" not in metrics
+        _assert_no_secret_markers(metrics)
+    finally:
+        reset_http_metrics()

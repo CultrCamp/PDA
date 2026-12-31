@@ -4,6 +4,7 @@ import math
 import re
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AbstractContextManager, nullcontext
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -28,6 +29,7 @@ from pda_attachments import (
 )
 from pda_attachments.text import clean_text
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_logging import LogLevel, get_logger
 from pda_logging.content import (
     ContentCaptureConfig,
     ContentCapturePolicy,
@@ -81,6 +83,39 @@ from pda_security.tools import Principal, ToolError
 from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 
 logger = logging.getLogger(__name__)
+_CHAT_EVENT_LOGGER = get_logger("chat")
+
+
+def _persisted_queue_wait_ms(claim: Claim) -> int:
+    """Return the wall-clock queue wait from the persisted enqueue timestamp."""
+
+    queued_at = getattr(claim, "queued_at", None)
+    if not isinstance(queued_at, datetime):
+        queued_at = getattr(claim.turn, "created_at", None)
+    if not isinstance(queued_at, datetime):
+        return 0
+    if queued_at.tzinfo is None:
+        queued_at = queued_at.replace(tzinfo=UTC)
+    delta_ms = (datetime.now(UTC) - queued_at).total_seconds() * 1000.0
+    if delta_ms <= 0:
+        return 0
+    return round(delta_ms)
+
+
+def _emit_lease_lost(*, reason: str, stage: str) -> None:
+    safe_reason = _safe_chat_reason(reason, default="unavailable")
+    safe_stage = stage if stage in _FAILURE_STAGES else "persist"
+    try:
+        _CHAT_EVENT_LOGGER.emit(
+            "chat.worker.lease_lost",
+            level=LogLevel.WARNING,
+            message="",
+            outcome="failed",
+            reason=safe_reason,
+            fields={"stage": safe_stage, "reason": safe_reason},
+        )
+    except Exception:  # noqa: BLE001 - logging must never break a turn
+        return
 
 
 VISION_UNAVAILABLE_NOTE = (
@@ -389,7 +424,9 @@ class ChatWorker:
         with _turn_trace_scope(claim):
             lifecycle = ChatTurnLifecycle(turn_id=str(claim.turn.id))
             lifecycle.mark_queued()
-            lifecycle.mark_started()
+            lifecycle.mark_started(
+                queue_wait_ms=_persisted_queue_wait_ms(claim)
+            )
             try:
                 reply, history, parts = await self._maintained_reply(
                     claim, lifecycle=lifecycle
@@ -455,6 +492,10 @@ class ChatWorker:
                     with lifecycle.persist_span():
                         await self._store.finish(claim, "chat.failed", code=code)
                 except ChatUnavailable:
+                    _emit_lease_lost(
+                        reason=lifecycle.failure_reason_hint or "unavailable",
+                        stage=lifecycle.failure_stage_hint or "persist",
+                    )
                     lifecycle.finish(
                         outcome="failed",
                         reason=lifecycle.failure_reason_hint or "unavailable",
@@ -478,6 +519,10 @@ class ChatWorker:
                     cancelled=False,
                 )
             except ChatUnavailable:
+                _emit_lease_lost(
+                    reason=lifecycle.failure_reason_hint or "unavailable",
+                    stage=lifecycle.failure_stage_hint or "persist",
+                )
                 lifecycle.finish(
                     outcome="failed",
                     reason=lifecycle.failure_reason_hint or "unavailable",
