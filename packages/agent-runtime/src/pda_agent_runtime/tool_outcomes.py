@@ -24,10 +24,11 @@ external exception strings, or result hashes such as ``result_sha256``.
 
 The terminal ``tool.call.summary`` event is emitted once via ``emit_once``
 with the approved structured fields: ``tool_id``, ``effect_class``,
-``outcome``, ``reason``, ``duration_ms``, ``policy_version``, ``attempt``,
-``retry_index``, ``has_structured_content`` and ``is_error``. Missing
-execution identifiers are omitted rather than fabricated, and raw tool I/O is
-never part of any operational event.
+``outcome``, ``reason``, ``duration_ms``, ``validation_duration_ms``,
+``execution_duration_ms``, ``policy_version``, ``attempt``, ``retry_index``,
+``has_structured_content`` and ``is_error``. Missing execution identifiers are
+omitted rather than fabricated, and raw tool I/O is never part of any
+operational event.
 """
 
 from __future__ import annotations
@@ -131,13 +132,17 @@ class ToolOutcome(StrEnum):
 
 
 class ToolUnknownReason(StrEnum):
-    """Reason a dispatched tool call has an unknown effect outcome."""
+    """Bounded reason a dispatched tool call has an unknown effect outcome."""
 
     TRANSPORT_ERROR = "transport_error"
     PROCESS_EXIT = "process_exit"
     AMBIGUOUS_RESPONSE = "ambiguous_response"
     SLOT_UNKNOWN = "slot_unknown"
     INTERNAL_ERROR = "internal_error"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    ADAPTER_ERROR = "adapter_error"
+    INVALID_RESULT = "invalid_result"
 
 
 TOOL_OUTCOME_EVENTS: Mapping[ToolOutcome, str] = {
@@ -236,14 +241,17 @@ def tool_unknown_reason_for_code(code: str | None) -> ToolUnknownReason:
         return ToolUnknownReason.SLOT_UNKNOWN
     if code in {"process_exit", "worker_process_exit"}:
         return ToolUnknownReason.PROCESS_EXIT
-    if code in {"tool_adapter_failed", "execution_failed", "transport_error"}:
+    if code in {"transport_error"}:
         return ToolUnknownReason.TRANSPORT_ERROR
-    if code in {
-        "tool_output_invalid",
-        "tool_input_required",
-        "execution_cancelled",
-        "ambiguous_response",
-    }:
+    if code in {"tool_adapter_failed", "execution_failed"}:
+        return ToolUnknownReason.ADAPTER_ERROR
+    if code in {"tool_timeout", "execution_timeout", "timeout"}:
+        return ToolUnknownReason.TIMEOUT
+    if code in {"execution_cancelled", "cancelled"}:
+        return ToolUnknownReason.CANCELLED
+    if code in {"tool_output_invalid", "invalid_result"}:
+        return ToolUnknownReason.INVALID_RESULT
+    if code in {"tool_input_required", "ambiguous_response"}:
         return ToolUnknownReason.AMBIGUOUS_RESPONSE
     return ToolUnknownReason.INTERNAL_ERROR
 
@@ -524,12 +532,16 @@ def emit_tool_call_finished(
     reason: str,
     duration_ms: int,
     unknown_reason: ToolUnknownReason | None = None,
+    validation_duration_ms: int | None = None,
+    execution_duration_ms: int | None = None,
 ) -> None:
     """Record the terminal result of a dispatched tool call.
 
     ``outcome`` must be one of ``succeeded``, ``failed``, ``timeout`` or
     ``unknown``. When ``outcome`` is ``unknown`` an explicit
     ``ToolUnknownReason`` is always present in the event fields.
+    ``validation_duration_ms`` and ``execution_duration_ms`` separate
+    pre-dispatch validation time from external execution time.
     """
 
     normalized = _normalize_outcome(outcome)
@@ -542,7 +554,11 @@ def emit_tool_call_finished(
         trace_id=trace_id,
         attempt=attempt,
     )
-    if normalized is ToolOutcome.UNKNOWN:
+    if validation_duration_ms is not None:
+        fields["validation_duration_ms"] = _safe_duration_ms(validation_duration_ms)
+    if execution_duration_ms is not None:
+        fields["execution_duration_ms"] = _safe_duration_ms(execution_duration_ms)
+    if normalized is ToolOutcome.UNKNOWN or unknown_reason is not None:
         if isinstance(unknown_reason, ToolUnknownReason):
             resolved_reason = unknown_reason
         elif isinstance(unknown_reason, str):
@@ -578,11 +594,14 @@ def emit_tool_call_summary(
     retry_index: int | None = None,
     has_structured_content: bool = False,
     is_error: bool = False,
+    validation_duration_ms: int | None = None,
+    execution_duration_ms: int | None = None,
 ) -> None:
     """Emit the terminal ``tool.call.summary`` event exactly once.
 
     Approved fields are ``tool_id``, ``effect_class``, ``outcome``, ``reason``,
-    ``duration_ms``, ``policy_version``, ``attempt``, ``retry_index``,
+    ``duration_ms``, ``validation_duration_ms``, ``execution_duration_ms``,
+    ``policy_version``, ``attempt``, ``retry_index``,
     ``has_structured_content`` and ``is_error``. Raw tool arguments, raw tool
     results, ``result_sha256`` and external exception text are never included.
     Missing identifiers are omitted rather than fabricated.
@@ -605,6 +624,10 @@ def emit_tool_call_summary(
     fields["outcome"] = normalized.value
     fields["reason"] = safe_reason
     fields["duration_ms"] = safe_duration
+    if validation_duration_ms is not None:
+        fields["validation_duration_ms"] = _safe_duration_ms(validation_duration_ms)
+    if execution_duration_ms is not None:
+        fields["execution_duration_ms"] = _safe_duration_ms(execution_duration_ms)
     fields["has_structured_content"] = bool(has_structured_content)
     fields["is_error"] = bool(is_error)
     if isinstance(policy_version, int) and not isinstance(policy_version, bool):

@@ -1625,9 +1625,9 @@ def test_scenario_specific_observable_contracts(
         event for event in finished if event.outcome == "unknown"
     )
     assert timeout_event.reason == "tool_timeout"
-    assert "unknown_reason" not in timeout_event.fields
+    assert timeout_event.fields["unknown_reason"] == "timeout"
     assert unknown_event.reason == "tool_adapter_failed"
-    assert unknown_event.fields["unknown_reason"] == "transport_error"
+    assert unknown_event.fields["unknown_reason"] == "adapter_error"
     assert not tool_outcome_allows_automatic_retry(ToolOutcome.TIMEOUT)
     assert not tool_outcome_allows_automatic_retry(ToolOutcome.UNKNOWN)
     call_ids = outcome_case.observations["tool_call_ids"]

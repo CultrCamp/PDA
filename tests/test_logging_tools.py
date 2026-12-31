@@ -7,6 +7,7 @@ import io
 import logging
 import re
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from typing import Any, cast
 from uuid import uuid4
 
@@ -52,7 +53,9 @@ from pda_security.tools import (
     ToolArguments,
     ToolDefinition,
     ToolError,
+    ToolOutputInvalid,
     ToolRegistry,
+    ToolUnavailable,
     Trace,
     content_hash,
 )
@@ -125,8 +128,12 @@ def test_tool_unknown_reason_enum_has_all_explicit_reasons() -> None:
         "ambiguous_response",
         "slot_unknown",
         "internal_error",
+        "timeout",
+        "cancelled",
+        "adapter_error",
+        "invalid_result",
     }
-    assert len(ToolUnknownReason) == 5
+    assert len(ToolUnknownReason) == 9
 
 
 def test_tool_outcome_to_audit_status_maps_without_new_audit_values() -> None:
@@ -167,11 +174,31 @@ def test_tool_outcome_invariants_zero_side_effect_and_no_auto_retry() -> None:
 def test_tool_unknown_reason_for_code_classifies_safe_codes() -> None:
     assert (
         tool_unknown_reason_for_code("tool_adapter_failed")
+        is ToolUnknownReason.ADAPTER_ERROR
+    )
+    assert (
+        tool_unknown_reason_for_code("execution_failed")
+        is ToolUnknownReason.ADAPTER_ERROR
+    )
+    assert (
+        tool_unknown_reason_for_code("transport_error")
         is ToolUnknownReason.TRANSPORT_ERROR
     )
     assert (
         tool_unknown_reason_for_code("tool_output_invalid")
-        is ToolUnknownReason.AMBIGUOUS_RESPONSE
+        is ToolUnknownReason.INVALID_RESULT
+    )
+    assert (
+        tool_unknown_reason_for_code("tool_timeout")
+        is ToolUnknownReason.TIMEOUT
+    )
+    assert (
+        tool_unknown_reason_for_code("execution_timeout")
+        is ToolUnknownReason.TIMEOUT
+    )
+    assert (
+        tool_unknown_reason_for_code("execution_cancelled")
+        is ToolUnknownReason.CANCELLED
     )
     assert (
         tool_unknown_reason_for_code("process_exit")
@@ -528,10 +555,10 @@ def test_timeout_and_unknown_never_auto_retry_and_hide_external_errors(
         assert event.reason == expected_reason
         assert isinstance(event.duration_ms, int)
         assert event.duration_ms >= 0
-        if expected_outcome == "unknown":
-            assert event.fields["unknown_reason"] == "transport_error"
-        else:
-            assert "unknown_reason" not in event.fields
+        expected_unknown_reason = (
+            "adapter_error" if expected_outcome == "unknown" else "timeout"
+        )
+        assert event.fields["unknown_reason"] == expected_unknown_reason
         skipped = [event for event in events if event.event == TOOL_CALL_SKIPPED_EVENT]
         assert len(skipped) == 1
         assert skipped[0].reason == "tool_outcome_unknown"
@@ -806,5 +833,361 @@ def test_claim_commits_before_dispatch_and_events_follow_lifecycle_order(
         assert names.index(TOOL_CALL_FINISHED_EVENT) < names.index(
             TOOL_CALL_SUMMARY_EVENT
         )
+
+    asyncio.run(exercise())
+
+
+def _read_tool(
+    invoke,
+    *,
+    tool_id: str = "fixture",
+    effect: Effect = Effect.TASK_READ,
+) -> RegisteredTool:
+    return RegisteredTool(
+        ToolDefinition(
+            tool_id=tool_id,
+            effect=effect,
+            argument_type=_ValueArguments,
+            roles=frozenset({"owner"}),
+            resources=frozenset({"tasks" if effect is Effect.TASK_READ else "server"}),
+        ),
+        invoke,
+    )
+
+
+def test_invalid_result_is_unknown_with_invalid_result_reason(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _ = capture
+
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            raise ToolOutputInvalid()
+
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry([_read_tool(invoke)]))
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        content = await session.execute(
+            LLMToolCall(
+                id="call-invalid",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"tool_output_invalid"' in content
+        assert '"outcome":"unknown"' in content
+        assert calls == [True]
+        assert [audit.event for audit in store.audit] == [
+            "proposed",
+            "claimed",
+            "unknown",
+        ]
+        assert store.audit[-1].code == "tool_output_invalid"
+
+        events = _tool_events(sink)
+        finished = [
+            event for event in events if event.event == TOOL_CALL_FINISHED_EVENT
+        ]
+        assert len(finished) == 1
+        assert finished[0].outcome == "unknown"
+        assert finished[0].reason == "tool_output_invalid"
+        assert finished[0].fields["unknown_reason"] == "invalid_result"
+        assert isinstance(finished[0].fields["validation_duration_ms"], int)
+        assert isinstance(finished[0].fields["execution_duration_ms"], int)
+        summary = next(
+            event for event in events if event.event == TOOL_CALL_SUMMARY_EVENT
+        )
+        assert summary.fields["outcome"] == "unknown"
+        assert isinstance(summary.fields["validation_duration_ms"], int)
+        assert isinstance(summary.fields["execution_duration_ms"], int)
+        assert "synthetic-argument-272" not in "\n".join(
+            event.to_json() for event in events
+        )
+
+    asyncio.run(exercise())
+
+
+def test_post_dispatch_cancellation_is_unknown_with_cancelled_reason(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _ = capture
+
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            raise asyncio.CancelledError
+
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry([_read_tool(invoke)]))
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        with pytest.raises(asyncio.CancelledError):
+            await session.execute(
+                LLMToolCall(
+                    id="call-cancel",
+                    name=tool_alias("fixture"),
+                    arguments='{"value":"synthetic-argument-272"}',
+                ),
+                request_id=uuid4(),
+            )
+        assert calls == [True]
+        assert [audit.event for audit in store.audit] == [
+            "proposed",
+            "claimed",
+            "unknown",
+        ]
+        assert store.audit[-1].code == "execution_cancelled"
+
+        events = _tool_events(sink)
+        finished = [
+            event for event in events if event.event == TOOL_CALL_FINISHED_EVENT
+        ]
+        assert len(finished) == 1
+        assert finished[0].outcome == "unknown"
+        assert finished[0].reason == "execution_cancelled"
+        assert finished[0].fields["unknown_reason"] == "cancelled"
+        assert isinstance(finished[0].fields["validation_duration_ms"], int)
+        assert isinstance(finished[0].fields["execution_duration_ms"], int)
+
+        second = await session.execute(
+            LLMToolCall(
+                id="call-cancel",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"tool_outcome_unknown"' in second
+        assert calls == [True]
+
+    asyncio.run(exercise())
+
+
+class _FailFinishAuditStore(MemoryToolStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self._transactions = 0
+
+    @asynccontextmanager
+    async def transaction(self, call_id, owner_id):
+        self._transactions += 1
+        if self._transactions >= 2:
+            raise ToolUnavailable
+        async with super().transaction(call_id, owner_id) as tx:
+            yield tx
+
+
+class _FailClaimStore(MemoryToolStore):
+    @asynccontextmanager
+    async def transaction(self, call_id, owner_id):
+        del call_id, owner_id
+        raise ToolUnavailable
+        yield  # pragma: no cover
+
+
+class _FailRecordStore(MemoryToolStore):
+    async def record(self, audit) -> None:
+        del audit
+        raise ToolUnavailable
+
+
+def test_result_and_audit_persistence_failure_is_distinct_and_never_reexecutes(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _ = capture
+
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        store = _FailFinishAuditStore()
+        service = ToolService(store, ToolRegistry([_read_tool(invoke)]))
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        content = await session.execute(
+            LLMToolCall(
+                id="call-audit-fail",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"tool_audit_unavailable"' in content
+        assert '"outcome":"unknown"' in content
+        assert calls == [True]
+        assert [audit.event for audit in store.audit] == ["proposed", "claimed"]
+
+        events = _tool_events(sink)
+        finished = [
+            event for event in events if event.event == TOOL_CALL_FINISHED_EVENT
+        ]
+        assert len(finished) == 1
+        assert finished[0].outcome == "unknown"
+        assert finished[0].reason == "tool_audit_unavailable"
+        assert finished[0].fields["unknown_reason"] == "internal_error"
+        audit_failed = [
+            event for event in sink.events if event.event == "audit.write_failed"
+        ]
+        assert len(audit_failed) == 1
+        assert audit_failed[0].component == "audit"
+        assert audit_failed[0].fields["domain"] == "tool"
+        assert audit_failed[0].fields["stage"] == "result"
+        assert "synthetic-argument-272" not in audit_failed[0].to_json()
+
+        second = await session.execute(
+            LLMToolCall(
+                id="call-audit-fail",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"tool_call_already_claimed"' in second
+        assert calls == [True]
+
+    asyncio.run(exercise())
+
+
+def test_claim_persistence_failure_is_distinct_and_never_dispatches(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _ = capture
+
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        store = _FailClaimStore()
+        service = ToolService(store, ToolRegistry([_read_tool(invoke)]))
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        content = await session.execute(
+            LLMToolCall(
+                id="call-claim-fail",
+                name=tool_alias("fixture"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"tool_claim_unavailable"' in content
+        assert '"outcome":"unknown"' not in content
+        assert calls == []
+        assert [audit.event for audit in store.audit] == ["proposed"]
+
+        events = _tool_events(sink)
+        finished = [
+            event for event in events if event.event == TOOL_CALL_FINISHED_EVENT
+        ]
+        assert len(finished) == 1
+        assert finished[0].outcome == "failed"
+        assert finished[0].reason == "tool_claim_unavailable"
+        audit_failed = [
+            event for event in sink.events if event.event == "audit.write_failed"
+        ]
+        assert len(audit_failed) == 1
+        assert audit_failed[0].fields["stage"] == "claim"
+
+    asyncio.run(exercise())
+
+
+def test_denied_audit_failure_emits_safe_audit_write_failed(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _ = capture
+
+    async def exercise() -> None:
+        owner = uuid4()
+        calls: list[bool] = []
+
+        async def invoke(arguments: ToolArguments, trace: Trace) -> dict[str, JsonValue]:
+            del arguments, trace
+            calls.append(True)
+            return {"ok": True}
+
+        store = _FailRecordStore()
+        service = ToolService(
+            store,
+            ToolRegistry(
+                [
+                    _read_tool(invoke),
+                    _read_tool(
+                        invoke,
+                        tool_id="server.write",
+                        effect=Effect.SERVER_WRITE,
+                    ),
+                ]
+            ),
+        )
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert session is not None
+        content = await session.execute(
+            LLMToolCall(
+                id="call-denied-audit-fail",
+                name=tool_alias("server.write"),
+                arguments='{"value":"synthetic-argument-272"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"immutable_deny"' in content
+        assert calls == []
+        audit_failed = [
+            event for event in sink.events if event.event == "audit.write_failed"
+        ]
+        assert len(audit_failed) == 1
+        assert audit_failed[0].fields["domain"] == "tool"
+        assert audit_failed[0].fields["denied"] is True
+        assert audit_failed[0].fields["stage"] == "chat_tools"
+        assert "synthetic-argument-272" not in audit_failed[0].to_json()
 
     asyncio.run(exercise())

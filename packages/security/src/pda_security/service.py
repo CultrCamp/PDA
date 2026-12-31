@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue, ValidationError
 
+from pda_security.audit_bridge import emit_audit_write_failed
 from pda_security.schema import validate_instance
 from pda_security.tools import (
     ExecutionReceipt,
@@ -52,6 +53,18 @@ class ToolService:
         if self.repository is None:
             raise ToolUnavailable
         return self.repository
+
+    def _emit_audit_write_failed(
+        self, *, action: str, denied: bool = False, stage: str
+    ) -> None:
+        """Emit the safe ``audit.write_failed`` event without propagating."""
+
+        emit_audit_write_failed(
+            domain="tool",
+            action=action,
+            denied=denied,
+            stage=stage,
+        )
 
     def _validate(
         self, tool_id: str, arguments: dict[str, JsonValue]
@@ -189,11 +202,21 @@ class ToolService:
             )
         except ToolError as exc:
             namespace = self._namespace_of(tool_id)
-            await self.store.record(
-                self.audit(
-                    principal, trace, tool_id, "denied", exc.code, namespace=namespace
+            try:
+                await self.store.record(
+                    self.audit(
+                        principal,
+                        trace,
+                        tool_id,
+                        "denied",
+                        exc.code,
+                        namespace=namespace,
+                    )
                 )
-            )
+            except Exception:  # noqa: BLE001 - audit failure keeps the denial.
+                self._emit_audit_write_failed(
+                    action="prepare_denied", denied=True, stage="prepare"
+                )
             raise
 
     def _check_binding(
@@ -260,44 +283,48 @@ class ToolService:
     ) -> ExecutionReceipt:
         principal = await reader()
         failure = None
-        async with self.store.transaction(call_id, principal.owner_id) as tx:
-            try:
-                if await reader(revalidate=True) != principal:
-                    raise ToolError("principal_changed")
-                if tx.call.legacy_obsolete:
-                    raise ToolError("legacy_approval_record_obsolete", 409)
-                tool, validated = await self.check_async(
-                    tx.call, principal, tool_id, arguments
-                )
-                if tx.call.status != "ready":
-                    raise ToolError("tool_call_already_claimed", 409)
-                tx.call = tx.call.model_copy(
-                    update={"status": "running", "schema_version": 2}
-                )
-                tx.audit.append(
-                    self.audit(
-                        principal,
-                        tx.call.trace,
-                        tool_id,
-                        "claimed",
-                        "execution_claimed",
-                        call=tx.call,
-                        namespace=tool.definition.audit_namespace,
+        try:
+            async with self.store.transaction(call_id, principal.owner_id) as tx:
+                try:
+                    if await reader(revalidate=True) != principal:
+                        raise ToolError("principal_changed")
+                    if tx.call.legacy_obsolete:
+                        raise ToolError("legacy_approval_record_obsolete", 409)
+                    tool, validated = await self.check_async(
+                        tx.call, principal, tool_id, arguments
                     )
-                )
-            except ToolError as exc:
-                failure = exc
-                tx.audit.append(
-                    self.audit(
-                        principal,
-                        tx.call.trace,
-                        tx.call.tool_id,
-                        "denied",
-                        exc.code,
-                        call=tx.call,
-                        namespace=self._namespace_of(tx.call.tool_id),
+                    if tx.call.status != "ready":
+                        raise ToolError("tool_call_already_claimed", 409)
+                    tx.call = tx.call.model_copy(
+                        update={"status": "running", "schema_version": 2}
                     )
-                )
+                    tx.audit.append(
+                        self.audit(
+                            principal,
+                            tx.call.trace,
+                            tool_id,
+                            "claimed",
+                            "execution_claimed",
+                            call=tx.call,
+                            namespace=tool.definition.audit_namespace,
+                        )
+                    )
+                except ToolError as exc:
+                    failure = exc
+                    tx.audit.append(
+                        self.audit(
+                            principal,
+                            tx.call.trace,
+                            tx.call.tool_id,
+                            "denied",
+                            exc.code,
+                            call=tx.call,
+                            namespace=self._namespace_of(tx.call.tool_id),
+                        )
+                    )
+        except ToolUnavailable:
+            self._emit_audit_write_failed(action="execute_claim", stage="claim")
+            raise ToolError("tool_claim_unavailable", 503) from None
         if failure:
             raise failure
         # The durable claim commits before dispatch. A crash or lost completion
@@ -307,13 +334,22 @@ class ToolService:
             current = await reader(revalidate=True)
             tool, validated = await self.check_async(call, current, tool_id, arguments)
         except asyncio.CancelledError:
-            await self.finish(call, "blocked")
+            try:
+                await self.finish(call, "blocked")
+            except ToolError:
+                pass
             raise
         except ToolError as exc:
-            await self.finish(call, "blocked", code=exc.code)
+            try:
+                await self.finish(call, "blocked", code=exc.code)
+            except ToolError:
+                pass
             raise
         except Exception:
-            await self.finish(call, "blocked")
+            try:
+                await self.finish(call, "blocked")
+            except ToolError:
+                pass
             raise
         try:
             async with asyncio.timeout(self.timeout) as deadline:
@@ -327,10 +363,21 @@ class ToolService:
             if len(encoded_result) > 32768:
                 raise ValueError("Invalid tool result")
         except asyncio.CancelledError:
-            await self.finish(call, "unknown", code="execution_cancelled")
+            try:
+                await self.finish(call, "unknown", code="execution_cancelled")
+            except ToolError:
+                pass
             raise
         except TimeoutError:
-            await self.finish(call, "unknown", code="execution_timeout")
+            if not await self._finish_result(
+                call, "unknown", code="execution_timeout"
+            ):
+                return ExecutionReceipt(
+                    call_id=call.id,
+                    status="unknown",
+                    result=None,
+                    error_code="tool_audit_unavailable",
+                )
             return ExecutionReceipt(
                 call_id=call.id,
                 status="unknown",
@@ -338,7 +385,13 @@ class ToolService:
                 error_code="tool_timeout",
             )
         except ToolOutputInvalid as exc:
-            await self.finish(call, "unknown", code=exc.code)
+            if not await self._finish_result(call, "unknown", code=exc.code):
+                return ExecutionReceipt(
+                    call_id=call.id,
+                    status="unknown",
+                    result=None,
+                    error_code="tool_audit_unavailable",
+                )
             return ExecutionReceipt(
                 call_id=call.id,
                 status="unknown",
@@ -346,18 +399,52 @@ class ToolService:
                 error_code=exc.code,
             )
         except ToolError as exc:
-            await self.finish(call, "blocked", code=exc.code)
+            try:
+                await self.finish(call, "blocked", code=exc.code)
+            except ToolError:
+                pass
             raise
         except Exception:  # noqa: BLE001 - external adapter failures leave the effect outcome unknown.
-            await self.finish(call, "unknown", code="execution_failed")
+            if not await self._finish_result(
+                call, "unknown", code="execution_failed"
+            ):
+                return ExecutionReceipt(
+                    call_id=call.id,
+                    status="unknown",
+                    result=None,
+                    error_code="tool_audit_unavailable",
+                )
             return ExecutionReceipt(
                 call_id=call.id,
                 status="unknown",
                 result=None,
                 error_code="tool_adapter_failed",
             )
-        await self.finish(call, "succeeded")
+        if not await self._finish_result(call, "succeeded"):
+            return ExecutionReceipt(
+                call_id=call.id,
+                status="unknown",
+                result=None,
+                error_code="tool_audit_unavailable",
+            )
         return ExecutionReceipt(call_id=call.id, status="succeeded", result=result)
+
+    async def _finish_result(
+        self,
+        call: ToolCall,
+        status: Literal["succeeded", "unknown", "blocked"],
+        *,
+        code: str | None = None,
+    ) -> bool:
+        """Finish a dispatched call, returning False on audit/result persistence failure."""
+
+        try:
+            await self.finish(call, status, code=code)
+        except ToolError as exc:
+            if exc.code == "tool_audit_unavailable":
+                return False
+            raise
+        return True
 
     async def finish(
         self,
@@ -366,21 +453,30 @@ class ToolService:
         *,
         code: str | None = None,
     ) -> None:
-        async with self.store.transaction(call.id, call.principal.owner_id) as tx:
-            if tx.call.status != "running":
-                raise ToolError("tool_call_state_conflict", 409)
-            tx.call = tx.call.model_copy(update={"status": status})
-            tx.audit.append(
-                self.audit(
-                    call.principal,
-                    call.trace,
-                    call.tool_id,
-                    "denied" if status == "blocked" else status,
-                    code or "execution_" + status,
-                    call=call,
-                    namespace=self._namespace_of(call.tool_id),
+        try:
+            async with self.store.transaction(call.id, call.principal.owner_id) as tx:
+                if tx.call.status != "running":
+                    raise ToolError("tool_call_state_conflict", 409)
+                tx.call = tx.call.model_copy(update={"status": status})
+                tx.audit.append(
+                    self.audit(
+                        call.principal,
+                        call.trace,
+                        call.tool_id,
+                        "denied" if status == "blocked" else status,
+                        code or "execution_" + status,
+                        call=call,
+                        namespace=self._namespace_of(call.tool_id),
+                    )
                 )
-            )
+        except ToolError as exc:
+            if exc.code == "tool_call_state_conflict":
+                raise
+            self._emit_audit_write_failed(action="finish", stage="result")
+            raise ToolError("tool_audit_unavailable", 503) from None
+        except Exception:  # noqa: BLE001 - result/audit persistence failure stays safe.
+            self._emit_audit_write_failed(action="finish", stage="result")
+            raise ToolError("tool_audit_unavailable", 503) from None
 
     async def get(self, reader: PrincipalReader, call_id: UUID) -> ToolCall:
         principal = await reader()

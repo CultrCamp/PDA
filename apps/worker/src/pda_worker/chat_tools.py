@@ -54,6 +54,7 @@ from pda_mcp.widgets import (
 )
 from pda_providers.llm import LLMToolCall, LLMToolDefinition
 from pda_security import redact_allowlisted
+from pda_security.audit_bridge import emit_audit_write_failed
 from pda_security.service import ToolService
 from pda_security.tools import (
     ALLOW,
@@ -315,6 +316,8 @@ class ChatToolSession:
         effect: str | None = None,
         has_structured_content: bool = False,
         is_error: bool = False,
+        validation_duration_ms: int | None = None,
+        execution_duration_ms: int | None = None,
     ) -> None:
         tool_call_id = call.id
         request_id = str(trace.request_id)
@@ -387,6 +390,8 @@ class ChatToolSession:
                 reason=reason or outcome.value,
                 duration_ms=safe_duration,
                 unknown_reason=unknown_reason,
+                validation_duration_ms=validation_duration_ms,
+                execution_duration_ms=execution_duration_ms,
             )
         emit_tool_call_summary(
             tool_call_id=tool_call_id,
@@ -402,6 +407,8 @@ class ChatToolSession:
             retry_index=_retry_index_from_trace(),
             has_structured_content=has_structured_content,
             is_error=is_error,
+            validation_duration_ms=validation_duration_ms,
+            execution_duration_ms=execution_duration_ms,
         )
 
     async def _render_matched_widget(
@@ -464,6 +471,12 @@ class ChatToolSession:
             )
             await self.service.store.record(audit)
         except Exception:  # noqa: BLE001 - audit failure must not leak raw data.
+            emit_audit_write_failed(
+                domain="tool",
+                action="denied",
+                denied=True,
+                stage="chat_tools",
+            )
             logger.warning(
                 "chat_tool_audit_failed trace_id=%s job_id=%s tool_id=%s code=%s",
                 trace.correlation_id,
@@ -485,6 +498,8 @@ class ChatToolSession:
         lifecycle_outcome: ToolOutcome = ToolOutcome.DENIED,
         started: float | None = None,
         effect: str | None = None,
+        validation_duration_ms: int | None = None,
+        execution_duration_ms: int | None = None,
     ) -> str:
         await self._record_denied(
             trace,
@@ -508,6 +523,8 @@ class ChatToolSession:
             reason=code,
             duration_ms=elapsed_ms(started) if started is not None else 0,
             effect=effect,
+            validation_duration_ms=validation_duration_ms,
+            execution_duration_ms=execution_duration_ms,
         )
         return _error_content(call.name, code, outcome_unknown=outcome_unknown)
 
@@ -629,6 +646,7 @@ class ChatToolSession:
             payload=raw_arguments,
         )
         key = uuid5(NAMESPACE_URL, f"pda:chat-tool:{self.job_id}:{call.id}")
+        validation_started = time.monotonic()
         try:
             record = await self.service.prepare(
                 self._reader,
@@ -646,9 +664,11 @@ class ChatToolSession:
                 reason="cancelled",
                 duration_ms=elapsed_ms(started),
                 effect=entry.effect,
+                validation_duration_ms=elapsed_ms(validation_started),
             )
             raise
         except ToolUnavailable:
+            validation_duration_ms = elapsed_ms(validation_started)
             duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
@@ -665,9 +685,11 @@ class ChatToolSession:
                 reason="tool_storage_unavailable",
                 duration_ms=duration_ms,
                 effect=entry.effect,
+                validation_duration_ms=validation_duration_ms,
             )
             return _error_content(call.name, "tool_storage_unavailable")
         except ToolError as exc:
+            validation_duration_ms = elapsed_ms(validation_started)
             duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
@@ -689,8 +711,10 @@ class ChatToolSession:
                 reason=exc.code,
                 duration_ms=duration_ms,
                 effect=entry.effect,
+                validation_duration_ms=validation_duration_ms,
             )
             return _error_content(call.name, exc.code)
+        validation_duration_ms = elapsed_ms(validation_started)
 
         if record.status != "ready":
             code = (
@@ -709,8 +733,10 @@ class ChatToolSession:
                 lifecycle_outcome=ToolOutcome.SKIPPED,
                 started=started,
                 effect=entry.effect,
+                validation_duration_ms=validation_duration_ms,
             )
 
+        execution_started = time.monotonic()
         try:
             receipt = await self.service.execute(
                 self._reader,
@@ -726,12 +752,15 @@ class ChatToolSession:
                 ToolOutcome.UNKNOWN,
                 reason="execution_cancelled",
                 duration_ms=elapsed_ms(started),
-                unknown_reason=ToolUnknownReason.AMBIGUOUS_RESPONSE,
+                unknown_reason=ToolUnknownReason.CANCELLED,
                 effect=entry.effect,
                 is_error=True,
+                validation_duration_ms=validation_duration_ms,
+                execution_duration_ms=elapsed_ms(execution_started),
             )
             raise
         except ToolUnavailable:
+            execution_duration_ms = elapsed_ms(execution_started)
             duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
@@ -748,10 +777,55 @@ class ChatToolSession:
                 reason="tool_storage_unavailable",
                 duration_ms=duration_ms,
                 effect=entry.effect,
+                validation_duration_ms=validation_duration_ms,
+                execution_duration_ms=execution_duration_ms,
             )
             return _error_content(call.name, "tool_storage_unavailable")
         except ToolError as exc:
+            execution_duration_ms = elapsed_ms(execution_started)
             duration_ms = elapsed_ms(started)
+            if exc.code == "tool_audit_unavailable":
+                self._log(
+                    trace=trace,
+                    call=call,
+                    tool_id=entry.tool_id,
+                    outcome="unknown",
+                    code=exc.code,
+                )
+                self._emit_lifecycle(
+                    trace,
+                    call,
+                    entry.tool_id,
+                    ToolOutcome.UNKNOWN,
+                    reason=exc.code,
+                    duration_ms=duration_ms,
+                    unknown_reason=ToolUnknownReason.INTERNAL_ERROR,
+                    effect=entry.effect,
+                    is_error=True,
+                    validation_duration_ms=validation_duration_ms,
+                    execution_duration_ms=execution_duration_ms,
+                )
+                return _error_content(call.name, exc.code, outcome_unknown=True)
+            if exc.code in {"tool_claim_unavailable", "tool_storage_unavailable"}:
+                self._log(
+                    trace=trace,
+                    call=call,
+                    tool_id=entry.tool_id,
+                    outcome="failed",
+                    code=exc.code,
+                )
+                self._emit_lifecycle(
+                    trace,
+                    call,
+                    entry.tool_id,
+                    ToolOutcome.FAILED,
+                    reason=exc.code,
+                    duration_ms=duration_ms,
+                    effect=entry.effect,
+                    validation_duration_ms=validation_duration_ms,
+                    execution_duration_ms=execution_duration_ms,
+                )
+                return _error_content(call.name, exc.code)
             self._log(
                 trace=trace,
                 call=call,
@@ -772,8 +846,11 @@ class ChatToolSession:
                 reason=exc.code,
                 duration_ms=duration_ms,
                 effect=entry.effect,
+                validation_duration_ms=validation_duration_ms,
+                execution_duration_ms=execution_duration_ms,
             )
             return _error_content(call.name, exc.code)
+        execution_duration_ms = elapsed_ms(execution_started)
 
         self._emit_lifecycle(
             trace,
@@ -815,13 +892,15 @@ class ChatToolSession:
                 effect=entry.effect,
                 has_structured_content=bool(raw_result),
                 is_error=is_error,
+                validation_duration_ms=validation_duration_ms,
+                execution_duration_ms=execution_duration_ms,
             )
             return _success_content(call.name, result)
 
         code = receipt.error_code or "tool_adapter_failed"
         if code == "tool_timeout":
             outcome = ToolOutcome.TIMEOUT
-            unknown_reason = None
+            unknown_reason = ToolUnknownReason.TIMEOUT
         else:
             outcome = ToolOutcome.UNKNOWN
             unknown_reason = tool_unknown_reason_for_code(code)
@@ -843,6 +922,8 @@ class ChatToolSession:
             effect=entry.effect,
             has_structured_content=False,
             is_error=True,
+            validation_duration_ms=validation_duration_ms,
+            execution_duration_ms=execution_duration_ms,
         )
         return _error_content(call.name, code, outcome_unknown=True)
 

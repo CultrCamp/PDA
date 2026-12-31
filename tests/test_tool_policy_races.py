@@ -1,3 +1,4 @@
+import asyncio
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -10,11 +11,17 @@ from test_auth import ORIGIN, Authenticator, setup
 from test_tool_policy import prepared, tool_fixture, tool_post
 
 
-@pytest.mark.parametrize("change", ["expiry", "definition"])
+@pytest.mark.parametrize(
+    ("change", "expected_code"),
+    [
+        ("expiry", "tool_call_expired"),
+        ("definition", "tool_definition_changed"),
+    ],
+)
 def test_authority_changes_during_auth_revalidation_prevent_dispatch(
-    change, monkeypatch
+    change, expected_code, monkeypatch
 ):
-    app, _, token, service, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         call_id, body = prepared(client)
@@ -35,7 +42,7 @@ def test_authority_changes_during_auth_revalidation_prevent_dispatch(
                             replace(
                                 tool,
                                 definition=tool.definition.model_copy(
-                                    update={"effect": Effect.SERVER_WRITE}
+                                    update={"revision": 2}
                                 ),
                             )
                         ]
@@ -47,11 +54,23 @@ def test_authority_changes_during_auth_revalidation_prevent_dispatch(
             403,
             409,
         )
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == expected_code
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
         assert calls == []
 
 
-@pytest.mark.parametrize("change", ["expiry", "definition", "disabled"])
-def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatch):
+@pytest.mark.parametrize(
+    ("change", "expected_code"),
+    [
+        ("expiry", "tool_call_expired"),
+        ("definition", "tool_definition_changed"),
+        ("disabled", "tool_disabled"),
+    ],
+)
+def test_authority_changes_while_claim_commits_block_dispatch(
+    change, expected_code, monkeypatch
+):
     app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
@@ -87,7 +106,7 @@ def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatc
                             replace(
                                 tool,
                                 definition=tool.definition.model_copy(
-                                    update={"effect": Effect.SERVER_WRITE}
+                                    update={"revision": 2}
                                 ),
                             )
                         ]
@@ -98,6 +117,9 @@ def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatc
             403,
             409,
         )
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == expected_code
+        assert all("synthetic" not in event.model_dump_json() for event in store.audit)
         assert calls == []
         state = client.get(f"/api/v1/tools/calls/{call_id}")
         assert state.json()["status"] == "blocked"
@@ -106,3 +128,35 @@ def test_authority_changes_while_claim_commits_block_dispatch(change, monkeypatc
             409,
         )
         assert calls == []
+
+
+def test_unexpected_revalidation_failure_after_claim_is_execution_blocked():
+    app, _, token, service, store, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        call_id, body = prepared(client)
+
+    call = store.calls[next(iter(store.calls))]
+    assert str(call.id) == call_id
+    revalidations = 0
+
+    async def reader(*, revalidate=False):
+        nonlocal revalidations
+        if revalidate:
+            revalidations += 1
+            if revalidations == 1:
+                return call.principal
+            raise RuntimeError("synthetic-free-form-exception-272")
+        return call.principal
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(service.execute(reader, call.id, "fixture", body["arguments"]))
+
+    assert calls == []
+    assert store.audit[-1].event == "denied"
+    assert store.audit[-1].code == "execution_blocked"
+    assert all(
+        "synthetic-free-form-exception-272" not in event.model_dump_json()
+        for event in store.audit
+    )
+    assert all("synthetic" not in event.model_dump_json() for event in store.audit)
