@@ -1,5 +1,6 @@
 """Passkey authentication for a single owner (FR-12/26/27)."""
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -8,6 +9,7 @@ import logging
 import secrets
 import time
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
@@ -91,8 +93,42 @@ AUTH_ERROR_MESSAGES = {
     "csrf_rejected": "CSRF 토큰이 유효하지 않습니다.",
     "rate_limited": "요청 한도를 초과했습니다.",
     "invalid_request": "입력값을 확인해 주세요.",
+    "connection_ticket_required": "연결 티켓이 필요합니다.",
+    "connection_ticket_invalid": "연결 티켓이 유효하지 않습니다.",
+    "connection_reproof_required": "연결 재증명이 필요합니다.",
 }
 logger = logging.getLogger(__name__)
+
+CONNECTION_PURPOSES = frozenset({"events_ws", "events_sse", "voice_ws"})
+CONNECTION_REPROOF_HTM = "POST"
+CONNECTION_REPROOF_PATH = "/api/v1/auth/connection-reproof"
+CONNECTION_DB_RECHECK_SECONDS = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionBinding:
+    owner_id: UUID
+    session_id: UUID | None
+    device_id: UUID | None
+    purpose: str
+    binding_level: int
+
+
+def parse_reproof_frame(message: object) -> tuple[str | None, str | None] | None:
+    """Parse an ``auth.reproof`` challenge response from WS/voice JSON."""
+    if not isinstance(message, dict):
+        return None
+    kind = message.get("type")
+    if kind not in ("auth.reproof", "auth.reproof.response"):
+        return None
+    payload = message.get("payload")
+    source = payload if isinstance(payload, dict) else message
+    raw_challenge = source.get("challenge", message.get("challenge"))
+    raw_proof = source.get("proof", message.get("proof"))
+    return (
+        raw_challenge if isinstance(raw_challenge, str) else None,
+        raw_proof if isinstance(raw_proof, str) else None,
+    )
 
 
 def digest(value: str) -> str:
@@ -354,6 +390,50 @@ class AuthSettings(BaseModel):
         return self
 
 
+class ConnectionRegistration:
+    """Handle for one live connection's revocation wake-up event."""
+
+    def __init__(self, service: AuthService, key: int) -> None:
+        self._service = service
+        self._key = key
+        self.event = asyncio.Event()
+        self._released = False
+
+    def unregister(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        self._service._connections.pop(self._key, None)
+
+    async def __aenter__(self) -> asyncio.Event:
+        return self.event
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.unregister()
+
+    def __enter__(self) -> asyncio.Event:
+        return self.event
+
+    def __exit__(self, *_exc: object) -> None:
+        self.unregister()
+
+    def __iter__(self):
+        yield self.event
+        yield self
+
+    def is_set(self) -> bool:
+        return self.event.is_set()
+
+    async def wait(self) -> bool:
+        return await self.event.wait()
+
+    def set(self) -> None:
+        self.event.set()
+
+    def clear(self) -> None:
+        self.event.clear()
+
+
 class AuthService:
     def __init__(
         self, settings: AuthSettings, store: NormalizedAuthStoreProtocol | None
@@ -368,6 +448,20 @@ class AuthService:
             verify_top_origin=reject_cross_origin,
             timeout=settings.challenge_seconds * 1000,
         )
+        self._connections: dict[
+            int,
+            tuple[
+                UUID | None,
+                UUID | None,
+                UUID | None,
+                asyncio.Event,
+                asyncio.AbstractEventLoop | None,
+            ],
+        ] = {}
+        self._connection_seq = 0
+        self._pending_revocations: list[
+            tuple[UUID | None, UUID | None, UUID | None]
+        ] = []
 
     def boundary(self, request: Request | WebSocket, *, mutation: bool = False) -> None:
         scheme = "wss" if isinstance(request, WebSocket) else "https"
@@ -406,6 +500,498 @@ class AuthService:
         if binding_level >= 1:
             return self.settings.level1_absolute_seconds
         return self.settings.absolute_seconds
+
+    def register_connection(
+        self,
+        session_id: UUID | None,
+        device_id: UUID | None,
+        owner_id: UUID | None = None,
+    ) -> ConnectionRegistration:
+        """Register a live connection for immediate revocation wake-ups."""
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        self._connection_seq += 1
+        key = self._connection_seq
+        registration = ConnectionRegistration(self, key)
+        self._connections[key] = (
+            session_id,
+            device_id,
+            owner_id,
+            registration.event,
+            loop,
+        )
+        return registration
+
+    def _wake_connection(
+        self, event: asyncio.Event, loop: asyncio.AbstractEventLoop | None
+    ) -> None:
+        if loop is None or not loop.is_running():
+            event.set()
+            return
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            event.set()
+        else:
+            loop.call_soon_threadsafe(event.set)
+
+    def notify_revoked(
+        self,
+        session_id: UUID | None = None,
+        device_id: UUID | None = None,
+        owner_id: UUID | None = None,
+    ) -> None:
+        """Wake matching live connections after a revocation/logout commit."""
+        if session_id is None and device_id is None and owner_id is None:
+            return
+        for (
+            conn_session,
+            conn_device,
+            conn_owner,
+            event,
+            loop,
+        ) in list(self._connections.values()):
+            if (
+                (session_id is not None and conn_session == session_id)
+                or (device_id is not None and conn_device == device_id)
+                or (owner_id is not None and conn_owner == owner_id)
+            ):
+                self._wake_connection(event, loop)
+
+    def _queue_revocation(
+        self,
+        *,
+        session_id: UUID | None = None,
+        device_id: UUID | None = None,
+        owner_id: UUID | None = None,
+    ) -> None:
+        if session_id is None and device_id is None and owner_id is None:
+            return
+        self._pending_revocations.append((session_id, device_id, owner_id))
+
+    def flush_pending_revocations(self) -> None:
+        pending, self._pending_revocations = self._pending_revocations, []
+        for session_id, device_id, owner_id in pending:
+            self.notify_revoked(
+                session_id=session_id, device_id=device_id, owner_id=owner_id
+            )
+
+    def clear_pending_revocations(self) -> None:
+        self._pending_revocations.clear()
+
+    async def connection_valid(
+        self,
+        *,
+        session_id: UUID | None,
+        device_id: UUID | None,
+        owner_id: UUID,
+    ) -> bool:
+        """Re-check live session/device/key authority from the shared store."""
+        try:
+            async with self.transaction() as tx:
+                now_dt = utc_now()
+                owner = await tx.devices.get_owner()
+                if owner is None or owner.id != owner_id:
+                    return False
+                if session_id is None:
+                    return True
+                session = await tx.sessions.lock_session(session_id)
+                if session is None or session.revoked_at is not None:
+                    return False
+                if session.owner_id != owner_id or session.recovery:
+                    return False
+                absolute = await self.effective_absolute_expires_at(
+                    tx,
+                    issued_at=session.issued_at,
+                    binding_level=session.binding_level,
+                    device_id=session.device_id,
+                    stored_absolute_expires_at=session.absolute_expires_at,
+                    now_dt=now_dt,
+                )
+                if now_dt >= absolute:
+                    return False
+                idle = self.session_idle_seconds(session.binding_level)
+                if session.last_activity_at + timedelta(seconds=idle) <= now_dt:
+                    return False
+                if session.binding_level >= 1:
+                    if device_id is None or session.device_id != device_id:
+                        return False
+                    device = await tx.devices.get_device(device_id)
+                    if (
+                        device is None
+                        or device.revoked_at is not None
+                        or device.trust_state == "revoked"
+                    ):
+                        return False
+                    if not is_device_trust_active(device, now=now_dt):
+                        return False
+                    keys = await tx.devices.list_device_keys(device_id)
+                    if not any(
+                        key.revoked_at is None
+                        and key.retired_at is None
+                        and (key.expires_at is None or key.expires_at > now_dt)
+                        for key in keys
+                    ):
+                        return False
+                elif device_id is not None:
+                    return False
+                return True
+        except AuthUnavailable:
+            return False
+
+    async def authorize_connection(
+        self,
+        request: Request | WebSocket,
+        *,
+        purpose: str,
+    ) -> ConnectionBinding:
+        """Authorize a long-lived WS/SSE/voice connection with a single-use ticket."""
+        if purpose not in CONNECTION_PURPOSES:
+            raise AuthFailure(401, "challenge_invalid")
+        mutation = isinstance(request, WebSocket)
+        try:
+            self.boundary(request, mutation=mutation)
+        except HTTPException as exc:
+            await self.record_rejection(request, "request_boundary", exc)
+            raise
+        raw_tickets = request.query_params.getlist("ticket")
+        raw_ticket = raw_tickets[0] if len(raw_tickets) == 1 else None
+        if len(raw_tickets) > 1:
+            raise AuthFailure(401, "challenge_invalid")
+        async with self.transaction() as tx:
+            now_dt = utc_now()
+            owner = await tx.devices.get_owner()
+            if owner is None:
+                raise HTTPException(401)
+            if raw_ticket is not None:
+                binding = await self._consume_connection_ticket(
+                    tx, raw_ticket, purpose, owner.id, now_dt
+                )
+            elif self.settings.mode == "disabled":
+                raw_cookie = request.cookies.get(COOKIE, "")
+                view = (
+                    await tx.sessions.find_token(digest(raw_cookie))
+                    if raw_cookie
+                    else None
+                )
+                if (
+                    view is not None
+                    and view.revoked_at is None
+                    and view.token_revoked_at is None
+                    and view.binding_level >= 1
+                ):
+                    raise AuthFailure(401, "connection_ticket_required")
+                if (
+                    view is not None
+                    and view.revoked_at is None
+                    and view.token_revoked_at is None
+                    and not view.recovery
+                ):
+                    binding = ConnectionBinding(
+                        owner_id=owner.id,
+                        session_id=view.session_id,
+                        device_id=view.device_id,
+                        purpose=purpose,
+                        binding_level=view.binding_level,
+                    )
+                else:
+                    binding = ConnectionBinding(
+                        owner_id=owner.id,
+                        session_id=None,
+                        device_id=None,
+                        purpose=purpose,
+                        binding_level=0,
+                    )
+            else:
+                session = await self.resolve_session(
+                    tx, request, now_dt, enforce_device_proof=False
+                )
+                if session.recovery:
+                    raise HTTPException(401)
+                if session.binding_level >= 1:
+                    raise AuthFailure(401, "connection_ticket_required")
+                binding = ConnectionBinding(
+                    owner_id=owner.id,
+                    session_id=session.session_id,
+                    device_id=session.device_id,
+                    purpose=purpose,
+                    binding_level=session.binding_level,
+                )
+        state = request.state
+        state.connection = binding
+        state.connection_owner_id = binding.owner_id
+        state.connection_session_id = binding.session_id
+        state.connection_device_id = binding.device_id
+        state.connection_purpose = binding.purpose
+        state.connection_binding_level = binding.binding_level
+        return binding
+
+    async def _consume_connection_ticket(
+        self,
+        tx: NormalizedAuthTx,
+        raw_ticket: str,
+        purpose: str,
+        owner_id: UUID,
+        now_dt: datetime,
+    ) -> ConnectionBinding:
+        if not raw_ticket or len(raw_ticket) > 512:
+            raise AuthFailure(401, "challenge_invalid")
+        ticket_hash = digest(raw_ticket)
+        expected_binding = f"{self.settings.origin}:{purpose}"
+        expected_action = digest(purpose)
+        record = await tx.get_challenge_by_hash(ticket_hash)
+        if (
+            record is None
+            or record.purpose != "connection_ticket"
+            or record.binding_type != "connection"
+            or record.binding_id != expected_binding
+            or record.action_hash != expected_action
+        ):
+            raise AuthFailure(401, "challenge_invalid")
+        consumed = await tx.credentials.consume_challenge(
+            challenge_hash=ticket_hash,
+            purpose="connection_ticket",
+            binding_type="connection",
+            binding_id=expected_binding,
+            session_id=record.session_id,
+            device_id=record.device_id,
+            action_hash=expected_action,
+            now=now_dt,
+        )
+        if consumed is None:
+            raise AuthFailure(401, "challenge_invalid")
+        session_id = consumed.session_id
+        device_id = consumed.device_id
+        if session_id is None:
+            raise AuthFailure(401, "challenge_invalid")
+        session = await tx.sessions.lock_session(session_id)
+        if session is None:
+            raise AuthFailure(401, "session_missing")
+        if session.revoked_at is not None:
+            raise AuthFailure(401, "session_revoked")
+        if session.owner_id != owner_id or session.recovery:
+            raise AuthFailure(401, "challenge_invalid")
+        absolute = await self.effective_absolute_expires_at(
+            tx,
+            issued_at=session.issued_at,
+            binding_level=session.binding_level,
+            device_id=session.device_id,
+            stored_absolute_expires_at=session.absolute_expires_at,
+            now_dt=now_dt,
+        )
+        if now_dt >= absolute:
+            raise AuthFailure(401, "session_expired")
+        idle = self.session_idle_seconds(session.binding_level)
+        if session.last_activity_at + timedelta(seconds=idle) <= now_dt:
+            raise AuthFailure(401, "session_idle_expired")
+        if session.binding_level >= 1:
+            if device_id is None or session.device_id != device_id:
+                raise AuthFailure(401, "challenge_invalid")
+            device = await tx.devices.get_device(device_id)
+            if device is None:
+                raise AuthFailure(401, "device_proof_invalid")
+            if device.revoked_at is not None or device.trust_state == "revoked":
+                raise AuthFailure(401, "device_revoked")
+            if not is_device_trust_active(device, now=now_dt):
+                raise AuthFailure(401, "device_trust_expired")
+            keys = await tx.devices.list_device_keys(device_id)
+            if not any(
+                key.revoked_at is None
+                and key.retired_at is None
+                and (key.expires_at is None or key.expires_at > now_dt)
+                for key in keys
+            ):
+                raise AuthFailure(401, "device_proof_invalid")
+        elif device_id is not None:
+            raise AuthFailure(401, "challenge_invalid")
+        return ConnectionBinding(
+            owner_id=owner_id,
+            session_id=session_id,
+            device_id=device_id,
+            purpose=purpose,
+            binding_level=session.binding_level,
+        )
+
+    async def issue_connection_ticket(
+        self,
+        tx: NormalizedAuthTx,
+        session: TokenSessionView,
+        raw_purpose: object,
+        now_dt: datetime,
+    ) -> dict:
+        if not isinstance(raw_purpose, str) or raw_purpose not in CONNECTION_PURPOSES:
+            raise AuthFailure(422, "invalid_request")
+        if session.binding_level >= 1 and session.device_id is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        if (
+            await tx.credentials.count_active_challenges(now=now_dt)
+            >= MAX_ACTIVE_CHALLENGES
+        ):
+            raise AuthFailure(429, "rate_limited")
+        ticket = secrets.token_urlsafe(32)
+        inserted = await tx.credentials.insert_challenge(
+            NewChallenge(
+                purpose="connection_ticket",
+                challenge_hash=digest(ticket),
+                binding_type="connection",
+                binding_id=f"{self.settings.origin}:{raw_purpose}",
+                created_at=now_dt,
+                expires_at=now_dt
+                + timedelta(seconds=self.settings.connection_ticket_seconds),
+                session_id=session.session_id,
+                device_id=session.device_id,
+                action_hash=digest(raw_purpose),
+                state={},
+            )
+        )
+        if not inserted:
+            raise AuthFailure(429, "rate_limited")
+        return {
+            "ticket": ticket,
+            "purpose": raw_purpose,
+            "expires_in": self.settings.connection_ticket_seconds,
+        }
+
+    async def issue_connection_reproof_challenge(
+        self, session_id: UUID, device_id: UUID
+    ) -> str:
+        now_dt = utc_now()
+        async with self.transaction() as tx:
+            session = await tx.sessions.lock_session(session_id)
+            if (
+                session is None
+                or session.revoked_at is not None
+                or session.recovery
+                or session.binding_level < 1
+                or session.device_id != device_id
+            ):
+                raise AuthFailure(401, "session_revoked")
+            device = await tx.devices.get_device(device_id)
+            if (
+                device is None
+                or device.revoked_at is not None
+                or device.trust_state == "revoked"
+            ):
+                raise AuthFailure(401, "device_revoked")
+            if not is_device_trust_active(device, now=now_dt):
+                raise AuthFailure(401, "device_trust_expired")
+            keys = await tx.devices.list_device_keys(device_id)
+            if not any(
+                key.revoked_at is None
+                and key.retired_at is None
+                and (key.expires_at is None or key.expires_at > now_dt)
+                for key in keys
+            ):
+                raise AuthFailure(401, "device_proof_invalid")
+            if (
+                await tx.credentials.count_active_challenges(now=now_dt)
+                >= MAX_ACTIVE_CHALLENGES
+            ):
+                raise AuthFailure(429, "rate_limited")
+            challenge = secrets.token_urlsafe(32)
+            inserted = await tx.credentials.insert_challenge(
+                NewChallenge(
+                    purpose="device_proof",
+                    challenge_hash=hash_challenge(challenge),
+                    binding_type="device",
+                    binding_id=str(device_id),
+                    created_at=now_dt,
+                    expires_at=now_dt
+                    + timedelta(seconds=self.settings.challenge_seconds),
+                    session_id=session_id,
+                    device_id=device_id,
+                    action_hash=digest("connection-reproof"),
+                    state={},
+                )
+            )
+            if not inserted:
+                raise AuthFailure(429, "rate_limited")
+            return challenge
+
+    async def verify_connection_reproof(
+        self,
+        session_id: UUID,
+        device_id: UUID,
+        challenge: str,
+        proof: str,
+    ) -> bool:
+        if not isinstance(challenge, str) or not challenge:
+            return False
+        if not isinstance(proof, str) or not proof.strip():
+            return False
+        now_dt = utc_now()
+        async with self.transaction() as tx:
+            consumed = False
+
+            async def consume(context: DeviceProofChallengeContext) -> bool:
+                nonlocal consumed
+                if context.device_id != device_id or context.session_id != session_id:
+                    return False
+                record = await tx.credentials.consume_challenge(
+                    challenge_hash=context.challenge_hash,
+                    purpose="device_proof",
+                    binding_type="device",
+                    binding_id=str(device_id),
+                    session_id=session_id,
+                    device_id=device_id,
+                    action_hash=digest("connection-reproof"),
+                    now=now_dt,
+                )
+                if record is None:
+                    return False
+                consumed = True
+                return True
+
+            result = await verify_device_proof(
+                proof=proof,
+                expected_aud=self.settings.origin,
+                expected_htm=CONNECTION_REPROOF_HTM,
+                expected_htu=f"{self.settings.origin}{CONNECTION_REPROOF_PATH}",
+                now=now_dt,
+                lookup=_TxDeviceProofLookup(tx),
+                replay_store=tx.jti,
+                expected_session_id=session_id,
+                iat_window_seconds=self.settings.proof_iat_window_seconds,
+                expected_challenge_hash=hash_challenge(challenge),
+                consume_challenge=consume,
+                challenge_purpose="device_proof",
+            )
+            if result.error_code == "auth_unavailable":
+                raise AuthUnavailable
+            if not result.ok or not consumed:
+                return False
+            if (
+                result.device is None
+                or result.device.id != device_id
+                or result.device_key is None
+                or result.device_key.device_id != device_id
+            ):
+                return False
+            interval = self.settings.activity_write_interval_seconds
+            await tx.sessions.record_proof(
+                session_id, now=now_dt, min_interval_seconds=interval
+            )
+            await tx.devices.record_device_proof(
+                device_id, now=now_dt, min_interval_seconds=interval
+            )
+            await tx.devices.record_device_key_use(
+                result.device_key.id, now=now_dt, min_interval_seconds=interval
+            )
+            return True
+
+    async def record_connection_activity(self, session_id: UUID | None) -> None:
+        if session_id is None:
+            return
+        async with self.transaction() as tx:
+            await tx.sessions.record_activity(
+                session_id,
+                now=utc_now(),
+                min_interval_seconds=self.settings.activity_write_interval_seconds,
+            )
 
     async def effective_absolute_expires_at(
         self,
@@ -1189,26 +1775,31 @@ def install_auth(
             raise failure
         result = {}
         failure = None
-        async with service.transaction() as tx:
-            now_dt = utc_now()
-            context = await service.audit_context(tx, request, now_dt)
-            try:
-                await service.check_rate(tx, "auth", now_dt)
-                result = await dispatch(
-                    service, tx, action, body, request, response, now_dt
+        try:
+            async with service.transaction() as tx:
+                now_dt = utc_now()
+                context = await service.audit_context(tx, request, now_dt)
+                try:
+                    await service.check_rate(tx, "auth", now_dt)
+                    result = await dispatch(
+                        service, tx, action, body, request, response, now_dt
+                    )
+                except HTTPException as exc:
+                    failure = exc
+                except (ValueError, KeyError, TypeError) as exc:
+                    failure = AuthFailure(401, "invalid_credential")
+                    del exc
+                if failure is not None and failure.status_code != 429:
+                    await service.record_rate_attempt(tx, "auth", now_dt)
+                await tx.append_audit(
+                    await service.audit_record(
+                        tx, request, action, now_dt, failure, body=body, context=context
+                    )
                 )
-            except HTTPException as exc:
-                failure = exc
-            except (ValueError, KeyError, TypeError) as exc:
-                failure = AuthFailure(401, "invalid_credential")
-                del exc
-            if failure is not None and failure.status_code != 429:
-                await service.record_rate_attempt(tx, "auth", now_dt)
-            await tx.append_audit(
-                await service.audit_record(
-                    tx, request, action, now_dt, failure, body=body, context=context
-                )
-            )
+        except BaseException:
+            service.clear_pending_revocations()
+            raise
+        service.flush_pending_revocations()
         if failure:
             raise failure
         return result
@@ -1237,6 +1828,7 @@ ACTIONS = {
     "device-proof-options",
     "device-proof-complete",
     "device-proof/complete",
+    "connection-ticket",
     "complete",
     "recover",
     "sessions",
@@ -1515,6 +2107,7 @@ async def dispatch(
             await tx.devices.mark_device_revoked(
                 new_device_id, reason="device_key_conflict", now=now_dt
             )
+            service._queue_revocation(device_id=new_device_id)
             raise AuthFailure(409, "conflict")
         revoked = await tx.sessions.revoke_session(
             device_session.session_id, reason="device_registered", now=now_dt
@@ -1528,6 +2121,7 @@ async def dispatch(
                 trace_id=request_trace_id(request),
                 now=now_dt,
             )
+            service._queue_revocation(session_id=device_session.session_id)
         new_session_id = await service.issue_session(
             tx,
             response,
@@ -1777,6 +2371,7 @@ async def dispatch(
                 trace_id=request_trace_id(request),
                 now=now_dt,
             )
+            service._queue_revocation(session_id=session_id)
         new_session_id = await service.issue_session(
             tx,
             response,
@@ -2036,6 +2631,7 @@ async def dispatch(
                         trace_id=request_trace_id(request),
                         now=now_dt,
                     )
+                    service._queue_revocation(session_id=session_view.session_id)
                 expires_at = (
                     None if session_view.recovery else session_view.absolute_expires_at
                 )
@@ -2138,6 +2734,8 @@ async def dispatch(
                 trace_id=request_trace_id(request),
                 now=now_dt,
             )
+            service._queue_revocation(session_id=session_id)
+        service._queue_revocation(owner_id=owner.id)
         await tx.credentials.invalidate_challenges(now=now_dt, all_challenges=True)
         await service.issue_session(tx, response, now_dt, owner.id, None, recovery=True)
         return {"ok": True, "registration_required": True}
@@ -2147,6 +2745,11 @@ async def dispatch(
     service.csrf(session, request)
     if session.recovery:
         raise HTTPException(401)
+    if action == "connection-ticket":
+        service.require_current_token(session)
+        return await service.issue_connection_ticket(
+            tx, session, body.get("purpose"), now_dt
+        )
     if action == "rotate":
         service.require_current_token(session)
     elif action not in ("sessions", "credentials", "logout"):
@@ -2236,6 +2839,7 @@ async def dispatch(
                 trace_id=request_trace_id(request),
                 now=now_dt,
             )
+            service._queue_revocation(session_id=session_id)
         await tx.credentials.invalidate_challenges(
             now=now_dt, credential_id=selected.id
         )
@@ -2283,6 +2887,9 @@ async def dispatch(
                 trace_id=request_trace_id(request),
                 now=now_dt,
             )
+            service._queue_revocation(session_id=session_id)
+        if action == "revoke-all":
+            service._queue_revocation(owner_id=owner.id)
         if session.session_id in revoked_sessions:
             delete_session_cookies(response)
         return {"ok": True}

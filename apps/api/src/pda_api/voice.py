@@ -7,6 +7,7 @@ import base64
 import binascii
 import inspect
 import io
+import json
 import logging
 import wave
 from contextlib import suppress
@@ -18,6 +19,12 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException
 
+from pda_api.auth import (
+    CONNECTION_DB_RECHECK_SECONDS,
+    CONNECTION_REPROOF_HTM,
+    CONNECTION_REPROOF_PATH,
+    parse_reproof_frame,
+)
 from pda_api.speech_output import SAMPLE_RATE, error_code
 from pda_api.speech_pipeline import (
     SpeechUtteranceRunner,
@@ -112,10 +119,19 @@ class VoiceSessionRegistry:
 
 
 class VoiceSession:
-    def __init__(self, socket: WebSocket, owner_id: UUID) -> None:
+    def __init__(
+        self,
+        socket: WebSocket,
+        owner_id: UUID,
+        *,
+        binding: Any = None,
+        auth: Any = None,
+    ) -> None:
         self.socket = socket
         self.owner_id = owner_id
         self.app = socket.app
+        self.binding = binding
+        self.auth_service = auth
         self.generation: UUID | None = None
         self.used: set[UUID] = set()
         self.input_seq = 0
@@ -135,7 +151,20 @@ class VoiceSession:
         self.send_lock = asyncio.Lock()
 
     async def authorize(self, *, record_user_activity: bool = False) -> None:
-        auth = self.app.state.auth
+        auth = self.auth_service or getattr(self.app.state, "auth", None)
+        if auth is None:
+            raise HTTPException(401)
+        if self.binding is not None:
+            valid = await auth.connection_valid(
+                session_id=self.binding.session_id,
+                device_id=self.binding.device_id,
+                owner_id=self.owner_id,
+            )
+            if not valid:
+                raise HTTPException(401)
+            if record_user_activity:
+                await auth.record_connection_activity(self.binding.session_id)
+            return
         if record_user_activity and _accepts_keyword(
             auth.authorize, "record_user_activity"
         ):
@@ -148,6 +177,32 @@ class VoiceSession:
             authorized = await auth.authorize(self.socket, revalidate=True)
         if authorized != self.owner_id:
             raise HTTPException(401)
+
+    async def send_reproof_challenge(self, challenge: str) -> None:
+        auth = self.auth_service or getattr(self.app.state, "auth", None)
+        expires_in = int(auth.settings.challenge_seconds) if auth is not None else 0
+        htu = (
+            f"{auth.settings.origin}{CONNECTION_REPROOF_PATH}"
+            if auth is not None
+            else ""
+        )
+        payload = {
+            "challenge": challenge,
+            "expires_in": expires_in,
+            "htm": CONNECTION_REPROOF_HTM,
+            "htu": htu,
+        }
+        async with self.send_lock:
+            await self.socket.send_json(
+                {
+                    "type": "auth.reproof",
+                    "challenge": challenge,
+                    "expires_in": expires_in,
+                    "htm": CONNECTION_REPROOF_HTM,
+                    "htu": htu,
+                    "payload": payload,
+                }
+            )
 
     async def emit(self, generation: UUID, kind: str, **payload: Any) -> None:
         async with self.send_lock:
@@ -401,17 +456,66 @@ def install_voice(app: FastAPI) -> None:
     async def voice_socket(socket: WebSocket) -> None:
         session = None
         receive: asyncio.Task[str] | None = None
+        registration = None
         try:
             auth = getattr(app.state, "auth", None)
             if auth is None:
                 raise HTTPException(401)
-            owner_id = await auth.authorize(socket)
+            binding = await auth.authorize_connection(socket, purpose="voice_ws")
+            owner_id = binding.owner_id
             if getattr(app.state, "chat", None) is None:
                 raise ChatUnavailable
             await socket.accept()
-            session = VoiceSession(socket, owner_id)
+            session = VoiceSession(
+                socket, owner_id, binding=binding, auth=auth
+            )
             registry.register(session)
+            registration = auth.register_connection(
+                binding.session_id, binding.device_id, binding.owner_id
+            )
+            revocation_event = registration.event
+            loop = asyncio.get_running_loop()
+            last_db_check = loop.time()
+            last_reproof = loop.time()
+            reproof_challenge: str | None = None
+            reproof_deadline: float | None = None
             while True:
+                now_mono = loop.time()
+                if revocation_event.is_set():
+                    raise HTTPException(401)
+                if (
+                    reproof_challenge is not None
+                    and reproof_deadline is not None
+                    and now_mono >= reproof_deadline
+                ):
+                    raise HTTPException(401)
+                if now_mono - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
+                    last_db_check = now_mono
+                    if not await auth.connection_valid(
+                        session_id=binding.session_id,
+                        device_id=binding.device_id,
+                        owner_id=binding.owner_id,
+                    ):
+                        raise HTTPException(401)
+                if (
+                    reproof_challenge is None
+                    and binding.binding_level >= 1
+                    and binding.session_id is not None
+                    and binding.device_id is not None
+                    and now_mono - last_reproof
+                    >= auth.settings.connection_reproof_seconds
+                ):
+                    challenge = await auth.issue_connection_reproof_challenge(
+                        binding.session_id, binding.device_id
+                    )
+                    reproof_challenge = challenge
+                    reproof_deadline = now_mono + float(
+                        min(
+                            int(auth.settings.challenge_seconds),
+                            int(auth.settings.connection_reproof_seconds),
+                        )
+                    )
+                    await session.send_reproof_challenge(challenge)
                 await session.authorize()
                 if session.task and session.task.done():
                     with suppress(asyncio.CancelledError):
@@ -423,6 +527,36 @@ def install_voice(app: FastAPI) -> None:
                     continue
                 raw = receive.result()
                 receive = None
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    message = None
+                fields = parse_reproof_frame(message)
+                if fields is not None:
+                    challenge_value, proof_value = fields
+                    if reproof_challenge is not None:
+                        assert (
+                            binding.session_id is not None
+                            and binding.device_id is not None
+                        )
+                        if challenge_value == reproof_challenge and proof_value:
+                            try:
+                                verified = await auth.verify_connection_reproof(
+                                    binding.session_id,
+                                    binding.device_id,
+                                    challenge_value,
+                                    proof_value,
+                                )
+                            except HTTPException, AuthUnavailable:
+                                verified = False
+                            if not verified:
+                                raise HTTPException(401)
+                            reproof_challenge = None
+                            reproof_deadline = None
+                            last_reproof = loop.time()
+                        else:
+                            raise HTTPException(401)
+                    continue
                 await session.handle(raw)
         except ValueError, ValidationError, binascii.Error, KeyError:
             if session and session.generation:
@@ -450,6 +584,8 @@ def install_voice(app: FastAPI) -> None:
             if receive is not None:
                 with suppress(WebSocketDisconnect, RuntimeError):
                     await _settle_cancelled(receive)
+            if registration is not None:
+                registration.unregister()
             if session:
                 registry.unregister(session)
                 with suppress(
