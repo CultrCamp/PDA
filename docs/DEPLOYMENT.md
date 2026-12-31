@@ -59,6 +59,8 @@ Config schema version, validation, secret refs. Import redacts/excludes secrets 
 
 **번들 온디바이스 STT(tinyasr):** 서버는 소유자에게 `source=bundled`인 tinyasr STT Provider를 자동 등록하며 설치용 YAML의 `providers`에 기록하지 않는다. 초기 설정의 Provider 연결 검사 통과 조건에도 포함하지 않으므로, 검사를 통과한 사용자 Provider가 하나 이상 있어야 초기 설정을 완료할 수 있다. 컨테이너 이미지에는 업스트림 tinyasr의 전체 언어 모델 팩, `tinylid` 자동 감지 모델, Silero VAD ONNX, WebAssembly 빌드가 포함되며 웹이 같은 출처 정적 자산으로 제공한다. 브라우저는 사용자 인식 언어 설정에 따라 필요한 모델만 로드하고(자동 설정은 영어 초기 모델 + `tinylid` 자동 감지), 로드한 자산을 SHA-256 검증 후 IndexedDB에 버전별로 캐시한다. 외부 CDN·HuggingFace·GitHub 런타임 요청은 없다. 전체 모델 포함으로 컨테이너 이미지 크기가 수백 MiB~1 GiB 규모로 증가한다([ADR-047](adrs/ADR-047.md), [스펙](specs/tinyasr-stt-provider-spec.md)).
 
+**OpenAI 호환 `/realtime` Provider(ADR-048, 설계):** `openai_realtime` Adapter는 OpenAI-compatible `/realtime` 엔드포인트에 **서버에서** 연결한다. Provider 옵션 `realtime_options.transport`로 `websocket`(기본)과 `webrtc`를 선택하며, 브라우저는 Provider에 직접 연결하지 않고 기존 인증된 음성 WebSocket·SSE만 사용한다. WebRTC는 서버가 오디오 트랙·`oai-events` 데이터 채널로 RTCPeerConnection을 만들어 SDP를 교환하므로 서버 WebRTC 라이브러리 의존성이 필요하다. 의존성은 라이선스·Python 3.15·linux/amd64·linux/arm64 지원을 확인한 뒤 도입하며, 도입하지 못하면 `webrtc` 전송은 `realtime_transport_unavailable` 명시적 오류로 실패한다. 설치용 YAML의 Provider 항목은 선택적으로 `realtime_options`를 가질 수 있고 기존 Provider는 기본값 `websocket`으로 하위 호환한다([ADR-048](adrs/ADR-048.md), [스펙](specs/openai-realtime-provider-spec.md)).
+
 **시간대 변경:** 초기 설정이 완료된 뒤에는 운영 중 `서버 설정`에서 서버 전역 IANA 타임존을 바꿀 수 있다. 변경은 설치용 YAML의 `server.timezone`과 DB `settings`(`scope=server`, `key=timezone`)에 함께 저장하고 서버를 재시작하지 않고 적용한다. 서버 기동 시 YAML의 `server.timezone`을 기준으로 DB 설정을 맞추며, 이 값은 화면 표시·날짜 경계·번들 MCP·알림 방해 금지 시간 등 서비스의 모든 시간 계산에 적용된다([ADR-033](adrs/ADR-033.md)).
 
 최소 YAML 예시:
