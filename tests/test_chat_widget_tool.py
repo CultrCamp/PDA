@@ -6,8 +6,9 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
+from pda_logging.content import ContentCategory, ContentSinkProtocol
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import IntegrationCreate, IntegrationKind
 from pda_mcp.store import InMemoryIntegrationStore
@@ -64,6 +66,14 @@ async def _widget_manager(
     return manager, integrations
 
 
+class _RecordingContentSink:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    def write_content(self, record: Mapping[str, Any]) -> None:
+        self.records.append(dict(record))
+
+
 def _chat_worker(
     tmp_path,
     owner,
@@ -75,6 +85,7 @@ def _chat_worker(
     manager: MCPManager,
     tool_store: MemoryToolStore | None = None,
     chat_logging: bool = False,
+    content_sink: ContentSinkProtocol | None = None,
 ) -> tuple[ChatWorker, MemoryToolStore]:
     tool_store = tool_store or MemoryToolStore()
     gateway = LLMGateway(
@@ -93,6 +104,7 @@ def _chat_worker(
             tool_service=ToolService(tool_store, ToolRegistry()),
             mcp_manager=manager,
             chat_logging=chat_logging,
+            content_sink=content_sink,
         ),
         tool_store,
     )
@@ -558,6 +570,7 @@ def test_chat_logging_includes_tool_attempt_voice_and_widget_part(
         )
         claim = _claim(owner)
         store = _FakeStore(claim=claim, history=[("user", "상태")])
+        content_sink = _RecordingContentSink()
         worker, _ = _chat_worker(
             tmp_path,
             owner,
@@ -567,35 +580,59 @@ def test_chat_logging_includes_tool_attempt_voice_and_widget_part(
             engine=engine,
             manager=manager,
             chat_logging=True,
+            content_sink=content_sink,
         )
 
         with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
             assert await worker.tick() is True
+
+        assert len(content_sink.records) == 2
+        attempt_records = [
+            record
+            for record in content_sink.records
+            if record["status"] == "tool_call"
+        ]
+        assert len(attempt_records) == 1
+        attempt = attempt_records[0]
+        assert attempt["content"] is True
+        assert attempt["category"] == ContentCategory.CHAT_LOGGING.value
+        assert attempt["assistant_response"] == "확인할게요. "
+        assert attempt["attempt"] == 1
+        assert attempt["tool_calls"] == [
+            {
+                "id": "call-widget",
+                "name": widget_alias,
+                "arguments": arguments,
+            }
+        ]
+        final_records = [
+            record
+            for record in content_sink.records
+            if record["status"] == "completed"
+        ]
+        assert len(final_records) == 1
+        final_record = final_records[0]
+        assert final_record["content"] is True
+        assert final_record["category"] == ContentCategory.CHAT_LOGGING.value
+        assert final_record["user_message"] == "상태"
+        assert final_record["assistant_response"] == final
+        assert final_record["trace"]["trace_id"] == str(claim.turn.trace_id)
+        assert final_record["trace"]["turn_id"] == str(claim.turn.id)
+        assert final_record["trace"]["job_id"] == str(claim.turn.id)
+        assert final_record["trace"]["request_id"] == str(claim.request_id)
 
         messages = [
             record.getMessage()
             for record in caplog.records
             if record.name == "pda_worker.chat"
         ]
-        attempts = [
-            message for message in messages if message.startswith("chat_attempt")
-        ]
-        assert len(attempts) == 1
-        assert "확인할게요." in attempts[0]
-        assert widget_alias in attempts[0]
-        assert "template" in attempts[0]
-        assert "<p>{{ x }}</p>" in attempts[0]
-        voices = [message for message in messages if message.startswith("chat_voice")]
-        assert any("text=카드입니다." in message for message in voices)
-        parts = [message for message in messages if message.startswith("chat_part")]
-        assert len(parts) == 1
-        assert '"mode":"generated"' in parts[0]
-        assert '"widget_version":1' in parts[0]
-        responses = [
-            message for message in messages if message.startswith("chat_response")
-        ]
-        assert len(responses) == 1
-        assert '"version":1' in responses[0]
+        for prefix in ("chat_attempt", "chat_voice", "chat_part", "chat_response"):
+            assert not any(message.startswith(prefix) for message in messages)
+        assert "확인할게요." not in caplog.text
+        assert "카드입니다." not in caplog.text
+        assert final not in caplog.text
+        assert "<p>{{ x }}</p>" not in caplog.text
+        assert "상태" not in caplog.text
 
     asyncio.run(exercise())
 

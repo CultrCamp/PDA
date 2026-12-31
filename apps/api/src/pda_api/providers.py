@@ -1,6 +1,7 @@
 """Thin FastAPI routes for server-side unified AI Provider sources (route -> auth -> service)."""
 
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated, Literal
@@ -26,6 +27,7 @@ from pda_api.provider_service import (
     ProviderService,
     ProviderValidationError,
 )
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
@@ -271,10 +273,14 @@ def install_providers(
     async def handle_unavailable(
         request: Request, exc: ProviderUnavailable
     ) -> JSONResponse:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "provider_store_unavailable trace_id=%s",
+            "provider_store_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return _error_response(
             request,

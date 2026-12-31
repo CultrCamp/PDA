@@ -7,6 +7,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from pda_emotion.events import (
+    flush_transition_logging,
+    record_state_transition,
+    transition_logging,
+)
 from pda_emotion.model import (
     EXPRESSION_IDS,
     IDLE_STYLES,
@@ -315,7 +320,11 @@ def apply_emotion(
         version=previous.version + 1,
         updated_at=now,
     )
-    return Transition(stored=stored, validated_delta=validated_delta, hint=hint)
+    transition = Transition(
+        stored=stored, validated_delta=validated_delta, hint=hint
+    )
+    record_state_transition(previous, stored)
+    return transition
 
 
 class EmotionEngine:
@@ -350,18 +359,22 @@ class EmotionEngine:
         now: datetime | None = None,
         trace_id: UUID | None = None,
     ) -> ApplyOutcome:
-        return await self.store.apply(
-            persona_id,
-            event_id,
-            proposal,
-            source=source,
-            context_ref=context_ref,
-            temporary=temporary,
-            limits=self.limits,
-            instance_id=self.instance_id,
-            now=now or self._clock(),
-            trace_id=trace_id,
-        )
+        with transition_logging(trigger=source, temporary=temporary) as collector:
+            outcome = await self.store.apply(
+                persona_id,
+                event_id,
+                proposal,
+                source=source,
+                context_ref=context_ref,
+                temporary=temporary,
+                limits=self.limits,
+                instance_id=self.instance_id,
+                now=now or self._clock(),
+                trace_id=trace_id,
+            )
+            if outcome.applied:
+                flush_transition_logging(collector)
+            return outcome
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
         return await self.store.snapshot(persona_id)

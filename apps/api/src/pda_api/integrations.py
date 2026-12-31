@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
+from pda_logging.redaction import classify_exception
 from pda_mcp.bundled.seeding import ensure_bundled_integrations
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -172,8 +173,13 @@ async def seed_bundled_integrations(
             schedule_data_dir=schedule_data_dir,
             timezone=timezone,
         )
-    except Exception:
-        logger.exception("bundled_mcp_seed_failed")
+    except Exception as exc:  # noqa: BLE001 - bundled seed failure stays non-fatal.
+        exception_class, reason = classify_exception(exc)
+        logger.error(
+            "bundled_mcp_seed_failed exception_class=%s reason=%s",
+            exception_class,
+            reason,
+        )
         return []
     if created:
         logger.info("bundled_mcp_seeded count=%s", len(created))

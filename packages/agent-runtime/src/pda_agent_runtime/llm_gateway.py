@@ -1,12 +1,22 @@
 import asyncio
 import logging
 import math
+import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable, SlotState
+from pda_agent_runtime.llm_slot import (
+    SLOT_CANCEL_CONFIRMED_EVENT,
+    SLOT_CANCEL_REQUESTED_EVENT,
+    SLOT_WAIT_EVENT,
+    LLMSlotStore,
+    LLMSlotUnavailable,
+    SlotState,
+    emit_slot_event,
+)
+from pda_logging.timing import elapsed_ms
 from pda_providers.capture import (
     CaptureComponent,
     CaptureMissingReason,
@@ -44,10 +54,19 @@ logger = logging.getLogger(__name__)
 CAPTURE_CHECK_TIMEOUT_SECONDS = 1.0
 CAPTURE_WRITE_TIMEOUT_SECONDS = 2.0
 CAPTURE_MISSING_WRITE_RESERVE_SECONDS = 0.5
+_monotonic = time.monotonic
 
 
 class LLMGatewayBusy(RuntimeError):
     """The scheduler must defer the request while the slot is held."""
+
+
+def _current_owner_epoch(slot_store: LLMSlotStore) -> int:
+    """Read the current slot epoch for contention diagnostics without failing."""
+    try:
+        return slot_store.state().owner_epoch
+    except Exception:  # noqa: BLE001 - diagnostics must never change busy handling
+        return 0
 
 
 def _safe_capture_code(exc: BaseException) -> str:
@@ -118,6 +137,7 @@ class LLMGateway:
         self._provider_key = provider_key
         self._stream_request_id: UUID | None = None
         self._stream_epoch: int | None = None
+        self._stream_acquired_at: float | None = None
 
     @property
     def active_request_id(self) -> UUID | None:
@@ -125,6 +145,12 @@ class LLMGateway:
 
     def slot_state(self) -> SlotState:
         return self._slot_store.state()
+
+    def _stream_elapsed_ms(self) -> int:
+        started = self._stream_acquired_at
+        if started is None:
+            return 0
+        return elapsed_ms(started, _monotonic())
 
     def operator_release(
         self,
@@ -173,8 +199,30 @@ class LLMGateway:
         received_chunks: list[str] = []
         try:
             if isinstance(self._provider, QueueAwareLLMProvider):
+                wait_started = _monotonic()
                 with self._slot_store.locked() as slot:
-                    if slot is None or slot.state().lifecycle_state != "idle":
+                    if slot is None:
+                        emit_slot_event(
+                            SLOT_WAIT_EVENT,
+                            request_id=request.request_id,
+                            owner_epoch=_current_owner_epoch(self._slot_store),
+                            reason="lock_contended",
+                            duration_ms=elapsed_ms(wait_started, _monotonic()),
+                            outcome="wait",
+                        )
+                        raise LLMGatewayBusy(
+                            "The previous LLM request still holds the slot"
+                        )
+                    state = slot.state()
+                    if state.lifecycle_state != "idle":
+                        emit_slot_event(
+                            SLOT_WAIT_EVENT,
+                            request_id=request.request_id,
+                            owner_epoch=state.owner_epoch,
+                            reason="slot_not_idle",
+                            duration_ms=elapsed_ms(wait_started, _monotonic()),
+                            outcome="wait",
+                        )
                         raise LLMGatewayBusy(
                             "The previous LLM request still holds the slot"
                         )
@@ -322,20 +370,41 @@ class LLMGateway:
     async def _stream_with_slot(
         self, request: LLMRequest, start: LLMStreamFactory
     ) -> AsyncGenerator[LLMEvent]:
+        wait_started = _monotonic()
         with self._slot_store.locked() as slot:
             if slot is None:
+                emit_slot_event(
+                    SLOT_WAIT_EVENT,
+                    request_id=request.request_id,
+                    owner_epoch=_current_owner_epoch(self._slot_store),
+                    reason="lock_contended",
+                    duration_ms=elapsed_ms(wait_started, _monotonic()),
+                    outcome="wait",
+                )
                 raise LLMGatewayBusy("The previous LLM request still holds the slot")
             owner_epoch = slot.claim(request.request_id)
             if owner_epoch is None:
+                current = slot.state()
+                emit_slot_event(
+                    SLOT_WAIT_EVENT,
+                    request_id=request.request_id,
+                    owner_epoch=current.owner_epoch,
+                    reason="slot_not_idle",
+                    duration_ms=elapsed_ms(wait_started, _monotonic()),
+                    outcome="wait",
+                )
                 raise LLMGatewayBusy("The previous LLM request still holds the slot")
 
+            acquired_at = _monotonic()
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self._timeout_seconds
             ended = False
+            ended_reason = "completed"
             received_delta = False
             unknown_reason = "stream_aborted"
             self._stream_request_id = request.request_id
             self._stream_epoch = owner_epoch
+            self._stream_acquired_at = acquired_at
             try:
                 async with aclosing(start()) as upstream:
                     while True:
@@ -354,9 +423,11 @@ class LLMGateway:
                         ):
                             ended = not received_delta
                             unknown_reason = "partial_failure"
+                            ended_reason = "rejected_before_delta"
                             raise
                         except LLMRequestCancelled:
                             ended = True
+                            ended_reason = "request_cancelled"
                             raise
                         except LLMTimeout:
                             unknown_reason = "timeout"
@@ -387,14 +458,20 @@ class LLMGateway:
                             unknown_reason = "timeout"
                             raise LLMTimeout("The LLM stream exceeded its deadline")
                         if ended:
+                            ended_reason = "completed"
                             break
                         received_delta = True
                         yield event
             finally:
                 self._stream_request_id = None
                 self._stream_epoch = None
+                self._stream_acquired_at = None
                 if ended:
-                    slot.release(request.request_id, expected_epoch=owner_epoch)
+                    slot.release(
+                        request.request_id,
+                        expected_epoch=owner_epoch,
+                        reason=ended_reason,
+                    )
                 else:
                     slot.mark_unknown(
                         request.request_id,
@@ -408,7 +485,28 @@ class LLMGateway:
         """Cancel an owned stream while leaving slot release to its lifecycle."""
         if self._stream_request_id != request_id:
             return CancelResult.UNCONFIRMED
-        return await self._cancel(request_id, timeout=min(1.0, self._timeout_seconds))
+        owner_epoch = self._stream_epoch if self._stream_epoch is not None else 0
+        emit_slot_event(
+            SLOT_CANCEL_REQUESTED_EVENT,
+            request_id=request_id,
+            owner_epoch=owner_epoch,
+            reason="local_cancel_requested",
+            duration_ms=self._stream_elapsed_ms(),
+            outcome="requested",
+        )
+        result = await self._cancel(
+            request_id, timeout=min(1.0, self._timeout_seconds)
+        )
+        if result is CancelResult.CONFIRMED:
+            emit_slot_event(
+                SLOT_CANCEL_CONFIRMED_EVENT,
+                request_id=request_id,
+                owner_epoch=owner_epoch,
+                reason="remote_cancel_confirmed",
+                duration_ms=self._stream_elapsed_ms(),
+                outcome="cancelled",
+            )
+        return result
 
     async def _cancel(self, request_id: UUID, *, timeout: float) -> CancelResult:
         try:
@@ -419,16 +517,38 @@ class LLMGateway:
 
     async def confirm_termination(self, request_id: UUID) -> CancelResult:
         """Retry provider cancellation for the request whose outcome is unknown."""
+        started = _monotonic()
         with self._slot_store.locked() as slot:
             if slot is None:
+                emit_slot_event(
+                    SLOT_WAIT_EVENT,
+                    request_id=request_id,
+                    owner_epoch=_current_owner_epoch(self._slot_store),
+                    reason="lock_contended",
+                    duration_ms=elapsed_ms(started, _monotonic()),
+                    outcome="wait",
+                )
                 return CancelResult.UNCONFIRMED
             current = slot.state()
             if current.request_id != request_id:
                 return CancelResult.UNCONFIRMED
 
             result = await self._cancel(request_id, timeout=self._timeout_seconds)
+            duration_ms = elapsed_ms(started, _monotonic())
             if result is CancelResult.CONFIRMED:
-                slot.release(request_id, expected_epoch=current.owner_epoch)
+                emit_slot_event(
+                    SLOT_CANCEL_CONFIRMED_EVENT,
+                    request_id=request_id,
+                    owner_epoch=current.owner_epoch,
+                    reason="remote_cancel_confirmed",
+                    duration_ms=duration_ms,
+                    outcome="cancelled",
+                )
+                slot.release(
+                    request_id,
+                    expected_epoch=current.owner_epoch,
+                    reason="termination_confirmed",
+                )
             elif current.lifecycle_state == "active":
                 slot.mark_unknown(
                     request_id,

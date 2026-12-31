@@ -8,6 +8,7 @@ the same transaction; reconnecting clients catch up through
 
 import asyncio
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, time
 from typing import Annotated, Any, Literal
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.sidechannel import SidechannelMailDispatcher, SidechannelMailOutcome
 from pda_notifications.channels.config import ChannelKind
 from pda_notifications.delivery import NotificationDeliveryOrchestrator
@@ -296,10 +298,14 @@ def install_notifications(
 
     @app.exception_handler(NotificationUnavailable)
     async def notification_unavailable(request: Request, exc: NotificationUnavailable):
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "notification_storage_unavailable trace_id=%s",
+            "notification_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             getattr(request.state, "trace_id", None),
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error_response(
             request, 503, "storage_unavailable", "알림 저장소에 연결할 수 없습니다."

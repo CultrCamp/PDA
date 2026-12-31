@@ -23,6 +23,7 @@ from pda_api.server_timezone import (
     ServerTimezoneService,
     ServerTimezoneView,
 )
+from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
 from pda_persistence.install_config import (
@@ -49,6 +50,12 @@ from pda_persistence.setup_state import (
     InMemorySetupStateStore,
     SetupStateStore,
     SetupStateUnavailable,
+)
+from pda_security.audit_bridge import (
+    ConfigAuditBridge,
+    diff_config_field_names,
+    emit_audit_write_failed,
+    normalize_trace_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -629,9 +636,11 @@ def install_setup(
     settings: SetupSettings,
     authorize: OwnerAuthorize | None = None,
     state: SetupStateStore | None = None,
+    audit_bridge: ConfigAuditBridge | None = None,
 ) -> None:
     app.state.setup_settings = settings
     app.state.setup_state = state or InMemorySetupStateStore()
+    config_audit = audit_bridge if audit_bridge is not None else ConfigAuditBridge()
 
     def current_settings(request: Request) -> SetupSettings:
         value = getattr(request.app.state, "setup_settings", None)
@@ -795,11 +804,49 @@ def install_setup(
                     previous_raw_bytes = cfg.config_path.read_bytes()
                 except OSError:
                     previous_raw_bytes = None
+        changed_fields = diff_config_field_names(
+            previous_config.model_dump(mode="json")
+            if previous_config is not None
+            else None,
+            install_config.model_dump(mode="json"),
+        )
+        previous_version = (
+            str(previous_config.schema_version)
+            if previous_config is not None
+            else None
+        )
+        new_version = str(install_config.schema_version)
+
+        def record_config_audit(outcome: str, reason: str | None = None) -> None:
+            # Field names and versions only: secret values are never passed.
+            try:
+                config_audit.record_change(
+                    action="setup_complete",
+                    actor_scope=f"owner:{owner_id}",
+                    object_ref="config:install",
+                    changed_fields=changed_fields,
+                    previous_version=previous_version,
+                    new_version=new_version,
+                    outcome=outcome,
+                    reason=reason,
+                    trace_id=normalize_trace_id(
+                        getattr(request.state, "trace_id", None)
+                    ),
+                    request_id=normalize_trace_id(
+                        getattr(request.state, "request_id", None)
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - audit failure must not break setup
+                emit_audit_write_failed(
+                    domain="config", action="setup_complete", denied=False
+                )
+
         try:
             _write_install_config_preserving_notifications(
                 cfg.config_path, install_config, preserved
             )
         except InstallConfigError as exc:
+            record_config_audit("failed", reason=exc.code)
             logger.error("install_config_invalid code=%s", exc.code)
             raise SetupError(
                 500,
@@ -807,6 +854,7 @@ def install_setup(
                 "설치용 설정을 검증하지 못했습니다.",
             ) from None
         except OSError:
+            record_config_audit("failed", reason="io_error")
             logger.error("install_config_write_failed")
             raise SetupError(
                 500,
@@ -826,22 +874,41 @@ def install_setup(
                         _write_install_config_preserving_notifications(
                             cfg.config_path, previous_config, preserved
                         )
-                    except InstallConfigError, OSError:
-                        logger.exception("setup_timezone_yaml_restore_failed")
+                    except (InstallConfigError, OSError) as restore_exc:
+                        exception_class, reason = classify_exception(restore_exc)
+                        logger.error(
+                            "setup_timezone_yaml_restore_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 elif previous_raw_bytes is not None:
                     try:
                         _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
-                    except OSError:
-                        logger.exception("setup_timezone_yaml_restore_failed")
+                    except OSError as restore_exc:
+                        exception_class, reason = classify_exception(restore_exc)
+                        logger.error(
+                            "setup_timezone_yaml_restore_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 elif not had_config_file:
                     try:
                         cfg.config_path.unlink(missing_ok=True)
-                    except OSError:
-                        logger.exception("setup_timezone_yaml_remove_failed")
+                    except OSError as remove_exc:
+                        exception_class, reason = classify_exception(remove_exc)
+                        logger.error(
+                            "setup_timezone_yaml_remove_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 logger.error(
                     "setup_timezone_sync_failed code=%s",
                     getattr(exc, "code", type(exc).__name__),
                 )
+                record_config_audit("failed", reason="unavailable")
                 raise SetupError(
                     503,
                     "storage_unavailable",
@@ -850,12 +917,14 @@ def install_setup(
         try:
             await state.mark_completed()
         except SetupStateUnavailable:
+            record_config_audit("failed", reason="unavailable")
             logger.error("setup_state_write_failed")
             raise SetupError(
                 503,
                 "storage_unavailable",
                 "초기 설정 상태를 저장할 수 없습니다.",
             ) from None
+        record_config_audit("ok")
         manager = getattr(request.app.state, "mcp_manager", None)
         bundled_command = getattr(request.app.state, "bundled_mcp_command", None)
         if manager is not None:

@@ -17,6 +17,12 @@ from pda_notifications.model import (
     PushSubscription,
     PushSubscriptionInput,
 )
+from pda_notifications.observability import (
+    emit_ack_recorded,
+    emit_dedup_evaluated,
+    emit_dedup_suppressed,
+    emit_subscription_disabled,
+)
 from pda_notifications.policy import (
     NotificationPolicy,
     RoutingDecision,
@@ -111,9 +117,19 @@ class NotificationService:
         *,
         trace_id: UUID | None = None,
     ) -> Notification:
-        notification, _created = await self._store.create(
+        notification, created = await self._store.create(
             owner_id, data, self._now(), trace_id=trace_id
         )
+        emit_dedup_evaluated(
+            notification_id=notification.id,
+            severity=notification.severity,
+            created=created,
+        )
+        if not created:
+            emit_dedup_suppressed(
+                notification_id=notification.id,
+                severity=notification.severity,
+            )
         return notification
 
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification:
@@ -139,9 +155,15 @@ class NotificationService:
         *,
         trace_id: UUID | None = None,
     ) -> Notification:
-        return await self._store.mark_read(
+        notification = await self._store.mark_read(
             owner_id, notification_id, self._now(), trace_id=trace_id
         )
+        emit_ack_recorded(
+            notification_id=notification.id,
+            action="read",
+            status=notification.status,
+        )
+        return notification
 
     async def ack(
         self,
@@ -150,9 +172,15 @@ class NotificationService:
         *,
         trace_id: UUID | None = None,
     ) -> Notification:
-        return await self._store.ack(
+        notification = await self._store.ack(
             owner_id, notification_id, self._now(), trace_id=trace_id
         )
+        emit_ack_recorded(
+            notification_id=notification.id,
+            action="ack",
+            status=notification.status,
+        )
+        return notification
 
     async def due_renotifications(
         self, owner_id: UUID, *, now: datetime | None = None
@@ -239,7 +267,7 @@ class NotificationService:
         reason = _STATUS_TEXT.get(status_code or 0) if deactivate else error
         if deactivate and reason is None:
             reason = "gone"
-        return await self._store.update_subscription_failure(
+        updated = await self._store.update_subscription_failure(
             owner_id,
             subscription_id,
             status_code=status_code,
@@ -247,6 +275,13 @@ class NotificationService:
             deactivate=deactivate,
             now=self._now(),
         )
+        if deactivate:
+            emit_subscription_disabled(
+                subscription_id=updated.id,
+                reason=reason,
+                status_code=status_code,
+            )
+        return updated
 
     async def record_subscription_success(
         self, owner_id: UUID, subscription_id: UUID

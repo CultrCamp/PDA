@@ -5,11 +5,10 @@ import asyncio
 import datetime
 import ipaddress
 import logging
-import logging.handlers
 import os
-import re
 import secrets
 import time
+import traceback
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -29,6 +28,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.middleware import Middleware
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
@@ -39,6 +39,10 @@ from pda_api.character_activation import (
 from pda_api.character_card import CharacterCardService
 from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
+from pda_api.logging_middleware import (
+    RequestLoggingMiddleware,
+    isolate_uvicorn_loggers,
+)
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import (
@@ -56,6 +60,8 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_logging import LoggingRuntimeConfig, configure_logging
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
 from pda_mail.sidechannel import SidechannelMailDispatcher
@@ -98,8 +104,6 @@ from pda_persistence.db import (
 )
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
-    DEFAULT_LOG_BACKUP_COUNT,
-    DEFAULT_LOG_MAX_BYTES,
     DEFAULT_ORIGIN,
     ServerEnvConfig,
     build_redis_client,
@@ -112,7 +116,7 @@ from pda_persistence.install_config import (
     InstallConfig,
     InstallConfigError,
     InstallProviderConfig,
-    load_install_config,
+    load_install_config_for_boot,
     resolve_config_path,
 )
 from pda_persistence.integrations import PostgresIntegrationStore
@@ -767,8 +771,13 @@ def create_server_app(
             ) -> list[BriefingItem]:
                 try:
                     health = await chat_store.worker_health()
-                except Exception:
-                    logger.warning("briefing_server_source_failed", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - briefing stays non-fatal.
+                    exception_class, reason = classify_exception(exc)
+                    logger.warning(
+                        "briefing_server_source_failed exception_class=%s reason=%s",
+                        exception_class,
+                        reason,
+                    )
                     return []
                 if health.status is None:
                     return []
@@ -918,8 +927,17 @@ def create_server_app(
                 if runtime is not None:
                     try:
                         await runtime.sync(provider_store, owner_exists)
-                    except Exception:
-                        logger.exception("decision_provider_runtime_sync_failed")
+                    except Exception as exc:  # noqa: BLE001 - startup sync is best effort.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "decision_provider_runtime_sync_failed exception_class=%s "
+                            "reason=%s traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
                 await backfill_setup_completion(
                     config_path=resolved_config_path,
                     server=config.model_copy(
@@ -974,7 +992,7 @@ def create_server_app(
                 slot_root=config.provider_slot_root,
                 connect_timeout_seconds=config.llm_connect_timeout_seconds,
                 include_stream_usage=config.llm_include_stream_usage,
-                chat_logging=config.chat_logging,
+                chat_logging=config.resolved_logging.chat_logging,
                 capture_writer=context_capture_store,
                 emotion=emotion_engine,
                 memory=memory_engine,
@@ -1007,8 +1025,17 @@ def create_server_app(
                             try:
                                 scheduler = create_job_scheduler(owner_id)
                                 worker.set_scheduler(scheduler)
-                            except Exception:
-                                logger.exception("job_scheduler_init_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "job_scheduler_init_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                         if owner_id is not None and await worker.tick_owner(owner_id):
                             continue
                         if (
@@ -1021,19 +1048,46 @@ def create_server_app(
                                     owner_id,
                                     datetime.datetime.now(datetime.UTC),
                                 )
-                            except Exception:
-                                logger.exception("chat_cleanup_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "chat_cleanup_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                             try:
                                 await context_capture_store.cleanup_expired(
                                     owner_id,
                                     datetime.datetime.now(datetime.UTC),
                                 )
-                            except Exception:
-                                logger.exception("context_capture_cleanup_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "context_capture_cleanup_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                     except ChatUnavailable:
                         logger.warning("chat_worker_storage_unavailable")
-                    except Exception:
-                        logger.exception("chat_worker_tick_error")
+                    except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "chat_worker_tick_error exception_class=%s "
+                            "reason=%s traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
                     await wakeup.wait()
 
             async def source_loop(schedule: SourceSchedule) -> None:
@@ -1136,6 +1190,10 @@ def create_server_app(
                 await redis_client.aclose()
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    # Keep request logging inside the existing request_context middleware so the
+    # structured log trace_id matches the X-Trace-Id response/error contract.
+    app.user_middleware.append(Middleware(RequestLoggingMiddleware))
+    isolate_uvicorn_loggers()
     configure_runtime_info(app, debug=config.debug)
     app.state.models_path = models_path
     auth_service = install_auth(app, auth_settings, store=None)
@@ -1203,155 +1261,77 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
     return key_path, cert_path
 
 
-_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
-_QUIET_LOGGERS = ("aiosqlite",)
-_TRACE_LOG_LEVEL = 5
-_WEBSOCKET_KEEPALIVE_LOGGER = "uvicorn.error"
-_WEBSOCKET_CONTROL_FRAME = re.compile(r"^[<>] (?:PING|PONG)\b")
-_WEBSOCKET_KEEPALIVE_FRAME = re.compile(
-    r"""^[<>] (?:TEXT|BINARY|CONT)\b.*["']type["']\s*:\s*["']keepalive["']"""
-)
-_WEBSOCKET_KEEPALIVE_STATUS = re.compile(r"\bkeepalive (?:ping|pong)\b")
-_log_file_handler: logging.FileHandler | None = None
-
-
-def _is_websocket_keepalive_or_ping_pong(message: str) -> bool:
-    return bool(
-        _WEBSOCKET_CONTROL_FRAME.match(message)
-        or _WEBSOCKET_KEEPALIVE_FRAME.match(message)
-        or _WEBSOCKET_KEEPALIVE_STATUS.search(message)
+def _logging_runtime_config(config: ServerEnvConfig) -> LoggingRuntimeConfig:
+    """Map install ``server.logging`` configuration onto the pda_logging runtime."""
+    logging_config = config.resolved_logging
+    level = logging_config.level
+    if config.logging is None and config.debug:
+        # §4/§6: server.debug selects debug only when no explicit logging level
+        # exists. Boot migration records logging.level=debug for legacy configs.
+        level = "debug"
+    return LoggingRuntimeConfig(
+        level=level,
+        debug=config.debug,
+        component_levels=logging_config.component_levels,
+        third_party_levels=logging_config.third_party_levels,
+        format=logging_config.format,
+        timezone=logging_config.timezone or config.timezone,
+        file=logging_config.file,
+        max_bytes=logging_config.max_bytes,
+        backup_count=logging_config.backup_count,
+        max_field_length=logging_config.max_field_length,
+        max_line_bytes=logging_config.max_line_bytes,
+        sampling=logging_config.sampling,
     )
 
 
-class _WebSocketKeepaliveFilter(logging.Filter):
-    """Lower keepalive and ping/pong frame logs below DEBUG (TRACE)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno != logging.DEBUG:
-            return True
-        if not _is_websocket_keepalive_or_ping_pong(record.getMessage()):
-            return True
-        record.levelno = _TRACE_LOG_LEVEL
-        record.levelname = "TRACE"
-        return record.levelno >= logging.getLogger(record.name).getEffectiveLevel()
+def _configure_server_logging(config: ServerEnvConfig) -> None:
+    """Install the single pda_logging runtime for the API process."""
+    configure_logging(_logging_runtime_config(config))
 
 
-def _install_websocket_keepalive_filter() -> None:
-    logger = logging.getLogger(_WEBSOCKET_KEEPALIVE_LOGGER)
-    if not any(isinstance(item, _WebSocketKeepaliveFilter) for item in logger.filters):
-        logger.addFilter(_WebSocketKeepaliveFilter())
+# Third-party loggers that stay at their default threshold unless explicitly
+# raised. Bootstrap mode needs all of them to observe setup/startup failures.
+_BOOTSTRAP_THIRD_PARTY_LOGGERS: tuple[str, ...] = ("aiosqlite", "httpx", "uvicorn")
 
 
-def _restrict_log_permissions(path: Path, mode: int) -> None:
-    if os.name != "posix":
+def _bootstrap_logging_runtime_config() -> LoggingRuntimeConfig:
+    """Forcibly enable all logging while the server is in first-boot setup.
+
+    ``config.yaml`` does not exist yet, so bootstrap cannot read logging
+    settings from it. Trace level, debug, trace-level allowlisted third-party
+    loggers, console output and disabled sampling make every setup event
+    observable without a file writer.
+    """
+    return LoggingRuntimeConfig(
+        level="trace",
+        debug=True,
+        third_party_levels={
+            name: "trace" for name in _BOOTSTRAP_THIRD_PARTY_LOGGERS
+        },
+        format="console",
+        file=None,
+        sampling="off",
+    )
+
+
+def _configure_bootstrap_logging() -> None:
+    """Install the forced bootstrap logging runtime until config.yaml exists."""
+    configure_logging(_bootstrap_logging_runtime_config())
+
+
+def _handle_boot_config_error(exc: InstallConfigError, path: Path) -> None:
+    """Map a boot loader error to first-boot setup or a clean process exit."""
+    if exc.code == "config_missing":
+        logger.warning("install_config_missing file=%s setup=required", path.name)
         return
-    with suppress(OSError):
-        os.chmod(path, mode)
-
-
-class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
-    """Size-rotating log handler that keeps files owner-only on POSIX."""
-
-    def _open(self):
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        descriptor = os.open(self.baseFilename, flags, 0o600)
-        try:
-            stream = os.fdopen(
-                descriptor,
-                self.mode,
-                encoding=self.encoding,
-                errors=self.errors,
-            )
-        except BaseException:
-            os.close(descriptor)
-            raise
-        _restrict_log_permissions(Path(self.baseFilename), 0o600)
-        return stream
-
-    def doRollover(self) -> None:
-        super().doRollover()
-        _restrict_log_permissions(Path(self.baseFilename), 0o600)
-        for index in range(1, self.backupCount + 1):
-            _restrict_log_permissions(Path(f"{self.baseFilename}.{index}"), 0o600)
-
-
-def _prepare_log_path(target: Path) -> None:
-    parent = target.parent
-    missing_parents: list[Path] = []
-    cursor = parent
-    while not cursor.exists():
-        missing_parents.append(cursor)
-        if cursor.parent == cursor:
-            break
-        cursor = cursor.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if target.is_dir():
-        raise IsADirectoryError(str(target))
-    # Only directories this server created are tightened; pre-existing parent
-    # directories keep their operator-managed permissions.
-    for directory in reversed(missing_parents):
-        _restrict_log_permissions(directory, 0o700)
-    if target.exists():
-        _restrict_log_permissions(target, 0o600)
-
-
-def _configure_logging(
-    *,
-    debug: bool,
-    log_file: Path | None = None,
-    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES,
-    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
-) -> None:
-    global _log_file_handler
-    level = logging.DEBUG if debug else logging.INFO
-    logging.basicConfig(level=level, format=_LOG_FORMAT)
-    logging.addLevelName(_TRACE_LOG_LEVEL, "TRACE")
-    root = logging.getLogger()
-    root.setLevel(level)
-    # aiosqlite logs every low-level SQLite operation at DEBUG. The slot store
-    # is polled on every worker tick, so keep debug mode readable.
-    for name in _QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
-    _install_websocket_keepalive_filter()
-    if log_file is None:
-        return
-    target = log_file.expanduser().resolve()
-    max_bytes = log_max_bytes if log_max_bytes > 0 else DEFAULT_LOG_MAX_BYTES
-    backup_count = max(log_backup_count, 0)
-    current = _log_file_handler
-    if (
-        current is not None
-        and current.baseFilename == str(target)
-        and isinstance(current, _SecureRotatingFileHandler)
-        and current.maxBytes == max_bytes
-        and current.backupCount == backup_count
-    ):
-        _restrict_log_permissions(target, 0o600)
-        current.setLevel(_TRACE_LOG_LEVEL)
-        return
-    if current is not None:
-        root.removeHandler(current)
-        current.close()
-        _log_file_handler = None
-    try:
-        _prepare_log_path(target)
-        handler = _SecureRotatingFileHandler(
-            target,
-            maxBytes=max_bytes,
-            backupCount=backup_count,
-            encoding="utf-8",
-        )
-    except OSError as exc:
-        root.warning(
-            "log_file_unavailable path=%s error=%s", target.name, type(exc).__name__
-        )
-        return
-    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
-    # Logger thresholds decide what is emitted; keep the file handler open to
-    # TRACE so demoted keepalive records reach the file when trace is enabled.
-    handler.setLevel(_TRACE_LOG_LEVEL)
-    root.addHandler(handler)
-    _log_file_handler = handler
+    logger.error(
+        "install_config_error code=%s file=%s fields=%s",
+        exc.code,
+        path.name,
+        ",".join(str(item.get("field", "")) for item in exc.fields) or "-",
+    )
+    raise SystemExit(2) from None
 
 
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
@@ -1363,35 +1343,21 @@ def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int
     return host, 9444
 
 
-def load_boot_install_config(path: Path) -> InstallConfig | None:
-    """Load the install YAML; a missing file starts the first-boot setup app."""
-    try:
-        return load_install_config(path)
-    except InstallConfigError as exc:
-        if exc.code == "config_missing":
-            logger.warning("install_config_missing file=%s setup=required", path.name)
-            return None
-        logger.error(
-            "install_config_error code=%s file=%s fields=%s",
-            exc.code,
-            path.name,
-            ",".join(str(item.get("field", "")) for item in exc.fields) or "-",
-        )
-        raise SystemExit(2) from None
-
-
 def create_server_app_from_config() -> FastAPI:
     """Import-string factory used by uvicorn reload mode."""
     yaml_path = resolve_config_path()
-    install = load_boot_install_config(yaml_path)
+    install: InstallConfig | None
+    try:
+        install = load_install_config_for_boot(yaml_path)
+    except InstallConfigError as exc:
+        _handle_boot_config_error(exc, yaml_path)
+        install = None
     if install is None:
-        return create_bootstrap_setup_app(config_path=yaml_path)
-    _configure_logging(
-        debug=install.server.debug,
-        log_file=install.server.log_file,
-        log_max_bytes=install.server.log_max_bytes,
-        log_backup_count=install.server.log_backup_count,
-    )
+        _configure_bootstrap_logging()
+        bootstrap_app = create_bootstrap_setup_app(config_path=yaml_path)
+        bootstrap_app.user_middleware.append(Middleware(RequestLoggingMiddleware))
+        return bootstrap_app
+    _configure_server_logging(install.server)
     return create_server_app(
         install.server,
         config_path=yaml_path,
@@ -1406,6 +1372,7 @@ def _run_bootstrap_setup(
     bind_host: str | None = None,
 ) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
+    _configure_bootstrap_logging()
     saved = False
     server_holder: dict[str, uvicorn.Server] = {}
 
@@ -1422,6 +1389,8 @@ def _run_bootstrap_setup(
         config_path=yaml_path,
         on_saved=on_saved,
     )
+    if isinstance(app, FastAPI):
+        app.user_middleware.append(Middleware(RequestLoggingMiddleware))
     host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
     server = uvicorn.Server(
         uvicorn.Config(
@@ -1431,6 +1400,7 @@ def _run_bootstrap_setup(
             ssl_keyfile=str(key_path),
             ssl_certfile=str(cert_path),
             access_log=False,
+            log_config=None,
         )
     )
     server_holder["server"] = server
@@ -1439,7 +1409,7 @@ def _run_bootstrap_setup(
 
 
 def main(argv: list[str] | None = None) -> None:
-    _configure_logging(debug=False)
+    configure_logging()
     parser = argparse.ArgumentParser(prog="pda_api.server")
     parser.add_argument(
         "--config",
@@ -1459,7 +1429,12 @@ def main(argv: list[str] | None = None) -> None:
     bind_host = args.host
     key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
     while True:
-        install = load_boot_install_config(yaml_path)
+        install: InstallConfig | None
+        try:
+            install = load_install_config_for_boot(yaml_path)
+        except InstallConfigError as exc:
+            _handle_boot_config_error(exc, yaml_path)
+            install = None
         if install is None:
             if not _run_bootstrap_setup(yaml_path, key_path, cert_path, bind_host):
                 return
@@ -1469,9 +1444,9 @@ def main(argv: list[str] | None = None) -> None:
         host, port = _listen_address(config.origin, bind_host)
         if debug:
             # The reloader parent must not open the log file: the spawned
-            # factory child owns the rotating handler. Two processes rotating
+            # factory child owns the file writer. Two processes rotating
             # the same file fails on Windows (WinError 32).
-            _configure_logging(debug=debug)
+            configure_logging(LoggingRuntimeConfig(level="debug", debug=True))
             os.environ[CONFIG_FILE_ENV] = str(yaml_path)
             uvicorn.run(
                 "pda_api.server:create_server_app_from_config",
@@ -1482,6 +1457,7 @@ def main(argv: list[str] | None = None) -> None:
                 ssl_certfile=str(cert_path),
                 access_log=True,
                 log_level="debug",
+                log_config=None,
                 reload=True,
                 reload_dirs=[
                     str(ROOT / "apps/api/src"),
@@ -1498,12 +1474,7 @@ def main(argv: list[str] | None = None) -> None:
                 ],
             )
             return
-        _configure_logging(
-            debug=debug,
-            log_file=config.log_file,
-            log_max_bytes=config.log_max_bytes,
-            log_backup_count=config.log_backup_count,
-        )
+        _configure_server_logging(config)
         app = create_server_app(
             config,
             config_path=yaml_path,
@@ -1516,6 +1487,7 @@ def main(argv: list[str] | None = None) -> None:
             ssl_keyfile=str(key_path),
             ssl_certfile=str(cert_path),
             access_log=False,
+            log_config=None,
         )
         return
 

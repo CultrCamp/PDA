@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 from base64 import b64encode
 from pathlib import Path
@@ -40,6 +41,71 @@ MIN_LOG_MAX_BYTES = 1024
 MAX_LOG_MAX_BYTES = 1024 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 5
 MAX_LOG_BACKUP_COUNT = 100
+DEFAULT_LOG_MAX_FIELD_LENGTH = 2048
+MIN_LOG_MAX_FIELD_LENGTH = 64
+MAX_LOG_MAX_FIELD_LENGTH = 65536
+DEFAULT_LOG_MAX_LINE_BYTES = 16384
+MIN_LOG_MAX_LINE_BYTES = 256
+MAX_LOG_MAX_LINE_BYTES = 1024 * 1024
+MIN_LOG_RETENTION_DAYS = 1
+MAX_LOG_RETENTION_DAYS = 3650
+MAX_LOG_PATH_LENGTH = 4096
+MAX_LOGGER_NAME_LENGTH = 128
+
+LogLevelLiteral = Literal["trace", "debug", "info", "warning", "error"]
+
+KNOWN_COMPONENT_LOGGERS = frozenset(
+    {
+        "api",
+        "worker",
+        "gateway",
+        "tool",
+        "provider",
+        "speech",
+        "memory",
+        "emotion",
+        "personality",
+        "notification",
+        "audit",
+        "config",
+        "pda_api",
+        "pda_worker",
+        "pda_agent_runtime",
+        "pda_providers",
+        "pda_persistence",
+        "pda_security",
+        "pda_memory",
+        "pda_emotion",
+        "pda_notifications",
+        "pda_speech",
+        "pda_scheduler",
+        "pda_request_queue",
+        "pda_logging",
+        "uvicorn",
+        "uvicorn.error",
+        "uvicorn.access",
+    }
+)
+
+KNOWN_THIRD_PARTY_LOGGERS = frozenset(
+    {
+        "aiosqlite",
+        "httpx",
+        "httpcore",
+        "uvicorn",
+        "uvicorn.error",
+        "uvicorn.access",
+        "asyncio",
+        "sqlalchemy",
+        "psycopg",
+        "redis",
+        "mcp",
+        "watchfiles",
+        "websockets",
+    }
+)
+
+_PDA_SUB_LOGGER_PATTERN = re.compile(r"^pda_[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
 
 
 def validate_canonical_origin(value: str) -> str:
@@ -94,6 +160,127 @@ def validate_timezone(value: str) -> str:
     except ZoneInfoNotFoundError, ValueError:
         raise ValueError("timezone must be a valid IANA timezone") from None
     return cleaned
+
+
+def validate_log_path(value: str) -> str:
+    if not value.strip():
+        raise ValueError("log path must not be empty")
+    if len(value) > MAX_LOG_PATH_LENGTH:
+        raise ValueError("log path is too long")
+    if any(ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in value):
+        raise ValueError("log path must not contain control characters")
+    return value
+
+
+def _is_valid_component_logger(name: str) -> bool:
+    if name in KNOWN_COMPONENT_LOGGERS:
+        return True
+    return (
+        len(name) <= MAX_LOGGER_NAME_LENGTH
+        and _PDA_SUB_LOGGER_PATTERN.fullmatch(name) is not None
+    )
+
+
+class ServerLoggingConfig(BaseModel):
+    """Nested ``server.logging`` configuration (ADR-046, LOG-11)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    level: LogLevelLiteral = "info"
+    component_levels: dict[str, LogLevelLiteral] = Field(default_factory=dict)
+    third_party_levels: dict[str, LogLevelLiteral] = Field(default_factory=dict)
+    format: Literal["console", "json"] = "console"
+    timestamp_format: Literal["iso8601"] = "iso8601"
+    timezone: str | None = None
+    file: str | None = None
+    max_bytes: Annotated[int, Field(ge=MIN_LOG_MAX_BYTES, le=MAX_LOG_MAX_BYTES)] = (
+        DEFAULT_LOG_MAX_BYTES
+    )
+    backup_count: Annotated[int, Field(ge=0, le=MAX_LOG_BACKUP_COUNT)] = (
+        DEFAULT_LOG_BACKUP_COUNT
+    )
+    retention_days: (
+        Annotated[int, Field(ge=MIN_LOG_RETENTION_DAYS, le=MAX_LOG_RETENTION_DAYS)]
+        | None
+    ) = None
+    max_field_length: Annotated[
+        int, Field(ge=MIN_LOG_MAX_FIELD_LENGTH, le=MAX_LOG_MAX_FIELD_LENGTH)
+    ] = DEFAULT_LOG_MAX_FIELD_LENGTH
+    max_line_bytes: Annotated[
+        int, Field(ge=MIN_LOG_MAX_LINE_BYTES, le=MAX_LOG_MAX_LINE_BYTES)
+    ] = DEFAULT_LOG_MAX_LINE_BYTES
+    sampling: Literal["off"] | Annotated[float, Field(ge=0.0, le=1.0)] = "off"
+
+    chat_logging: bool = False
+    log_user_messages: bool = False
+    log_assistant_responses: bool = False
+    log_tool_io: bool = False
+    tool_io_scope: Literal["off", "args", "result", "both"] = "off"
+    log_raw_model_jsonc: bool = False
+    log_stream_frames: bool = False
+    log_network_metadata: bool = False
+    content_file: str | None = None
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _normalize_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("component_levels", "third_party_levels", mode="before")
+    @classmethod
+    def _normalize_level_map(cls, value: object) -> object:
+        if isinstance(value, dict):
+            return {
+                key: item.strip().lower() if isinstance(item, str) else item
+                for key, item in value.items()
+            }
+        return value
+
+    @field_validator("component_levels")
+    @classmethod
+    def _validate_component_levels(
+        cls, value: dict[str, LogLevelLiteral]
+    ) -> dict[str, LogLevelLiteral]:
+        for name in value:
+            if not _is_valid_component_logger(name):
+                raise ValueError(f"unknown component logger: {name}")
+        return value
+
+    @field_validator("third_party_levels")
+    @classmethod
+    def _validate_third_party_levels(
+        cls, value: dict[str, LogLevelLiteral]
+    ) -> dict[str, LogLevelLiteral]:
+        for name in value:
+            if name not in KNOWN_THIRD_PARTY_LOGGERS:
+                raise ValueError(f"unknown third-party logger: {name}")
+        return value
+
+    @field_validator("sampling", mode="before")
+    @classmethod
+    def _reject_boolean_sampling(cls, value: object) -> object:
+        if isinstance(value, bool):
+            # Pydantic converts ValueError into ValidationError; TypeError is not caught.
+            raise ValueError(  # noqa: TRY004
+                "sampling must be 'off' or a number between 0.0 and 1.0"
+            )
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_logging_timezone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_timezone(value)
+
+    @field_validator("file", "content_file")
+    @classmethod
+    def _validate_logging_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_log_path(value)
 
 
 class ServerEnvConfig(BaseModel):
@@ -184,6 +371,12 @@ class ServerEnvConfig(BaseModel):
     log_backup_count: Annotated[int, Field(ge=0, le=MAX_LOG_BACKUP_COUNT)] = (
         DEFAULT_LOG_BACKUP_COUNT
     )
+    # Nested logging configuration (ADR-046, LOG-11). Legacy top-level logging
+    # keys remain accepted until the LOG-12 boot migration moves them here.
+    # ``None`` distinguishes an absent ``server.logging`` section from an
+    # explicit one so serialization never emits contradictory defaults next to
+    # legacy keys (§6/§7 precedence).
+    logging: ServerLoggingConfig | None = None
 
     context_capture_step_max_bytes: Annotated[
         int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)
@@ -191,6 +384,11 @@ class ServerEnvConfig(BaseModel):
     context_capture_total_max_bytes: Annotated[
         int, Field(ge=MIN_CAPTURE_MAX_BYTES, le=MAX_CAPTURE_MAX_BYTES)
     ] = DEFAULT_CAPTURE_TOTAL_MAX_BYTES
+
+    @property
+    def resolved_logging(self) -> ServerLoggingConfig:
+        """Return the nested logging config or §6 defaults when absent."""
+        return self.logging or ServerLoggingConfig()
 
     @property
     def postgres_dsn(self) -> str:

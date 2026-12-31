@@ -3,11 +3,52 @@
 import asyncio
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 
+from pda_logging.context import (
+    TraceCarrier,
+    child_span,
+    get_trace,
+    trace_scope,
+)
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _QueuedTrace:
+    """Trace snapshot captured when a job is enqueued (LOG-22).
+
+    ``carrier.trace_id`` and ``carrier.span_id`` (the parent span of the
+    queued job) are carried across the queue boundary. Missing fields stay
+    ``None``; the queue never fabricates a ``job_id``, and the worker binds
+    the real persisted job ID when the job exists.
+    """
+
+    carrier: TraceCarrier
+
+
+def _capture_queued_trace() -> _QueuedTrace | None:
+    """Capture the active trace for a queued job without fabricating IDs."""
+
+    current = get_trace()
+    if current is None or current.trace_id is None:
+        return None
+    return _QueuedTrace(current)
+
+
+@contextmanager
+def _job_trace_scope(queued: _QueuedTrace | None) -> Generator[None]:
+    """Bind the queued job's child span without fabricating missing IDs."""
+
+    if queued is None:
+        yield
+        return
+    parent = queued.carrier
+    with trace_scope(parent), child_span():
+        yield
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,10 +146,13 @@ class RequestQueue:
             raise
 
     @asynccontextmanager
-    async def _slot(self) -> AsyncGenerator[None]:
+    async def _slot(
+        self, queued_trace: _QueuedTrace | None = None
+    ) -> AsyncGenerator[None]:
         await self._acquire()
         try:
-            yield
+            with _job_trace_scope(queued_trace):
+                yield
         finally:
             self._inflight -= 1
             self._grant_waiting_slots()
@@ -116,7 +160,8 @@ class RequestQueue:
 
     async def submit[T](self, job: Callable[[], Awaitable[T]]) -> T:
         """Run an awaitable job after acquiring a slot."""
-        async with self._slot():
+        queued_trace = _capture_queued_trace()
+        async with self._slot(queued_trace):
             return await job()
 
     @asynccontextmanager
@@ -128,12 +173,15 @@ class RequestQueue:
         The slot spans iteration, including source cleanup on exhaustion.
         Exiting the context also closes a stream suspended between items.
         """
-        async with aclosing(self._run_stream(job)) as stream:
+        queued_trace = _capture_queued_trace()
+        async with aclosing(self._run_stream(job, queued_trace)) as stream:
             yield stream
 
     async def _run_stream[T](
-        self, job: Callable[[], AsyncGenerator[T]]
+        self,
+        job: Callable[[], AsyncGenerator[T]],
+        queued_trace: _QueuedTrace | None = None,
     ) -> AsyncGenerator[T]:
-        async with self._slot(), aclosing(job()) as source:
+        async with self._slot(queued_trace), aclosing(job()) as source:
             async for item in source:
                 yield item

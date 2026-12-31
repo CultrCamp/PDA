@@ -31,6 +31,7 @@ from fido2.webauthn import (
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_logging.logging_audit import AuditRecord
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.auth_credentials import (
     NewChallenge,
@@ -67,6 +68,14 @@ from pda_persistence.auth_store import (
     MemoryNormalizedAuthStore,
     NormalizedAuthStoreProtocol,
     NormalizedAuthTx,
+)
+from pda_security.audit_bridge import (
+    AUTH_POLICY_VERSION,
+    AuditBridgeResult,
+    AuthAuditBridge,
+    auth_audit_record,
+    emit_audit_write_failed,
+    normalize_trace_id,
 )
 
 COOKIE = "__Host-pda-session"
@@ -505,10 +514,17 @@ class ConnectionRegistration:
 
 class AuthService:
     def __init__(
-        self, settings: AuthSettings, store: NormalizedAuthStoreProtocol | None
+        self,
+        settings: AuthSettings,
+        store: NormalizedAuthStoreProtocol | None,
+        *,
+        audit_bridge: AuthAuditBridge | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
+        self.audit_bridge = (
+            audit_bridge if audit_bridge is not None else AuthAuditBridge()
+        )
         self.server = Fido2Server(
             PublicKeyCredentialRpEntity(
                 id=urlsplit(settings.origin).hostname, name="PDA"
@@ -1438,20 +1454,78 @@ class AuthService:
             assurance_level=assurance_level,
         )
 
+    def _bridge_audit_record(
+        self, audit: AuthAuditRecord, request: Request | WebSocket
+    ) -> AuditRecord:
+        actor_scope = f"owner:{audit.actor_id}" if audit.actor_id else "anonymous"
+        return auth_audit_record(
+            action=audit.event,
+            actor_scope=actor_scope,
+            object_ref=audit.target_id or "auth:request",
+            outcome=audit.outcome,
+            reason=audit.error_code,
+            trace_id=str(audit.trace_id),
+            request_id=normalize_trace_id(
+                getattr(request.state, "request_id", None)
+            ),
+            policy_version=AUTH_POLICY_VERSION,
+            metadata={"status_code": audit.status_code},
+        )
+
+    async def _record_auth_audit(
+        self,
+        tx: NormalizedAuthTx,
+        audit: AuthAuditRecord,
+        request: Request | WebSocket,
+        *,
+        denied: bool,
+    ) -> AuditBridgeResult:
+        record = self._bridge_audit_record(audit, request)
+
+        def write(_record: AuditRecord) -> str:
+            return record.event_id
+
+        result = self.audit_bridge.record_in_transaction(
+            record, write=write, denied=denied
+        )
+        if not result.committed:
+            return result
+        try:
+            await tx.append_audit(audit)
+        except AuthUnavailable:
+            emit_audit_write_failed(
+                domain="auth", action=audit.event, denied=denied
+            )
+            return AuditBridgeResult(record=record, committed=False)
+        return result
+
+    def _emit_committed_audits(self, records: list[AuditRecord]) -> None:
+        for record in records:
+            self.audit_bridge.emit_committed(record)
+
     async def record_rejection(
         self, request: Request | WebSocket, action: str, failure: HTTPException
     ) -> None:
+        committed: list[AuditRecord] = []
         try:
             async with self.transaction() as tx:
-                await tx.append_audit(
-                    await self.audit_record(tx, request, action, utc_now(), failure)
+                audit = await self.audit_record(
+                    tx, request, action, utc_now(), failure
                 )
+                result = await self._record_auth_audit(
+                    tx, audit, request, denied=True
+                )
+                if result.committed:
+                    committed.append(result.record)
         except AuthUnavailable:
             # The request is already denied. Preserve that denial if durable
             # auditing is down, and emit only bounded, nonsecret metadata.
             logger.warning(
                 "auth_rejection_audit_unavailable status=%s", failure.status_code
             )
+            emit_audit_write_failed(domain="auth", action=action, denied=True)
+            return
+        self._emit_committed_audits(committed)
 
     async def check_rate(
         self,
@@ -1521,62 +1595,83 @@ class AuthService:
             raise
         failure = None
         owner_id = None
-        async with self.transaction() as tx:
-            now_dt = utc_now()
-            context = await self.audit_context(tx, request, now_dt)
-            try:
-                owner = await tx.devices.get_owner()
-                if owner is None:
-                    raise HTTPException(401)
-                if self.settings.mode == "disabled":
-                    if not revalidate and purpose == "api":
-                        await self.consume_rate(
-                            tx,
-                            f"api:disabled:{owner.id}",
-                            now_dt,
-                            limit=self.settings.api_limit,
-                            window=self.settings.api_window,
-                        )
-                else:
-                    session = await self.resolve_session(
-                        tx, request, now_dt, revalidate=revalidate
-                    )
-                    if session.recovery:
+        action_name = (
+            "disabled_access"
+            if self.settings.mode == "disabled"
+            else "session_access"
+        )
+        pending_audits: list[AuditRecord] = []
+        try:
+            async with self.transaction() as tx:
+                now_dt = utc_now()
+                context = await self.audit_context(tx, request, now_dt)
+                try:
+                    owner = await tx.devices.get_owner()
+                    if owner is None:
                         raise HTTPException(401)
-                    if mutation and not isinstance(request, WebSocket):
-                        self.csrf(session, request)
-                    if not isinstance(request, WebSocket):
-                        policy = sensitive_route_policy(
-                            request.method, request.url.path
+                    if self.settings.mode == "disabled":
+                        if not revalidate and purpose == "api":
+                            await self.consume_rate(
+                                tx,
+                                f"api:disabled:{owner.id}",
+                                now_dt,
+                                limit=self.settings.api_limit,
+                                window=self.settings.api_window,
+                            )
+                    else:
+                        session = await self.resolve_session(
+                            tx, request, now_dt, revalidate=revalidate
                         )
-                        if policy is not None and not self.is_uv_fresh(session, now_dt):
-                            raise AuthFailure(403, "step_up_required")
-                    if activity:
-                        await tx.sessions.record_activity(
-                            session.session_id,
-                            now=now_dt,
-                            min_interval_seconds=(
-                                self.settings.activity_write_interval_seconds
-                            ),
-                        )
-                owner_id = owner.id
-            except HTTPException as exc:
-                failure = exc
-            if failure is not None or (
-                not revalidate and self.settings.mode == "disabled"
-            ):
-                await tx.append_audit(
-                    await self.audit_record(
+                        if session.recovery:
+                            raise HTTPException(401)
+                        if mutation and not isinstance(request, WebSocket):
+                            self.csrf(session, request)
+                        if not isinstance(request, WebSocket):
+                            policy = sensitive_route_policy(
+                                request.method, request.url.path
+                            )
+                            if (
+                                policy is not None
+                                and not self.is_uv_fresh(session, now_dt)
+                            ):
+                                raise AuthFailure(403, "step_up_required")
+                        if activity:
+                            await tx.sessions.record_activity(
+                                session.session_id,
+                                now=now_dt,
+                                min_interval_seconds=(
+                                    self.settings.activity_write_interval_seconds
+                                ),
+                            )
+                    owner_id = owner.id
+                except HTTPException as exc:
+                    failure = exc
+                if failure is not None or (
+                    not revalidate and self.settings.mode == "disabled"
+                ):
+                    audit = await self.audit_record(
                         tx,
                         request,
-                        "disabled_access"
-                        if self.settings.mode == "disabled"
-                        else "session_access",
+                        action_name,
                         now_dt,
                         failure,
                         context=context,
                     )
+                    audit_result = await self._record_auth_audit(
+                        tx, audit, request, denied=failure is not None
+                    )
+                    if audit_result.committed:
+                        pending_audits.append(audit_result.record)
+                    elif failure is None:
+                        raise AuthUnavailable
+        except AuthUnavailable:
+            if failure is not None:
+                emit_audit_write_failed(
+                    domain="auth", action=action_name, denied=True
                 )
+                raise failure from None
+            raise
+        self._emit_committed_audits(pending_audits)
         if failure:
             raise failure
         if owner_id is None:
@@ -1936,6 +2031,7 @@ def install_auth(
             raise failure
         result = {}
         failure = None
+        pending_audits: list[AuditRecord] = []
         try:
             async with service.transaction() as tx:
                 now_dt = utc_now()
@@ -1952,15 +2048,27 @@ def install_auth(
                     del exc
                 if failure is not None and failure.status_code != 429:
                     await service.record_rate_attempt(tx, "auth", now_dt)
-                await tx.append_audit(
-                    await service.audit_record(
-                        tx, request, action, now_dt, failure, body=body, context=context
-                    )
+                audit = await service.audit_record(
+                    tx, request, action, now_dt, failure, body=body, context=context
                 )
+                audit_result = await service._record_auth_audit(
+                    tx, audit, request, denied=failure is not None
+                )
+                if audit_result.committed:
+                    pending_audits.append(audit_result.record)
+                elif failure is None:
+                    raise AuthUnavailable
+        except AuthUnavailable:
+            service.clear_pending_revocations()
+            if failure is not None:
+                emit_audit_write_failed(domain="auth", action=action, denied=True)
+                raise failure from None
+            raise
         except BaseException:
             service.clear_pending_revocations()
             raise
         service.flush_pending_revocations()
+        service._emit_committed_audits(pending_audits)
         if failure:
             raise failure
         return result

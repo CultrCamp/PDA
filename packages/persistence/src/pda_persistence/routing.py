@@ -6,6 +6,9 @@ from datetime import datetime
 from uuid import UUID
 
 from pda_attachments import ParsedAttachment
+from pda_logging import LogLevel, get_logger
+from pda_logging.redaction import classify_exception
+from pda_logging.timing import MonotonicTimer
 from pda_persistence.chat import (
     AttachmentView,
     ChatConflict,
@@ -29,6 +32,88 @@ from pda_persistence.realtime import (
     transient_conversation_changed,
 )
 from pda_persistence.settings import ChatCipher
+
+_RETENTION_LOGGER = get_logger("retention")
+
+
+def _emit_retention_cleanup(
+    *,
+    stage: str,
+    event: str,
+    outcome: str,
+    reason: str,
+    duration_ms: int,
+    processed_count: int,
+    deleted_count: int,
+    deletion_scope: dict[str, int],
+) -> None:
+    """Emit one safe structured TTL/retention cleanup event (LOG-33).
+
+    Only aggregate counts, allow-listed stage/outcome/reason codes and a
+    monotonic duration are recorded. Deleted content, paths and record or
+    conversation identifiers are never included; trace context is suppressed
+    so no tracking identifiers are attached. Cleanup is local-store only:
+    events never claim external provider or immediate all-backup deletion and
+    ``external_deletion_guaranteed`` is always ``False``.
+    """
+
+    safe_duration = max(0, int(duration_ms))
+    fields: dict[str, object] = {
+        "stage": stage,
+        "processed_count": max(0, int(processed_count)),
+        "deleted_count": max(0, int(deleted_count)),
+        "deletion_scope": {
+            key: max(0, int(value)) for key, value in deletion_scope.items()
+        },
+        "outcome": outcome,
+        "reason": reason,
+        "duration_ms": safe_duration,
+        "external_deletion_guaranteed": False,
+    }
+    if outcome == "ok":
+        level = LogLevel.INFO
+    elif outcome == "partial":
+        level = LogLevel.WARNING
+    else:
+        level = LogLevel.ERROR
+    try:
+        _RETENTION_LOGGER.emit(
+            event,
+            level=level,
+            message=(
+                "retention cleanup finished"
+                if event == "retention.cleanup.finished"
+                else "retention cleanup failed"
+            ),
+            outcome=outcome,
+            reason=reason,
+            duration_ms=safe_duration,
+            fields=fields,
+            trace={},
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break cleanup
+        return
+
+
+def _routing_deletion_scope(
+    result: CleanupResult | None,
+    ephemeral_deleted: int,
+) -> dict[str, int]:
+    if result is None:
+        return {
+            "messages": 0,
+            "conversations": 0,
+            "outbox_events": 0,
+            "attachments": 0,
+            "ephemeral_conversations": max(0, int(ephemeral_deleted)),
+        }
+    return {
+        "messages": max(0, int(result.messages_expired)),
+        "conversations": max(0, int(result.conversations_archived)),
+        "outbox_events": max(0, int(result.outbox_events_pruned)),
+        "attachments": max(0, int(result.attachments_expired)),
+        "ephemeral_conversations": max(0, int(ephemeral_deleted)),
+    }
 
 
 class RoutingChat(PostgresChat):
@@ -342,6 +427,56 @@ class RoutingChat(PostgresChat):
         await super().finish(claim, event_type, reply=reply, code=code, parts=parts)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
-        result = await super().cleanup_expired(owner_id, now)
-        await self.ephemeral.cleanup_expired()
+        """Emit safe retention cleanup telemetry for durable and temporary stores.
+
+        If durable cleanup succeeds but temporary-store cleanup fails, the
+        event records ``outcome="partial"`` rather than ``"ok"``. Events never
+        include deleted content, paths or record/conversation identifiers and
+        never claim external provider or immediate all-backup deletion
+        (``external_deletion_guaranteed`` is always ``False``).
+        """
+        timer = MonotonicTimer()
+        result: CleanupResult | None = None
+        ephemeral_deleted = 0
+        durable_completed = False
+        try:
+            result = await super().cleanup_expired(owner_id, now)
+            durable_completed = True
+            ephemeral_deleted = await self.ephemeral.cleanup_expired()
+        except Exception as error:
+            _, reason = classify_exception(error)
+            scope = _routing_deletion_scope(result, ephemeral_deleted)
+            _emit_retention_cleanup(
+                stage="routing_ttl",
+                event="retention.cleanup.failed",
+                outcome="partial" if durable_completed else "failed",
+                reason=reason,
+                duration_ms=timer.stop(),
+                processed_count=sum(scope.values()),
+                deleted_count=(
+                    scope["messages"]
+                    + scope["outbox_events"]
+                    + scope["attachments"]
+                    + scope["ephemeral_conversations"]
+                ),
+                deletion_scope=scope,
+            )
+            raise
+        assert result is not None
+        scope = _routing_deletion_scope(result, ephemeral_deleted)
+        _emit_retention_cleanup(
+            stage="routing_ttl",
+            event="retention.cleanup.finished",
+            outcome="ok",
+            reason="completed",
+            duration_ms=timer.stop(),
+            processed_count=sum(scope.values()),
+            deleted_count=(
+                scope["messages"]
+                + scope["outbox_events"]
+                + scope["attachments"]
+                + scope["ephemeral_conversations"]
+            ),
+            deletion_scope=scope,
+        )
         return result

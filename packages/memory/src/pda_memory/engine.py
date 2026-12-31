@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from pda_logging.timing import MonotonicTimer
 from pda_memory.model import (
     FactKind,
     MemoryAccessScope,
@@ -23,6 +24,7 @@ from pda_memory.model import (
     MemoryRevision,
     MemorySource,
     MemoryStatus,
+    MemoryUnavailable,
     PersonalityConflict,
     PersonalityExperienceContext,
     PersonalityLimits,
@@ -33,6 +35,10 @@ from pda_memory.model import (
     PersonalityVersion,
     RelationshipDelta,
     RelationshipExpression,
+)
+from pda_memory.observability import (
+    emit_search_failed,
+    emit_search_finished,
 )
 from pda_memory.store import (
     MemoryStore,
@@ -553,19 +559,45 @@ class MemoryEngine:
         now: datetime | None = None,
         character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
+        timer = MonotonicTimer()
         at = now or self._clock()
         bounded = query.model_copy(
             update={"limit": min(query.limit, self.limits.max_limit)}
         )
-        records = await self._store.list_records(
-            owner_id,
-            bounded,
-            allowed_character_id=allowed_character_id,
-            now=at,
-            character_id=character_id,
+        try:
+            records = await self._store.list_records(
+                owner_id,
+                bounded,
+                allowed_character_id=allowed_character_id,
+                now=at,
+                character_id=character_id,
+            )
+            if records:
+                await self._store.touch(owner_id, [item.id for item in records], at)
+        except Exception as error:
+            emit_search_failed(
+                scope_valid=True,
+                scope_result="allowed",
+                candidate_count=0,
+                result_count=0,
+                index_version=0,
+                reason=(
+                    "memory_unavailable"
+                    if isinstance(error, MemoryUnavailable)
+                    else "search_failed"
+                ),
+                duration_ms=timer.stop(),
+            )
+            raise
+        emit_search_finished(
+            scope_valid=True,
+            scope_result="allowed",
+            candidate_count=len(records),
+            result_count=len(records),
+            index_version=0,
+            reason="ok",
+            duration_ms=timer.stop(),
         )
-        if records:
-            await self._store.touch(owner_id, [item.id for item in records], at)
         return records
 
     async def get(self, owner_id: UUID, memory_id: UUID) -> MemoryRecord:

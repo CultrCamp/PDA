@@ -1,6 +1,7 @@
 """Mail account, recipient allowlist, and usage policy API (ADR-021, FR-11/16/18)."""
 
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.model import (
     MailAccountCreate,
     MailAccountUpdate,
@@ -94,10 +96,14 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
 
     @app.exception_handler(MailUnavailable)
     async def mail_unavailable(request: Request, exc: MailUnavailable):
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "mail_storage_unavailable trace_id=%s",
+            "mail_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             getattr(request.state, "trace_id", None),
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error_response(
             request, 503, "storage_unavailable", "메일 저장소에 연결할 수 없습니다."

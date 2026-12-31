@@ -1,18 +1,35 @@
+import builtins
+import copy
+import errno
+import logging
 import os
 import stat
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from runpy import run_path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
-from pda_persistence.env_config import ServerEnvConfig, validate_timezone
+import pda_persistence.install_config as install_config_module
+from pda_persistence.env_config import (
+    ServerEnvConfig,
+    ServerLoggingConfig,
+    validate_timezone,
+)
 from pda_persistence.install_config import (
     InstallConfig,
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
+    load_install_config_for_boot,
+    normalize_install_config_mapping,
+    normalize_server_logging_mapping,
+    parse_normalized_install_yaml,
     render_install_yaml,
+    render_normalized_install_yaml,
     write_install_config,
 )
 
@@ -489,3 +506,807 @@ def test_prepare_chat_smoke_secrets_creates_files_and_refuses_existing(
         name: (directory / name).read_text(encoding="utf-8")
         for name in SMOKE_SECRET_FILES
     } == previous
+
+
+_LOGGING_DEFAULTS: dict[str, object] = {
+    "level": "info",
+    "component_levels": {},
+    "third_party_levels": {},
+    "format": "console",
+    "timestamp_format": "iso8601",
+    "timezone": None,
+    "file": None,
+    "max_bytes": 10 * 1024 * 1024,
+    "backup_count": 5,
+    "retention_days": None,
+    "max_field_length": 2048,
+    "max_line_bytes": 16384,
+    "sampling": "off",
+    "chat_logging": False,
+    "log_user_messages": False,
+    "log_assistant_responses": False,
+    "log_tool_io": False,
+    "tool_io_scope": "off",
+    "log_raw_model_jsonc": False,
+    "log_stream_frames": False,
+    "log_network_metadata": False,
+    "content_file": None,
+}
+_CONTENT_TOGGLES = (
+    "chat_logging",
+    "log_user_messages",
+    "log_assistant_responses",
+    "log_tool_io",
+    "log_raw_model_jsonc",
+    "log_stream_frames",
+    "log_network_metadata",
+)
+
+
+def test_normalize_server_logging_mapping_migrates_legacy_keys() -> None:
+    raw_server = {
+        "postgres_host": "db.example.test",
+        "chat_logging": True,
+        "log_file": "deploy/logs/server.log",
+        "log_max_bytes": 2048,
+        "log_backup_count": 3,
+    }
+    original = copy.deepcopy(raw_server)
+
+    normalized = normalize_server_logging_mapping(raw_server)
+
+    assert raw_server == original
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in normalized
+    assert normalized["postgres_host"] == "db.example.test"
+    logging = normalized["logging"]
+    assert logging["chat_logging"] is True
+    assert logging["file"] == "deploy/logs/server.log"
+    assert logging["max_bytes"] == 2048
+    assert logging["backup_count"] == 3
+    assert logging["level"] == "info"
+    assert logging["log_user_messages"] is False
+
+
+def test_normalize_server_logging_mapping_prefers_new_keys_over_legacy() -> None:
+    raw_server = {
+        "logging": {
+            "chat_logging": False,
+            "file": "deploy/logs/new.log",
+            "max_bytes": 4096,
+            "backup_count": 7,
+        },
+        "chat_logging": True,
+        "log_file": "deploy/logs/old.log",
+        "log_max_bytes": 1024,
+        "log_backup_count": 1,
+    }
+    original = copy.deepcopy(raw_server)
+
+    normalized = normalize_server_logging_mapping(raw_server)
+
+    assert raw_server == original
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in normalized
+    logging = normalized["logging"]
+    assert logging["chat_logging"] is False
+    assert logging["file"] == "deploy/logs/new.log"
+    assert logging["max_bytes"] == 4096
+    assert logging["backup_count"] == 7
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_normalize_server_logging_mapping_maps_blank_legacy_log_file_to_none(
+    blank: str,
+) -> None:
+    normalized = normalize_server_logging_mapping({"log_file": blank})
+
+    assert "log_file" not in normalized
+    assert normalized["logging"]["file"] is None
+
+
+def test_normalize_server_logging_mapping_derives_debug_level_from_debug_flag() -> None:
+    normalized = normalize_server_logging_mapping({"debug": True})
+
+    assert normalized["debug"] is True
+    assert normalized["logging"]["level"] == "debug"
+
+
+@pytest.mark.parametrize("level", ["warning", "info"])
+def test_normalize_server_logging_mapping_keeps_explicit_level_with_debug_flag(
+    level: str,
+) -> None:
+    normalized = normalize_server_logging_mapping(
+        {"debug": True, "logging": {"level": level}}
+    )
+
+    assert normalized["debug"] is True
+    assert normalized["logging"]["level"] == level
+
+
+def test_normalize_server_logging_mapping_treats_null_logging_as_absent() -> None:
+    normalized = normalize_server_logging_mapping({"logging": None})
+
+    assert normalized["logging"] == _LOGGING_DEFAULTS
+
+
+def test_normalize_server_logging_mapping_fills_complete_defaults_off() -> None:
+    normalized = normalize_server_logging_mapping({})
+    logging = normalized["logging"]
+
+    assert logging == _LOGGING_DEFAULTS
+    for toggle in _CONTENT_TOGGLES:
+        assert logging[toggle] is False
+    assert logging["tool_io_scope"] == "off"
+    assert logging["sampling"] == "off"
+
+
+def test_normalize_install_config_mapping_is_pure_and_preserves_other_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_data: dict[str, object] = {
+        "schema_version": 1,
+        "server": {
+            "postgres_host": "db.example.test",
+            "chat_logging": True,
+            "log_file": "   ",
+        },
+        "providers": [{"provider_key": "primary"}],
+        "notifications": {"enabled": False},
+    }
+    original = copy.deepcopy(raw_data)
+
+    def fail_io(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("normalization must not perform file IO")
+
+    monkeypatch.setattr(builtins, "open", fail_io)
+    monkeypatch.setattr(os, "open", fail_io)
+    monkeypatch.setattr(Path, "read_text", fail_io)
+    monkeypatch.setattr(Path, "write_text", fail_io)
+
+    normalized = normalize_install_config_mapping(raw_data)
+
+    assert raw_data == original
+    assert set(normalized) == {"schema_version", "server", "providers", "notifications"}
+    assert normalized["schema_version"] == 1
+    assert normalized["providers"] == [{"provider_key": "primary"}]
+    assert normalized["notifications"] == {"enabled": False}
+    server = normalized["server"]
+    assert server["postgres_host"] == "db.example.test"
+    assert "chat_logging" not in server
+    assert "log_file" not in server
+    assert server["logging"]["chat_logging"] is True
+    assert server["logging"]["file"] is None
+    for toggle in _CONTENT_TOGGLES:
+        if toggle != "chat_logging":
+            assert server["logging"][toggle] is False
+
+
+def test_normalize_install_config_mapping_preserves_non_mapping_server() -> None:
+    raw_data = {"schema_version": 1, "server": "not-a-mapping", "providers": []}
+
+    normalized = normalize_install_config_mapping(raw_data)
+
+    assert normalized == raw_data
+    assert normalized is not raw_data
+
+
+@pytest.mark.parametrize(
+    "logging_value",
+    [
+        {"unknown_key": True},
+        {"level": "verbose"},
+        {"max_bytes": "not-an-int"},
+        {"max_bytes": 1},
+        {"backup_count": -1},
+        {"chat_logging": {"nested": True}},
+        {"component_levels": {"unknown_component": "debug"}},
+    ],
+)
+def test_normalize_server_logging_mapping_rejects_invalid_logging(
+    logging_value: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        normalize_server_logging_mapping({"logging": logging_value})
+
+
+@pytest.mark.parametrize("logging_value", [[], 1, "info"])
+def test_normalize_server_logging_mapping_rejects_non_mapping_logging(
+    logging_value: object,
+) -> None:
+    with pytest.raises(ValueError):
+        normalize_server_logging_mapping({"logging": logging_value})
+
+
+def _raw_install_data(**server_overrides: object) -> dict[str, object]:
+    server: dict[str, object] = {
+        "postgres_host": "db.example.test",
+        "postgres_port": 5432,
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+        "postgres_password": "db-secret",
+        "origin": "https://companion.example.test",
+        "timezone": "Asia/Seoul",
+    }
+    server.update(server_overrides)
+    return {"schema_version": 1, "server": server}
+
+
+def test_normalized_install_yaml_round_trip_preserves_nested_logging(
+    tmp_path: Path,
+) -> None:
+    logging_values: dict[str, object] = {
+        "level": "debug",
+        "component_levels": {"api": "debug", "worker": "warning"},
+        "third_party_levels": {"httpx": "warning"},
+        "format": "json",
+        "timestamp_format": "iso8601",
+        "timezone": "Europe/Berlin",
+        "file": "deploy/logs/server.log",
+        "max_bytes": 4096,
+        "backup_count": 3,
+        "retention_days": 14,
+        "max_field_length": 512,
+        "max_line_bytes": 1024,
+        "sampling": 0.25,
+        "chat_logging": True,
+        "log_user_messages": True,
+        "log_assistant_responses": True,
+        "log_tool_io": True,
+        "tool_io_scope": "both",
+        "log_raw_model_jsonc": True,
+        "log_stream_frames": True,
+        "log_network_metadata": True,
+        "content_file": "deploy/logs/content.log",
+    }
+    raw_data = _raw_install_data(logging=logging_values)
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    assert rendered_raw["server"]["logging"] == logging_values
+
+    path = tmp_path / "deploy" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(rendered, encoding="utf-8")
+
+    loaded = parse_normalized_install_yaml(path.read_text(encoding="utf-8"))
+    assert loaded == InstallConfig.model_validate(raw_data)
+    assert load_install_config(path) == loaded
+    logging = loaded.server.logging
+    assert logging is not None
+    assert logging.level == "debug"
+    assert logging.component_levels == {"api": "debug", "worker": "warning"}
+    assert logging.third_party_levels == {"httpx": "warning"}
+    assert logging.format == "json"
+    assert logging.timestamp_format == "iso8601"
+    assert logging.timezone == "Europe/Berlin"
+    assert logging.file == "deploy/logs/server.log"
+    assert logging.max_bytes == 4096
+    assert logging.backup_count == 3
+    assert logging.retention_days == 14
+    assert logging.max_field_length == 512
+    assert logging.max_line_bytes == 1024
+    assert logging.sampling == 0.25
+    assert logging.chat_logging is True
+    assert logging.log_user_messages is True
+    assert logging.log_assistant_responses is True
+    assert logging.log_tool_io is True
+    assert logging.tool_io_scope == "both"
+    assert logging.log_raw_model_jsonc is True
+    assert logging.log_stream_frames is True
+    assert logging.log_network_metadata is True
+    assert logging.content_file == "deploy/logs/content.log"
+
+
+def test_normalized_install_yaml_round_trip_migrates_legacy_logging(
+    tmp_path: Path,
+) -> None:
+    raw_data = _raw_install_data(
+        debug=True,
+        chat_logging=True,
+        log_file="   ",
+        log_max_bytes=4096,
+        log_backup_count=2,
+    )
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    rendered_server = rendered_raw["server"]
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in rendered_server
+    assert rendered_server["debug"] is True
+    rendered_logging = rendered_server["logging"]
+    assert rendered_logging["level"] == "debug"
+    assert rendered_logging["chat_logging"] is True
+    assert rendered_logging["file"] is None
+    assert rendered_logging["max_bytes"] == 4096
+    assert rendered_logging["backup_count"] == 2
+    assert rendered_logging["log_user_messages"] is False
+    assert rendered_logging["tool_io_scope"] == "off"
+    assert rendered_logging["content_file"] is None
+
+    path = tmp_path / "config.yaml"
+    path.write_text(rendered, encoding="utf-8")
+    loaded = parse_normalized_install_yaml(path.read_text(encoding="utf-8"))
+
+    assert loaded.server.debug is True
+    logging = loaded.server.logging
+    assert logging is not None
+    assert logging.level == "debug"
+    assert logging.chat_logging is True
+    assert logging.file is None
+    assert logging.max_bytes == 4096
+    assert logging.backup_count == 2
+    assert logging.log_user_messages is False
+    assert logging.tool_io_scope == "off"
+    assert logging.content_file is None
+    assert loaded.server.chat_logging is False
+    assert loaded.server.log_file is None
+    assert loaded.server.log_max_bytes == 10 * 1024 * 1024
+    assert loaded.server.log_backup_count == 5
+
+
+@pytest.mark.parametrize(
+    "logging_value",
+    [
+        {"unknown_key": True},
+        {"level": "verbose"},
+        {"max_bytes": "not-an-int"},
+        {"max_bytes": 1},
+        {"backup_count": -1},
+        {"chat_logging": {"nested": True}},
+        {"component_levels": {"unknown_component": "debug"}},
+        [],
+        1,
+        "info",
+    ],
+)
+def test_normalized_install_yaml_rejects_invalid_logging(
+    logging_value: object,
+) -> None:
+    raw_data = _raw_install_data(logging=logging_value)
+
+    with pytest.raises(InstallConfigError) as render_error:
+        render_normalized_install_yaml(raw_data)
+    assert render_error.value.code == "invalid_config"
+
+    yaml_text = yaml.safe_dump(raw_data, sort_keys=False)
+    with pytest.raises(InstallConfigError) as parse_error:
+        parse_normalized_install_yaml(yaml_text)
+    assert parse_error.value.code == "invalid_config"
+
+
+def test_normalized_install_yaml_rejects_unknown_server_key() -> None:
+    raw_data = _raw_install_data(unknown_key=True)
+
+    with pytest.raises(InstallConfigError) as render_error:
+        render_normalized_install_yaml(raw_data)
+    assert render_error.value.code == "invalid_config"
+
+    with pytest.raises(InstallConfigError) as parse_error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+    assert parse_error.value.code == "invalid_config"
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "server: [unterminated",
+        "- just\n- a list\n",
+        "",
+        "null\n",
+        "42\n",
+    ],
+)
+def test_parse_normalized_install_yaml_rejects_malformed_or_non_mapping(
+    yaml_text: str,
+) -> None:
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml_text)
+    assert error.value.code == "config_corrupt"
+
+
+def _write_legacy_install_config(path: Path, **server_overrides: object) -> str:
+    text = yaml.safe_dump(
+        _raw_install_data(**server_overrides), sort_keys=False
+    )
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
+def test_boot_loader_backfills_legacy_logging_once_and_request_loader_never_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    original = _write_legacy_install_config(
+        path,
+        debug=True,
+        chat_logging=True,
+        log_file="",
+        log_max_bytes=4096,
+        log_backup_count=2,
+    )
+
+    request_loaded = load_install_config(path)
+    assert request_loaded.server.chat_logging is True
+    assert path.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "config.yaml.lock").exists()
+
+    loaded = load_install_config_for_boot(path)
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.level == "debug"
+    assert logging_config.chat_logging is True
+    assert logging_config.file is None
+    assert logging_config.max_bytes == 4096
+    assert logging_config.backup_count == 2
+    assert logging_config.log_user_messages is False
+    assert logging_config.content_file is None
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    server = raw["server"]
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in server
+    assert server["debug"] is True
+    assert server["logging"] == {
+        **_LOGGING_DEFAULTS,
+        "level": "debug",
+        "chat_logging": True,
+        "max_bytes": 4096,
+        "backup_count": 2,
+    }
+    normalized_text = path.read_text(encoding="utf-8")
+
+    def fail_write(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("second boot must not rewrite the YAML")
+
+    monkeypatch.setattr(install_config_module, "_atomic_replace_text", fail_write)
+    assert load_install_config_for_boot(path) == loaded
+    assert path.read_text(encoding="utf-8") == normalized_text
+
+
+def test_boot_loader_uses_advisory_lock_fsync_and_atomic_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(path, log_max_bytes=4096)
+    lock_calls: list[int] = []
+    unlock_calls: list[int] = []
+    fsync_calls: list[int] = []
+    replace_calls: list[tuple[Path, Path]] = []
+    original_try_lock = install_config_module._try_lock_descriptor
+    original_release = install_config_module._release_descriptor_lock
+    original_fsync = os.fsync
+    original_replace = os.replace
+
+    def try_lock(descriptor: int) -> None:
+        lock_calls.append(descriptor)
+        original_try_lock(descriptor)
+
+    def release(descriptor: int) -> None:
+        unlock_calls.append(descriptor)
+        original_release(descriptor)
+
+    def fsync(descriptor: int) -> None:
+        fsync_calls.append(descriptor)
+        original_fsync(descriptor)
+
+    def replace(source: Path, target: Path) -> None:
+        replace_calls.append((source, target))
+        original_replace(source, target)
+
+    monkeypatch.setattr(install_config_module, "_try_lock_descriptor", try_lock)
+    monkeypatch.setattr(install_config_module, "_release_descriptor_lock", release)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+
+    load_install_config_for_boot(path)
+
+    assert len(lock_calls) == 1
+    assert len(unlock_calls) == 1
+    assert len(fsync_calls) >= 1
+    assert len(replace_calls) == 1
+    source, target = replace_calls[0]
+    assert target == path
+    assert source.parent == tmp_path
+    assert source.name.startswith(".config.yaml.")
+    assert source.name.endswith(".tmp")
+    assert not source.exists()
+    assert (tmp_path / "config.yaml.lock").exists()
+    assert not [item for item in tmp_path.iterdir() if item.suffix == ".tmp"]
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_boot_loader_rereads_install_yaml_inside_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(path, log_max_bytes=2048)
+    original_acquire = install_config_module._acquire_descriptor_lock
+    updated = _raw_install_data(
+        log_file="deploy/logs/latest.log",
+        log_max_bytes=8192,
+        log_backup_count=4,
+    )
+
+    def acquire_and_rewrite(descriptor: int) -> None:
+        original_acquire(descriptor)
+        path.write_text(
+            yaml.safe_dump(updated, sort_keys=False), encoding="utf-8"
+        )
+
+    monkeypatch.setattr(
+        install_config_module, "_acquire_descriptor_lock", acquire_and_rewrite
+    )
+
+    loaded = load_install_config_for_boot(path)
+
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.file == "deploy/logs/latest.log"
+    assert logging_config.max_bytes == 8192
+    assert logging_config.backup_count == 4
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["logging"]["max_bytes"] == 8192
+    assert raw["server"]["logging"]["file"] == "deploy/logs/latest.log"
+
+
+@pytest.mark.parametrize(
+    ("reason", "error"),
+    [
+        (
+            "permission_denied",
+            PermissionError(errno.EACCES, "synthetic-secret-denied"),
+        ),
+        ("read_only_fs", OSError(errno.EROFS, "synthetic-secret-read-only")),
+        ("write_failed", OSError("synthetic-secret-disk-full")),
+    ],
+)
+def test_boot_loader_write_failures_degrade_to_in_memory_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    reason: str,
+    error: OSError,
+) -> None:
+    path = tmp_path / "config.yaml"
+    original = _write_legacy_install_config(path, log_max_bytes=4096)
+
+    def fail_replace(_source: Path, _target: Path) -> None:
+        raise error
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with caplog.at_level(logging.WARNING):
+        loaded = load_install_config_for_boot(path)
+
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.max_bytes == 4096
+    assert path.read_text(encoding="utf-8") == original
+    assert "logging_config_backfill_skipped" in caplog.text
+    assert f"reason={reason}" in caplog.text
+    assert "filename=config.yaml" in caplog.text
+    assert str(path) not in caplog.text
+    assert str(tmp_path) not in caplog.text
+    assert "synthetic-secret" not in caplog.text
+    assert not [item for item in tmp_path.iterdir() if item.suffix == ".tmp"]
+
+
+def test_boot_loader_lock_failure_degrades_without_failing_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "config.yaml"
+    original = _write_legacy_install_config(path, log_max_bytes=4096)
+
+    def fail_lock(_descriptor: int) -> None:
+        raise OSError(errno.EINVAL, "synthetic-secret-lock-failed")
+
+    monkeypatch.setattr(install_config_module, "_try_lock_descriptor", fail_lock)
+    with caplog.at_level(logging.WARNING):
+        loaded = load_install_config_for_boot(path)
+
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.max_bytes == 4096
+    assert path.read_text(encoding="utf-8") == original
+    assert "logging_config_backfill_skipped" in caplog.text
+    assert "reason=lock_failed" in caplog.text
+    assert "filename=config.yaml" in caplog.text
+    assert str(path) not in caplog.text
+    assert str(tmp_path) not in caplog.text
+    assert "synthetic-secret" not in caplog.text
+
+
+def test_boot_loader_raises_same_config_errors_as_load_install_config(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing.yaml"
+    corrupt = tmp_path / "corrupt.yaml"
+    corrupt.write_text("server: [unterminated", encoding="utf-8")
+    unsupported = tmp_path / "unsupported.yaml"
+    unsupported.write_text(
+        yaml.safe_dump({"schema_version": 99, "server": {}}), encoding="utf-8"
+    )
+    invalid = tmp_path / "invalid.yaml"
+    invalid.write_text(
+        yaml.safe_dump(
+            _raw_install_data(origin="http://insecure.example.test"),
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    invalid_logging = tmp_path / "invalid-logging.yaml"
+    invalid_logging.write_text(
+        yaml.safe_dump(
+            _raw_install_data(logging={"unknown_key": True}), sort_keys=False
+        ),
+        encoding="utf-8",
+    )
+    cases = [
+        (missing, "config_missing"),
+        (corrupt, "config_corrupt"),
+        (unsupported, "unsupported_schema_version"),
+        (invalid, "invalid_config"),
+        (invalid_logging, "invalid_config"),
+    ]
+    for path, expected_code in cases:
+        with pytest.raises(InstallConfigError) as request_error:
+            load_install_config(path)
+        with pytest.raises(InstallConfigError) as boot_error:
+            load_install_config_for_boot(path)
+        assert request_error.value.code == expected_code
+        assert boot_error.value.code == expected_code
+
+
+def test_boot_loader_concurrent_threads_backfill_without_corruption(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(
+        path,
+        debug=True,
+        chat_logging=True,
+        log_max_bytes=4096,
+    )
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def boot(_index: int) -> InstallConfig:
+        barrier.wait(timeout=10)
+        return load_install_config_for_boot(path)
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(boot, range(workers)))
+
+    first = results[0]
+    assert all(result == first for result in results)
+    logging_config = first.server.logging
+    assert logging_config is not None
+    assert logging_config.level == "debug"
+    assert logging_config.chat_logging is True
+    assert logging_config.max_bytes == 4096
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["logging"] == {
+        **_LOGGING_DEFAULTS,
+        "level": "debug",
+        "chat_logging": True,
+        "max_bytes": 4096,
+    }
+    assert "chat_logging" not in raw["server"]
+    assert load_install_config(path) == first
+    assert not [item for item in tmp_path.iterdir() if item.suffix == ".tmp"]
+
+
+def test_boot_loader_does_not_rewrite_yaml_after_write_install_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    config = InstallConfig(
+        schema_version=1,
+        server=_server(
+            logging=ServerLoggingConfig(
+                level="debug",
+                file="deploy/logs/server.log",
+                max_bytes=4096,
+                backup_count=2,
+                chat_logging=True,
+            )
+        ),
+        providers=(),
+    )
+    write_install_config(path, config)
+    original = path.read_text(encoding="utf-8")
+
+    def fail_write(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError(
+            "boot after write_install_config must not rewrite the YAML"
+        )
+
+    monkeypatch.setattr(install_config_module, "_atomic_replace_text", fail_write)
+
+    loaded = load_install_config_for_boot(path)
+
+    assert loaded == config
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_boot_loader_backfills_partial_logging_section_with_defaults(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(path, logging={"level": "warning"})
+
+    loaded = load_install_config_for_boot(path)
+
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.level == "warning"
+    assert logging_config.chat_logging is False
+    assert logging_config.max_bytes == _LOGGING_DEFAULTS["max_bytes"]
+    assert logging_config.backup_count == _LOGGING_DEFAULTS["backup_count"]
+    assert logging_config.log_user_messages is False
+    assert logging_config.tool_io_scope == "off"
+    assert logging_config.content_file is None
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["server"]["logging"] == {
+        **_LOGGING_DEFAULTS,
+        "level": "warning",
+    }
+
+
+def test_boot_loader_lock_open_failure_degrades_without_failing_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "config.yaml"
+    original = _write_legacy_install_config(path, log_max_bytes=4096)
+    lock_path = path.with_name(f"{path.name}.lock")
+    original_open = os.open
+
+    def fail_lock_open(
+        file: str | os.PathLike[str],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if Path(file) == lock_path:
+            raise PermissionError(errno.EACCES, "synthetic-secret-denied")
+        return original_open(file, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", fail_lock_open)
+    with caplog.at_level(logging.WARNING):
+        loaded = load_install_config_for_boot(path)
+
+    logging_config = loaded.server.logging
+    assert logging_config is not None
+    assert logging_config.max_bytes == 4096
+    assert path.read_text(encoding="utf-8") == original
+    assert "logging_config_backfill_skipped" in caplog.text
+    assert "reason=permission_denied" in caplog.text
+    assert "filename=config.yaml" in caplog.text
+    assert str(path) not in caplog.text
+    assert str(tmp_path) not in caplog.text
+    assert "synthetic-secret" not in caplog.text
+
+
+def test_load_install_config_for_boot_legacy_log_file_populates_resolved_logging(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(
+        path,
+        log_file="deploy/logs/server.log",
+        log_max_bytes=4096,
+        log_backup_count=3,
+        chat_logging=True,
+    )
+
+    install = load_install_config_for_boot(path)
+
+    assert install is not None
+    resolved = install.server.resolved_logging
+    assert resolved.file == "deploy/logs/server.log"
+    assert resolved.max_bytes == 4096
+    assert resolved.backup_count == 3
+    assert resolved.chat_logging is True

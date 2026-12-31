@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from pda_logging.timing import MonotonicTimer
 from pda_memory.model import (
     ConflictResolutionState,
     DependencyKind,
@@ -35,6 +36,11 @@ from pda_memory.model import (
     TargetKind,
     TemporaryConversationForbidden,
     _Model,
+)
+from pda_memory.observability import (
+    emit_index_updated,
+    emit_reindex_finished,
+    emit_state_updated,
 )
 from pda_memory.tokenizer import KoreanAwareTokenizer, TokenizedDocument, TokenizedQuery
 from pda_providers.embedding import (
@@ -1182,6 +1188,20 @@ async def _embed(
     return tuple(vectors)
 
 
+def _reindex_failure_reason(error: BaseException) -> str:
+    if isinstance(error, EmbeddingDimensionMismatchError):
+        return "dimension_mismatch"
+    if isinstance(error, EmbeddingProviderError):
+        return "embedding_provider_error"
+    if isinstance(error, EmbeddingSpacePendingChunks):
+        return "pending_chunks"
+    if isinstance(error, EmbeddingSpaceSwitchError):
+        return "space_switch_error"
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    return "index_build_failed"
+
+
 class KnowledgeIndexingService:
     def __init__(
         self,
@@ -1411,6 +1431,7 @@ class KnowledgeIndexingService:
         *,
         raise_dimension_mismatch: bool = False,
     ) -> EmbeddingSpace:
+        timer = MonotonicTimer()
         now = self.clock()
         chunks = list(await self.store.list_active_chunks(owner_id, now))
         space = await self.store.create_embedding_space(
@@ -1425,6 +1446,14 @@ class KnowledgeIndexingService:
                 created_at=now,
                 updated_at=now,
             )
+        )
+        emit_state_updated(
+            stage="create_space",
+            item_count=len(chunks),
+            outcome="ok",
+            reason="space_created",
+            duration_ms=timer.elapsed_ms(),
+            index_version=space.index_version,
         )
         try:
             batch_size = embedding_provider.capabilities().max_batch_size
@@ -1494,6 +1523,22 @@ class KnowledgeIndexingService:
                     catch_up_passes += 1
                     continue
                 self._switched_providers[owner_id] = (active.id, embedding_provider)
+                emit_index_updated(
+                    stage="switch",
+                    item_count=active.indexed_chunks,
+                    outcome="ok",
+                    reason="space_switched",
+                    duration_ms=timer.elapsed_ms(),
+                    index_version=active.index_version,
+                )
+                emit_reindex_finished(
+                    stage="reindex",
+                    item_count=active.indexed_chunks,
+                    outcome="ok",
+                    reason="reindexed",
+                    duration_ms=timer.stop(),
+                    index_version=active.index_version,
+                )
                 return active
         except (Exception, asyncio.CancelledError) as error:
             failed = await self.store.update_embedding_space(
@@ -1504,6 +1549,23 @@ class KnowledgeIndexingService:
                         "updated_at": self.clock(),
                     }
                 )
+            )
+            failure_reason = _reindex_failure_reason(error)
+            emit_state_updated(
+                stage="mark_failed",
+                item_count=failed.indexed_chunks,
+                outcome="failed",
+                reason=failure_reason,
+                duration_ms=timer.elapsed_ms(),
+                index_version=failed.index_version,
+            )
+            emit_reindex_finished(
+                stage="reindex",
+                item_count=failed.indexed_chunks,
+                outcome="failed",
+                reason=failure_reason,
+                duration_ms=timer.stop(),
+                index_version=failed.index_version,
             )
             if raise_dimension_mismatch and isinstance(
                 error, EmbeddingDimensionMismatchError

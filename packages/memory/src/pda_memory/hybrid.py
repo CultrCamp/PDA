@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import Field
 
+from pda_logging.timing import MonotonicTimer
 from pda_memory.knowledge import (
     CipherProtocol,
     EmbeddingSpace,
@@ -28,12 +29,19 @@ from pda_memory.knowledge import (
 )
 from pda_memory.model import (
     ConflictResolutionState,
+    KnowledgeAccessDenied,
     KnowledgeConflictKind,
     KnowledgeUnavailable,
+    KnowledgeValidationError,
     MemoryArea,
     MemoryScope,
     SourceKind,
     _Model,
+)
+from pda_memory.observability import (
+    emit_search_denied,
+    emit_search_failed,
+    emit_search_finished,
 )
 from pda_memory.tokenizer import KoreanAwareTokenizer, TokenizedQuery
 from pda_providers.embedding import EmbeddingProvider, EmbeddingProviderError
@@ -332,24 +340,89 @@ class HybridSearchEngine:
     async def search(
         self, grant: ScopedSearchGrant, query: HybridSearchQuery
     ) -> HybridSearchResult:
+        timer = MonotonicTimer()
         if not grant.allowed_areas:
+            emit_search_denied(
+                candidate_count=0,
+                result_count=0,
+                index_version=0,
+                reason="no_allowed_areas",
+                duration_ms=timer.stop(),
+            )
             return HybridSearchResult()
-        parsed = self.tokenizer.parse_query(query.text)
-        fts = await self.store.search_fts(grant, parsed, self.config.fts_candidate_k)
-        space = await self.store.get_active_space(grant.owner_id)
-        vectors, reason = await self._vectors(grant, query.text, space)
-        current = replace(grant, as_of=max(grant.as_of, self.clock()))
-        active_space = await self.store.get_active_space(grant.owner_id)
-        space_id = active_space.id if active_space else None
-        document_ids = {candidate.document_id for candidate in (*fts, *vectors)}
-        conflicts = await self._conflicts(current, document_ids)
-        ranked = await self._rank(current, parsed, fts, vectors, conflicts)
-        lag = await self.store.get_index_lag(current, space_id)
-        hits, tokens = await self._select(current, query, ranked, conflicts, lag)
+        index_version: int | str = 0
+        try:
+            parsed = self.tokenizer.parse_query(query.text)
+            fts = await self.store.search_fts(grant, parsed, self.config.fts_candidate_k)
+            space = await self.store.get_active_space(grant.owner_id)
+            if space is not None:
+                index_version = space.index_version
+            vectors, degraded_reason = await self._vectors(grant, query.text, space)
+            current = replace(grant, as_of=max(grant.as_of, self.clock()))
+            active_space = await self.store.get_active_space(grant.owner_id)
+            if active_space is not None:
+                index_version = active_space.index_version
+            space_id = active_space.id if active_space else None
+            document_ids = {candidate.document_id for candidate in (*fts, *vectors)}
+            conflicts = await self._conflicts(current, document_ids)
+            ranked = await self._rank(current, parsed, fts, vectors, conflicts)
+            lag = await self.store.get_index_lag(current, space_id)
+            hits, tokens = await self._select(current, query, ranked, conflicts, lag)
+        except KnowledgeAccessDenied:
+            emit_search_denied(
+                candidate_count=0,
+                result_count=0,
+                index_version=index_version,
+                reason="scope_denied",
+                duration_ms=timer.stop(),
+            )
+            raise
+        except KnowledgeValidationError:
+            emit_search_failed(
+                scope_valid=False,
+                scope_result="invalid",
+                candidate_count=0,
+                result_count=0,
+                index_version=index_version,
+                reason="validation_failed",
+                duration_ms=timer.stop(),
+            )
+            raise
+        except KnowledgeUnavailable:
+            emit_search_failed(
+                scope_valid=True,
+                scope_result="allowed",
+                candidate_count=0,
+                result_count=0,
+                index_version=index_version,
+                reason="knowledge_unavailable",
+                duration_ms=timer.stop(),
+            )
+            raise
+        except Exception:
+            emit_search_failed(
+                scope_valid=True,
+                scope_result="allowed",
+                candidate_count=0,
+                result_count=0,
+                index_version=index_version,
+                reason="search_failed",
+                duration_ms=timer.stop(),
+            )
+            raise
+        emit_search_finished(
+            scope_valid=True,
+            scope_result="allowed",
+            candidate_count=len(ranked),
+            result_count=len(hits),
+            index_version=index_version,
+            reason=degraded_reason or "ok",
+            duration_ms=timer.stop(),
+        )
         return HybridSearchResult(
             hits=tuple(hits),
-            degraded=reason is not None,
-            degraded_reason=reason,
+            degraded=degraded_reason is not None,
+            degraded_reason=degraded_reason,
             index_lag=lag,
             embedding_space_id=space_id,
             total_tokens=tokens,

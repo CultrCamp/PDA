@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import logging
 import os
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
@@ -19,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.env_config import ServerEnvConfig, ServerLoggingConfig
 from pda_persistence.providers import (
     DecisionProviderOptions,
     ProviderAdapterType,
@@ -32,10 +36,14 @@ from pda_persistence.providers import (
     normalize_capabilities,
 )
 
+logger = logging.getLogger(__name__)
+
 INSTALL_SCHEMA_VERSION = 1
 CONFIG_FILE_ENV = "PDA_CONFIG_FILE"
 DEFAULT_CONFIG_PATH = Path("deploy/config.yaml")
 _DEFAULT_CAPABILITIES: list[ProviderCapability] = ["llm"]
+_LOCK_TIMEOUT_SECONDS = 5.0
+_LOCK_RETRY_SECONDS = 0.01
 
 
 class InstallConfigError(ValueError):
@@ -158,6 +166,12 @@ def dump_yaml_mapping(data: Mapping[str, object]) -> str:
 
 def render_install_yaml(config: InstallConfig) -> str:
     data = config.model_dump(mode="json", exclude_none=True)
+    server = data.get("server")
+    if isinstance(server, dict) and server.get("logging") is not None:
+        # Nested logging supersedes legacy top-level keys (§6/§7 precedence);
+        # keeping default-valued legacy keys would force a boot backfill rewrite.
+        for legacy_key in _LEGACY_LOGGING_SERVER_KEYS:
+            server.pop(legacy_key, None)
     return yaml.safe_dump(
         data,
         sort_keys=False,
@@ -167,6 +181,138 @@ def render_install_yaml(config: InstallConfig) -> str:
 
 
 _LEGACY_SERVER_KEYS = frozenset({"mcp_http_allowlist"})
+_LEGACY_LOGGING_SERVER_KEYS: dict[str, str] = {
+    "chat_logging": "chat_logging",
+    "log_file": "file",
+    "log_max_bytes": "max_bytes",
+    "log_backup_count": "backup_count",
+}
+
+
+def _legacy_logging_value(legacy_key: str, value: object) -> object:
+    if legacy_key == "log_file" and isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def normalize_server_logging_mapping(
+    raw_server: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return a pure §6-normalized copy of a ``server`` mapping (no file IO)."""
+    server: dict[str, Any] = dict(raw_server)
+    raw_logging = raw_server.get("logging")
+    if raw_logging is None:
+        logging_mapping: dict[str, Any] = {}
+    elif isinstance(raw_logging, Mapping):
+        logging_mapping = dict(raw_logging)
+    else:
+        raise ValueError("server.logging must be a mapping")
+
+    for legacy_key, new_key in _LEGACY_LOGGING_SERVER_KEYS.items():
+        if legacy_key not in raw_server:
+            continue
+        if new_key not in logging_mapping:
+            logging_mapping[new_key] = _legacy_logging_value(
+                legacy_key, raw_server[legacy_key]
+            )
+
+    for legacy_key in _LEGACY_LOGGING_SERVER_KEYS:
+        server.pop(legacy_key, None)
+
+    if raw_server.get("debug") is True and "level" not in logging_mapping:
+        logging_mapping["level"] = "debug"
+
+    validated = ServerLoggingConfig.model_validate(logging_mapping)
+    server["logging"] = validated.model_dump(mode="json")
+    return server
+
+
+def normalize_install_config_mapping(
+    raw_data: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return a copy with ``server`` logging normalized; other sections intact."""
+    normalized: dict[str, Any] = dict(raw_data)
+    server = raw_data.get("server")
+    if isinstance(server, Mapping):
+        normalized["server"] = normalize_server_logging_mapping(server)
+    return normalized
+
+
+def _validated_normalized_install_config(
+    raw_data: Mapping[str, Any],
+) -> InstallConfig:
+    try:
+        normalized = normalize_install_config_mapping(raw_data)
+    except ValidationError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=_validation_fields(exc),
+        ) from None
+    except ValueError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=[{"field": "server.logging", "message": str(exc)}],
+        ) from None
+    try:
+        return InstallConfig.model_validate(_without_legacy_server_keys(normalized))
+    except ValidationError as exc:
+        raise InstallConfigError(
+            "invalid_config",
+            "설정 값이 올바르지 않습니다.",
+            fields=_validation_fields(exc),
+        ) from None
+
+
+def render_normalized_install_yaml(raw_data: Mapping[str, Any]) -> str:
+    """Normalize, validate, and render install YAML with nested ``server.logging``.
+
+    Legacy top-level logging keys are migrated into ``server.logging`` and
+    removed from the rendered ``server`` mapping before ``InstallConfig``
+    validation. The returned YAML is validated against the same ``extra="forbid"``
+    schema as the install loader.
+
+    PyYAML does not preserve YAML comments or some formatting; re-saving through
+    this helper can drop comments. This is the accepted tradeoff for using only
+    PyYAML instead of adding a third-party YAML dependency (spec §7).
+    """
+    config = _validated_normalized_install_config(raw_data)
+    data = config.model_dump(mode="json")
+    server = data.get("server")
+    if isinstance(server, dict):
+        for legacy_key in _LEGACY_LOGGING_SERVER_KEYS:
+            server.pop(legacy_key, None)
+    return yaml.safe_dump(
+        data,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+
+
+def parse_normalized_install_yaml(yaml_text: str) -> InstallConfig:
+    """Parse and validate normalized install YAML with nested ``server.logging``.
+
+    Malformed YAML and non-mapping roots are rejected with ``config_corrupt``;
+    invalid types and unknown ``server.logging`` keys are rejected through
+    ``InstallConfig`` validation with ``extra="forbid"``.
+
+    PyYAML cannot preserve YAML comments when parsing and re-rendering; callers
+    that write the normalized result may lose comments. This is the accepted
+    tradeoff of using only PyYAML (spec §7).
+    """
+    try:
+        raw = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        ) from None
+    if not isinstance(raw, Mapping):
+        raise InstallConfigError(
+            "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
+        )
+    return _validated_normalized_install_config(raw)
 
 
 def _without_legacy_server_keys(raw: dict[str, object]) -> dict[str, object]:
@@ -182,7 +328,7 @@ def _without_legacy_server_keys(raw: dict[str, object]) -> dict[str, object]:
     return {**raw, "server": cleaned}
 
 
-def load_install_config(path: Path) -> InstallConfig:
+def _read_install_yaml_mapping(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -193,6 +339,10 @@ def load_install_config(path: Path) -> InstallConfig:
         raise InstallConfigError(
             "config_unreadable", "설정 파일을 읽을 수 없습니다."
         ) from None
+    return _parse_install_yaml_mapping(text)
+
+
+def _parse_install_yaml_mapping(text: str) -> dict[str, Any]:
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError:
@@ -202,7 +352,7 @@ def load_install_config(path: Path) -> InstallConfig:
     if not isinstance(raw, dict):
         raise InstallConfigError(
             "config_corrupt", "설정 파일 형식이 올바르지 않습니다."
-        )
+        ) from None
     if "schema_version" not in raw:
         raise InstallConfigError(
             "invalid_config",
@@ -225,6 +375,11 @@ def load_install_config(path: Path) -> InstallConfig:
                 }
             ],
         )
+    return raw
+
+
+def load_install_config(path: Path) -> InstallConfig:
+    raw = _read_install_yaml_mapping(path)
     try:
         return InstallConfig.model_validate(_without_legacy_server_keys(raw))
     except ValidationError as exc:
@@ -233,6 +388,166 @@ def load_install_config(path: Path) -> InstallConfig:
             "설정 값이 올바르지 않습니다.",
             fields=_validation_fields(exc),
         ) from None
+
+
+class _BackfillSkipped(Exception):
+    """Safe internal signal that boot backfill could not write the YAML."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _safe_backfill_reason(exc: OSError, *, default: str) -> str:
+    if exc.errno == errno.EROFS:
+        return "read_only_fs"
+    if isinstance(exc, PermissionError) or exc.errno in (
+        errno.EACCES,
+        errno.EPERM,
+    ):
+        return "permission_denied"
+    return default
+
+
+def _is_lock_contention(exc: OSError) -> bool:
+    return exc.errno in (
+        errno.EACCES,
+        errno.EAGAIN,
+        errno.EWOULDBLOCK,
+        errno.EDEADLK,
+    )
+
+
+def _try_lock_descriptor(descriptor: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        if os.fstat(descriptor).st_size == 0:
+            os.write(descriptor, b"\0")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _release_descriptor_lock(descriptor: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        with suppress(OSError):
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with suppress(OSError):
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+def _acquire_descriptor_lock(descriptor: int) -> None:
+    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            _try_lock_descriptor(descriptor)
+            return
+        except OSError as exc:
+            if not _is_lock_contention(exc):
+                raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError("lock_timeout") from None
+            time.sleep(_LOCK_RETRY_SECONDS)
+
+
+@contextmanager
+def _advisory_lock(lock_path: Path) -> Generator[None]:
+    try:
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise _BackfillSkipped(
+            _safe_backfill_reason(exc, default="lock_failed")
+        ) from None
+    try:
+        try:
+            _acquire_descriptor_lock(descriptor)
+        except OSError as exc:
+            raise _BackfillSkipped(
+                _safe_backfill_reason(exc, default="lock_failed")
+            ) from None
+        try:
+            yield
+        finally:
+            _release_descriptor_lock(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _install_config_needs_backfill(
+    raw: Mapping[str, Any], config: InstallConfig
+) -> bool:
+    server = raw.get("server")
+    if not isinstance(server, Mapping):
+        return False
+    if any(key in server for key in _LEGACY_LOGGING_SERVER_KEYS):
+        return True
+    raw_logging = server.get("logging")
+    normalized_logging = (
+        config.server.logging.model_dump(mode="json", exclude_none=True)
+        if config.server.logging is not None
+        else None
+    )
+    if isinstance(raw_logging, Mapping):
+        raw_logging = {
+            key: value for key, value in raw_logging.items() if value is not None
+        }
+    return raw_logging != normalized_logging
+
+
+def _log_backfill_skipped(reason: str, path: Path) -> None:
+    logger.warning(
+        "logging_config_backfill_skipped reason=%s filename=%s",
+        reason,
+        path.name,
+    )
+
+
+def _backfill_install_config(path: Path, initial: InstallConfig) -> InstallConfig:
+    lock_path = path.with_name(f"{path.name}.lock")
+    try:
+        with _advisory_lock(lock_path):
+            raw = _read_install_yaml_mapping(path)
+            config = _validated_normalized_install_config(raw)
+            if not _install_config_needs_backfill(raw, config):
+                return config
+            payload = render_normalized_install_yaml(raw)
+            try:
+                _atomic_replace_text(path, payload)
+            except OSError as exc:
+                _log_backfill_skipped(
+                    _safe_backfill_reason(exc, default="write_failed"), path
+                )
+            return config
+    except _BackfillSkipped as exc:
+        _log_backfill_skipped(exc.reason, path)
+        return initial
+
+
+def load_install_config_for_boot(path: Path) -> InstallConfig:
+    """Load install YAML for server/worker boot, backfilling logging defaults once.
+
+    Missing files, corrupt YAML, and invalid configs raise the same
+    ``InstallConfigError`` codes as :func:`load_install_config`. When a write is
+    needed, the YAML is re-read under an advisory sibling lock, normalized, and
+    atomically replaced with ``0600`` permissions. Lock or write failures never
+    fail boot: the normalized in-memory config is returned and a safe
+    ``logging_config_backfill_skipped`` warning is logged.
+    """
+    raw = _read_install_yaml_mapping(path)
+    config = _validated_normalized_install_config(raw)
+    if not _install_config_needs_backfill(raw, config):
+        return config
+    return _backfill_install_config(path, config)
 
 
 def write_install_config(path: Path, config: InstallConfig) -> None:
@@ -247,6 +562,10 @@ def write_install_config(path: Path, config: InstallConfig) -> None:
     if reloaded != config:
         raise InstallConfigError("invalid_config", "설정 파일 검증에 실패했습니다.")
 
+    _atomic_replace_text(path, payload)
+
+
+def _atomic_replace_text(path: Path, payload: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent

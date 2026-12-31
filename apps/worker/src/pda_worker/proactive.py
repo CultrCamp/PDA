@@ -29,6 +29,7 @@ from pda_agents import (
     ProactiveInput,
     ProactiveOutput,
 )
+from pda_logging.redaction import classify_exception
 from pda_notifications.policy import (
     NotificationPolicy,
     TimezoneSource,
@@ -155,10 +156,14 @@ class BriefingSourceCollector:
                             "briefing provider must return BriefingItem values"
                         )
                     items.append(item)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - per-source failure isolation.
                 failed_sources.append(source)
+                exception_class, reason = classify_exception(exc)
                 logger.warning(
-                    "briefing_source_failed source=%s", source, exc_info=True
+                    "briefing_source_failed source=%s exception_class=%s reason=%s",
+                    source,
+                    exception_class,
+                    reason,
                 )
         return BriefingCollectionResult(
             items=tuple(items),
