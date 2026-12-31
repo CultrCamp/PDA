@@ -413,10 +413,9 @@ def create_app(
         path = request.url.path
         if response.status_code >= 500:
             logger.error(
-                "request_failed trace_id=%s method=%s path=%s status=%s",
+                "request_failed trace_id=%s method=%s status=%s",
                 request.state.trace_id,
                 request.method,
-                path,
                 response.status_code,
             )
         if (

@@ -926,6 +926,11 @@ def _isolate_uvicorn(config: LoggingRuntimeConfig) -> None:
         for handler in list(logger.handlers):
             logger.removeHandler(handler)
             _safe_close_handler(handler)
+        # Clear filters left behind by a previous isolation (for example the
+        # API middleware filters) so a fresh runtime configuration starts from
+        # clean Uvicorn loggers.
+        for item in list(logger.filters):
+            logger.removeFilter(item)
         logger.propagate = True
         override = _lookup_level_override(
             config.third_party_levels,

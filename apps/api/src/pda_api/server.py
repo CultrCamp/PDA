@@ -29,6 +29,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.middleware import Middleware
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
@@ -39,6 +40,10 @@ from pda_api.character_activation import (
 from pda_api.character_card import CharacterCardService
 from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
+from pda_api.logging_middleware import (
+    RequestLoggingMiddleware,
+    isolate_uvicorn_loggers,
+)
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import (
@@ -56,6 +61,7 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_logging import LoggingRuntimeConfig, configure_logging
 from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
 from pda_mail.sidechannel import SidechannelMailDispatcher
@@ -1137,6 +1143,10 @@ def create_server_app(
                 await redis_client.aclose()
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    # Keep request logging inside the existing request_context middleware so the
+    # structured log trace_id matches the X-Trace-Id response/error contract.
+    app.user_middleware.append(Middleware(RequestLoggingMiddleware))
+    isolate_uvicorn_loggers()
     configure_runtime_info(app, debug=config.debug)
     app.state.models_path = models_path
     auth_service = install_auth(app, auth_settings, store=None)
@@ -1323,8 +1333,20 @@ def _configure_logging(
 ) -> None:
     global _log_file_handler
     level = logging.DEBUG if debug else logging.INFO
-    logging.basicConfig(level=level, format=_LOG_FORMAT)
     logging.addLevelName(_TRACE_LOG_LEVEL, "TRACE")
+    root = logging.getLogger()
+    # ``configure_logging`` resets every root handler. Detach the legacy
+    # rotating file handler first so idempotent reconfiguration does not close
+    # it; it is re-attached below until LOG-42 removes this legacy shim.
+    preserved_file_handler = _log_file_handler
+    if preserved_file_handler is not None:
+        root.removeHandler(preserved_file_handler)
+    configure_logging(
+        LoggingRuntimeConfig(
+            level="debug" if debug else "info",
+            debug=debug,
+        )
+    )
     root = logging.getLogger()
     root.setLevel(level)
     # aiosqlite logs every low-level SQLite operation at DEBUG. The slot store
@@ -1332,6 +1354,11 @@ def _configure_logging(
     for name in _QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
     _install_websocket_keepalive_filter()
+    isolate_uvicorn_loggers()
+    if preserved_file_handler is not None and (
+        preserved_file_handler not in root.handlers
+    ):
+        root.addHandler(preserved_file_handler)
     if log_file is None:
         return
     target = log_file.expanduser().resolve()
@@ -1404,7 +1431,9 @@ def create_server_app_from_config() -> FastAPI:
     yaml_path = resolve_config_path()
     install = load_boot_install_config(yaml_path)
     if install is None:
-        return create_bootstrap_setup_app(config_path=yaml_path)
+        bootstrap_app = create_bootstrap_setup_app(config_path=yaml_path)
+        bootstrap_app.user_middleware.append(Middleware(RequestLoggingMiddleware))
+        return bootstrap_app
     logging_config = _resolved_logging_config(install.server)
     _configure_logging(
         debug=install.server.debug,
@@ -1442,6 +1471,8 @@ def _run_bootstrap_setup(
         config_path=yaml_path,
         on_saved=on_saved,
     )
+    if isinstance(app, FastAPI):
+        app.user_middleware.append(Middleware(RequestLoggingMiddleware))
     host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
     server = uvicorn.Server(
         uvicorn.Config(
@@ -1451,6 +1482,7 @@ def _run_bootstrap_setup(
             ssl_keyfile=str(key_path),
             ssl_certfile=str(cert_path),
             access_log=False,
+            log_config=None,
         )
     )
     server_holder["server"] = server
@@ -1502,6 +1534,7 @@ def main(argv: list[str] | None = None) -> None:
                 ssl_certfile=str(cert_path),
                 access_log=True,
                 log_level="debug",
+                log_config=None,
                 reload=True,
                 reload_dirs=[
                     str(ROOT / "apps/api/src"),
@@ -1537,6 +1570,7 @@ def main(argv: list[str] | None = None) -> None:
             ssl_keyfile=str(key_path),
             ssl_certfile=str(cert_path),
             access_log=False,
+            log_config=None,
         )
         return
 

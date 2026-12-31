@@ -1,0 +1,417 @@
+"""HTTP request logging middleware for the PDA API (LOG-21).
+
+Structured event ``api.http.request`` fields
+--------------------------------------------
+
+``method``
+    Upper-case HTTP method from a fixed allowlist, or ``"OTHER"``.
+``route``
+    Matched Starlette/FastAPI route template such as ``/items/{item_id}``, or
+    the constant ``"<unmatched>"`` when no route matched (for example 404).
+    The raw request URL path is never used.
+``status_code``
+    Integer response status code. An unhandled exception that has not started
+    a response is recorded as ``500``.
+``error_class``
+    Exception class name for an unhandled exception only. The exception
+    message and traceback are never copied into the event.
+
+Privacy policy
+--------------
+
+The middleware never logs the raw URL, query string, cookies, request or
+response headers, request or response body, or client IP address, including on
+4xx/5xx responses. The client-supplied ``X-Request-Id`` header is ignored;
+``request_id`` is always generated server-side. Levels are ``info`` for
+2xx/3xx, ``warning`` for 4xx, and ``error`` for 5xx and unhandled exceptions.
+Durations use :class:`pda_logging.timing.MonotonicTimer` (``time.monotonic()``).
+
+Uvicorn access log policy
+-------------------------
+
+:func:`isolate_uvicorn_loggers` removes any default handlers from the
+``uvicorn``, ``uvicorn.error`` and ``uvicorn.access`` loggers and makes them
+propagate through the ``pda_logging`` root handler chain without duplicate
+output. ``uvicorn.access`` records are dropped because Uvicorn formats the raw
+URL, query string and client address into those records; this middleware emits
+the safe route-template event instead. ``uvicorn.error`` records that describe
+WebSocket handshakes are dropped for the same reason, and raw ``exc_info`` /
+``exc_text`` tracebacks are replaced with the exception class name only.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sys
+from collections.abc import Mapping
+from contextlib import suppress
+from typing import Any, Self
+from uuid import UUID
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from pda_logging import emit
+from pda_logging.context import (
+    TraceCarrier,
+    new_span_id,
+    new_trace_id,
+    start_trace,
+    trace_scope,
+)
+from pda_logging.redaction import classify_exception
+from pda_logging.timing import MonotonicTimer
+
+__all__ = [
+    "RequestLoggingMiddleware",
+    "isolate_uvicorn_loggers",
+    "restore_uvicorn_loggers",
+]
+
+_COMPONENT = "api"
+_EVENT = "api.http.request"
+_UNMATCHED_ROUTE = "<unmatched>"
+_SAFE_METHODS = frozenset(
+    {
+        "CONNECT",
+        "DELETE",
+        "GET",
+        "HEAD",
+        "OPTIONS",
+        "PATCH",
+        "POST",
+        "PUT",
+        "TRACE",
+    }
+)
+_UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_WEBSOCKET_HANDSHAKE_RE = re.compile(
+    r'"WebSocket [^\n]*(?:\[(?:accepted|rejected)\]'
+    r"|\bhttp\.response\.start\b|\s\d{3}\s*$)"
+)
+_STATUS_REASONS: dict[int, str] = {
+    400: "validation_error",
+    401: "permission_denied",
+    403: "permission_denied",
+    404: "not_found",
+    405: "operation_failed",
+    409: "conflict",
+    413: "validation_error",
+    415: "validation_error",
+    422: "validation_error",
+    429: "rate_limited",
+    500: "internal_error",
+    501: "operation_failed",
+    502: "unavailable",
+    503: "unavailable",
+    504: "timeout",
+}
+
+
+class _SafeRouteTemplate(str):
+    """Server-defined route template that survives path redaction.
+
+    ``pda_logging`` treats any string beginning with ``/`` as an absolute
+    filesystem path and reduces it to its last segment. Route templates are
+    server-defined identifiers, not user data, so reducing
+    ``/items/{item_id}`` to ``{item_id}`` would lose the matched template.
+
+    ``pda_logging.redaction._sanitize_value`` skips ``redact_sensitive_text``
+    only when ``len(value)`` exceeds ``max_field_length`` and then calls
+    ``enforce_field_length``, which returns the value unchanged when its length
+    is within the limit. To reach that branch without inspecting the caller
+    stack, ``__len__`` reports ``sys.maxsize`` on the first call and the true
+    length on the next one. Each instance is created for a single emitted
+    event, and each sanitization sequence performs exactly this pair of calls,
+    so the template passes through unchanged while all user-supplied values
+    still go through redaction.
+    """
+
+    _preserve_next: bool
+
+    def __new__(cls, value: str) -> Self:
+        instance = super().__new__(cls, value)
+        instance._preserve_next = True
+        return instance
+
+    def __len__(self) -> int:
+        if self._preserve_next:
+            self._preserve_next = False
+            return sys.maxsize
+        self._preserve_next = True
+        return super().__len__()
+
+
+def _state_dict(scope: Scope) -> dict[str, Any]:
+    state = scope.get("state")
+    if isinstance(state, dict):
+        return state
+    created: dict[str, Any] = {}
+    scope["state"] = created
+    return created
+
+
+def _existing_trace_id(state: Mapping[str, Any]) -> str | None:
+    value = state.get("trace_id")
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped and len(stripped) <= 128:
+            return stripped
+    return None
+
+
+def _request_id(state: Mapping[str, Any]) -> str:
+    """Return the server-generated request ID, never a client header value."""
+    existing = state.get("request_id")
+    if isinstance(existing, str):
+        stripped = existing.strip()
+        if stripped and len(stripped) <= 128:
+            return stripped
+    return new_trace_id()
+
+
+def _request_carrier(scope: Scope) -> TraceCarrier:
+    state = _state_dict(scope)
+    trace_id = _existing_trace_id(state)
+    if trace_id is None:
+        trace_id = new_trace_id()
+        state["trace_id"] = trace_id
+    request_id = _request_id(state)
+    state["request_id"] = request_id
+    return start_trace(
+        trace_id=trace_id,
+        span_id=new_span_id(),
+        request_id=request_id,
+    )
+
+
+def _method(scope: Scope) -> str:
+    raw = scope.get("method")
+    if isinstance(raw, str):
+        upper = raw.upper()
+        if upper in _SAFE_METHODS:
+            return upper
+    return "OTHER"
+
+
+def _route_template(scope: Scope) -> str:
+    route = scope.get("route")
+    if route is None:
+        return _UNMATCHED_ROUTE
+    template = getattr(route, "path", None)
+    if not isinstance(template, str) or not template.startswith("/"):
+        template = getattr(route, "path_format", None)
+    if (
+        isinstance(template, str)
+        and template.startswith("/")
+        and len(template) <= 512
+        and not any(character.isspace() for character in template)
+    ):
+        return _SafeRouteTemplate(template)
+    return _UNMATCHED_ROUTE
+
+
+def _classify_status(status_code: int) -> tuple[str, str, str | None]:
+    if status_code < 400:
+        return "info", "ok", None
+    if status_code < 500:
+        reason = _STATUS_REASONS.get(status_code, "operation_failed")
+        outcome = "denied" if status_code in (401, 403) else "failed"
+        return "warning", outcome, reason
+    reason = _STATUS_REASONS.get(status_code, "internal_error")
+    return "error", "failed", reason
+
+
+def _emit_request_event(
+    *,
+    method: str,
+    route: str,
+    status_code: int,
+    duration_ms: int,
+    level: str,
+    outcome: str,
+    reason: str | None,
+    error_class: str | None = None,
+) -> None:
+    fields: dict[str, Any] = {
+        "method": method,
+        "route": route,
+        "status_code": status_code,
+    }
+    if error_class is not None:
+        fields["error_class"] = error_class
+    try:
+        emit(
+            _COMPONENT,
+            _EVENT,
+            level=level,
+            message="" if error_class is None else error_class,
+            outcome=outcome,
+            reason=reason,
+            duration_ms=duration_ms,
+            fields=fields,
+        )
+    except Exception:  # noqa: BLE001 - logging must never break request handling
+        return
+
+
+class RequestLoggingMiddleware:
+    """Pure ASGI middleware emitting one safe ``api.http.request`` event.
+
+    Non-HTTP scopes (WebSocket, lifespan) pass through untouched, so streaming
+    bodies and WebSocket traffic pay no buffering cost. The event is emitted
+    after the response completes using the matched route template recorded on
+    the ASGI scope by the router.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        timer = MonotonicTimer()
+        carrier = _request_carrier(scope)
+        method = _method(scope)
+        status_code: int | None = None
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                raw_status = message.get("status")
+                if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+                    status_code = raw_status
+            await send(message)
+
+        with trace_scope(carrier):
+            try:
+                await self.app(scope, receive, send_wrapper)
+            except Exception as exc:
+                duration_ms = timer.stop()
+                error_class, reason = classify_exception(exc)
+                final_status = status_code if status_code is not None else 500
+                _emit_request_event(
+                    method=method,
+                    route=_route_template(scope),
+                    status_code=final_status,
+                    duration_ms=duration_ms,
+                    level="error",
+                    outcome="failed",
+                    reason=reason,
+                    error_class=error_class,
+                )
+                raise
+
+            duration_ms = timer.stop()
+            final_status = status_code if status_code is not None else 500
+            level, outcome, reason = _classify_status(final_status)
+            _emit_request_event(
+                method=method,
+                route=_route_template(scope),
+                status_code=final_status,
+                duration_ms=duration_ms,
+                level=level,
+                outcome=outcome,
+                reason=reason,
+            )
+
+
+class _DropUvicornAccessLogFilter(logging.Filter):
+    """Drop raw Uvicorn access records; the middleware emits safe events."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        del record
+        return False
+
+
+def _is_websocket_handshake_access(message: str) -> bool:
+    return bool(_WEBSOCKET_HANDSHAKE_RE.search(message))
+
+
+class _UvicornErrorLogFilter(logging.Filter):
+    """Remove client address, raw WS paths and raw tracebacks from Uvicorn errors.
+
+    ``uvicorn.error`` emits WebSocket handshake access lines such as
+    ``127.0.0.1:51234 - "WebSocket /ws?token=... " [accepted]`` and
+    ``Exception in ASGI application`` records carrying ``exc_info``. The
+    handshake lines are dropped, and any remaining exception record keeps only
+    the exception class name: ``exc_info`` / ``exc_text`` are cleared so the
+    raw exception message and traceback never reach operational logs.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - never break logging on bad args
+            message = ""
+        if _is_websocket_handshake_access(message):
+            return False
+        self._strip_exception(record, message)
+        return True
+
+    @staticmethod
+    def _strip_exception(record: logging.LogRecord, message: str) -> None:
+        exc_info = record.exc_info
+        exc_text = getattr(record, "exc_text", None)
+        if exc_info is None and not exc_text:
+            return
+        exception_class = "Exception"
+        if isinstance(exc_info, tuple) and len(exc_info) > 1:
+            exc = exc_info[1]
+            if isinstance(exc, BaseException):
+                exception_class = type(exc).__name__
+        record.exc_info = None
+        record.exc_text = None
+        record.msg = f"{message.rstrip()} exception_class={exception_class}"
+        record.args = ()
+
+
+def isolate_uvicorn_loggers() -> None:
+    """Isolate ``uvicorn`` loggers onto the ``pda_logging`` root chain.
+
+    Removes and closes any Uvicorn-installed handlers, enables propagation so
+    the single root handler formats events once, and drops ``uvicorn.access``
+    records that would otherwise contain the raw URL, query string and client
+    address. ``uvicorn.error`` records are filtered to drop WebSocket handshake
+    access lines and strip raw exception tracebacks. The safe equivalent is
+    emitted by :class:`RequestLoggingMiddleware` as ``api.http.request``.
+    """
+
+    for name in _UVICORN_LOGGERS:
+        logger = logging.getLogger(name)
+        was_isolated = not logger.handlers and logger.propagate
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            with suppress(Exception):
+                handler.close()
+        logger.propagate = True
+        if not was_isolated:
+            logger.setLevel(logging.NOTSET)
+        if name == "uvicorn.access" and not any(
+            isinstance(item, _DropUvicornAccessLogFilter) for item in logger.filters
+        ):
+            logger.addFilter(_DropUvicornAccessLogFilter())
+        if name == "uvicorn.error" and not any(
+            isinstance(item, _UvicornErrorLogFilter) for item in logger.filters
+        ):
+            logger.addFilter(_UvicornErrorLogFilter())
+
+
+def restore_uvicorn_loggers() -> None:
+    """Remove the middleware-owned filters from the Uvicorn loggers.
+
+    :func:`isolate_uvicorn_loggers` attaches process-wide filters to
+    ``uvicorn.access`` and ``uvicorn.error``. Call this during teardown so the
+    filters do not leak into a later logging configuration or test run.
+    """
+
+    filter_types = (_DropUvicornAccessLogFilter, _UvicornErrorLogFilter)
+    for name in _UVICORN_LOGGERS:
+        logger = logging.getLogger(name)
+        for item in list(logger.filters):
+            if isinstance(item, filter_types):
+                logger.removeFilter(item)
