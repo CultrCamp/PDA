@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADR-001부터 ADR-047까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037은 2026-12-31 사용자 승인(#461)으로 Accepted이며, ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이다.
+ADR-001부터 ADR-048까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037은 2026-12-31 사용자 승인(#461)으로 Accepted이며, ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이다.
 
 | ID | 제목 | 요구사항 |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ ADR-001부터 ADR-047까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-045](ADR-045.md) | MCP 프롬프트·리소스 관리와 모델 활용 | FR-06/11/16 |
 | [ADR-046](ADR-046.md) | PDA 통합 로깅 아키텍처, server.logging 설정 자동 보완 및 양방향 감사 연계 | FR-23, NFR-10 |
 | [ADR-047](ADR-047.md) | tinyasr 번들 온디바이스 STT Provider와 로컬 VAD | FR-06/13/14/23 |
+| [ADR-048](ADR-048.md) | OpenAI 호환 `/realtime` Provider와 서버 WebRTC·WebSocket 전송 | FR-06/14/23 |
 
 ## 작성 규칙
 
