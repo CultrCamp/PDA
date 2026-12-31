@@ -2,14 +2,15 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
-from pda_agent_runtime.main_agent import MainAgent
+from pda_agent_runtime.main_agent import ChatTurnLifecycle, MainAgent
 from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
 from pda_agent_runtime.specialist.tools import (
     ResultAllowlistSource,
@@ -123,6 +124,66 @@ def _reply_failure_code(exc: Exception) -> str:
         _, classified = classify_llm_error(exc)
         return "reply_failed" if classified == "provider_error" else classified
     return "reply_failed"
+
+
+_TOOL_LOOP_LIMIT_CODES: frozenset[str] = frozenset(
+    {"model_step_limit_exceeded", "tool_call_limit_exceeded"}
+)
+_FAILURE_STAGES: frozenset[str] = frozenset(
+    {"llm", "tool", "reply_parse", "widget", "persist"}
+)
+_SAFE_CHAT_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _safe_chat_reason(value: object, *, default: str) -> str:
+    if isinstance(value, str) and _SAFE_CHAT_REASON_RE.match(value):
+        return value
+    return default
+
+
+def _chat_failure_reason(exc: Exception, *, persistence_code: str) -> str:
+    """Map a turn failure to a stable safe reason code (never raw text)."""
+
+    if isinstance(exc, ToolLoopError):
+        if exc.code in _TOOL_LOOP_LIMIT_CODES:
+            return "tool_loop_limit"
+        return _safe_chat_reason(exc.code, default="operation_failed")
+    if isinstance(exc, LLMGatewayBusy):
+        return "provider_busy"
+    if isinstance(exc, LLMProviderError):
+        return _safe_chat_reason(persistence_code, default="operation_failed")
+    if isinstance(exc, ToolError):
+        return _safe_chat_reason(exc.code, default="operation_failed")
+    if isinstance(exc, WidgetRenderError):
+        return _safe_chat_reason(exc.code, default="operation_failed")
+    if isinstance(exc, ValueError):
+        return "reply_failed"
+    if isinstance(exc, ChatUnavailable):
+        return "unavailable"
+    return _safe_chat_reason(persistence_code, default="operation_failed")
+
+
+def _chat_failure_stage(
+    exc: Exception, lifecycle: ChatTurnLifecycle
+) -> str:
+    hint = lifecycle.failure_stage_hint
+    if hint in _FAILURE_STAGES:
+        return hint
+    if isinstance(exc, (LLMProviderError, LLMGatewayBusy)):
+        return "llm"
+    if isinstance(exc, ToolError):
+        return "tool"
+    if isinstance(exc, ToolLoopError):
+        if exc.code in _TOOL_LOOP_LIMIT_CODES:
+            return "tool"
+        return "reply_parse"
+    if isinstance(exc, WidgetRenderError):
+        return "widget"
+    if isinstance(exc, ValueError):
+        return "reply_parse"
+    if isinstance(exc, ChatUnavailable):
+        return "persist"
+    return "llm"
 
 
 def _turn_trace_scope(claim: Claim) -> AbstractContextManager[Any]:
@@ -305,17 +366,42 @@ class ChatWorker:
 
     async def _process(self, claim: Claim) -> None:
         with _turn_trace_scope(claim):
+            lifecycle = ChatTurnLifecycle(turn_id=str(claim.turn.id))
+            lifecycle.mark_queued()
+            lifecycle.mark_started()
             try:
-                reply, history, parts = await self._maintained_reply(claim)
+                reply, history, parts = await self._maintained_reply(
+                    claim, lifecycle=lifecycle
+                )
                 # The renewal task is stopped before finalization. Refresh once more
                 # so finish has a full lease and cannot race a background renewal.
-                await self._renew_lease(claim)
-                if reply is None:
-                    await self._store.finish(claim, "chat.cancelled")
-                else:
-                    await self._store.finish(
-                        claim, "chat.completed", reply=reply, parts=parts
+                try:
+                    await self._renew_lease(claim)
+                except ChatUnavailable:
+                    lifecycle.set_failure_hint(
+                        stage="persist", reason="cancel_confirmation_failed"
                     )
+                    raise
+                if reply is None:
+                    try:
+                        with lifecycle.persist_span():
+                            await self._store.finish(claim, "chat.cancelled")
+                    except BaseException:
+                        lifecycle.set_failure_hint(stage="persist")
+                        raise
+                    lifecycle.finish(
+                        outcome="cancelled", reason="cancelled", cancelled=True
+                    )
+                else:
+                    try:
+                        with lifecycle.persist_span():
+                            await self._store.finish(
+                                claim, "chat.completed", reply=reply, parts=parts
+                            )
+                    except BaseException:
+                        lifecycle.set_failure_hint(stage="persist")
+                        raise
+                    lifecycle.finish(outcome="ok")
                     await self._apply_emotion(claim, history, reply)
                     await self._apply_memory(claim, history, reply)
                     await self._apply_personality(claim, history, reply)
@@ -325,6 +411,7 @@ class ChatWorker:
                 ValueError,
                 ToolLoopError,
                 ToolError,
+                WidgetRenderError,
             ) as exc:
                 code = (
                     exc.code if isinstance(exc, ToolError) else _reply_failure_code(exc)
@@ -343,7 +430,56 @@ class ChatWorker:
                     # finish() still fences on the persisted lease/owner and raises
                     # ChatUnavailable if ownership is really lost (fail-closed).
                     pass
-                await self._store.finish(claim, "chat.failed", code=code)
+                try:
+                    with lifecycle.persist_span():
+                        await self._store.finish(claim, "chat.failed", code=code)
+                except ChatUnavailable:
+                    lifecycle.finish(
+                        outcome="failed",
+                        reason=lifecycle.failure_reason_hint or "unavailable",
+                        failure_stage=lifecycle.failure_stage_hint or "persist",
+                        cancelled=False,
+                    )
+                    raise
+                except Exception:
+                    lifecycle.finish(
+                        outcome="failed",
+                        reason="operation_failed",
+                        failure_stage="persist",
+                        cancelled=False,
+                    )
+                    raise
+                lifecycle.finish(
+                    outcome="failed",
+                    reason=lifecycle.failure_reason_hint
+                    or _chat_failure_reason(exc, persistence_code=code),
+                    failure_stage=_chat_failure_stage(exc, lifecycle),
+                    cancelled=False,
+                )
+            except ChatUnavailable:
+                lifecycle.finish(
+                    outcome="failed",
+                    reason=lifecycle.failure_reason_hint or "unavailable",
+                    failure_stage=lifecycle.failure_stage_hint or "persist",
+                    cancelled=False,
+                )
+                raise
+            except asyncio.CancelledError:
+                lifecycle.finish(
+                    outcome="cancelled", reason="cancelled", cancelled=True
+                )
+                raise
+            except Exception as exc:
+                lifecycle.finish(
+                    outcome="failed",
+                    reason=lifecycle.failure_reason_hint
+                    or _chat_failure_reason(
+                        exc, persistence_code="operation_failed"
+                    ),
+                    failure_stage=_chat_failure_stage(exc, lifecycle),
+                    cancelled=False,
+                )
+                raise
 
     async def _renew_lease(self, claim: Claim) -> bool:
         try:
@@ -396,7 +532,10 @@ class ChatWorker:
             return None
 
     async def _maintained_reply(
-        self, claim: Claim
+        self,
+        claim: Claim,
+        *,
+        lifecycle: ChatTurnLifecycle | None = None,
     ) -> tuple[str | None, list[tuple[ChatRole, str]], tuple[StoredPart, ...]]:
         captured: list[list[tuple[ChatRole, str]]] = []
         cancelled = False
@@ -418,13 +557,22 @@ class ChatWorker:
                 if not accepted:
                     cancelled = True
                     return False
+                if lifecycle is not None:
+                    lifecycle.record_delta(delta.field, delta.text)
             return True
 
         async def publish_delta(delta: ReplyDelta) -> bool:
             return await emit((delta,))
 
         async def check_cancelled() -> bool:
-            return await self._renew_lease(claim)
+            try:
+                return await self._renew_lease(claim)
+            except ChatUnavailable:
+                if lifecycle is not None:
+                    lifecycle.set_failure_hint(
+                        stage="persist", reason="cancel_confirmation_failed"
+                    )
+                raise
 
         async def reply() -> tuple[str, tuple[StoredPart, ...]] | None:
             history = await self._store.context(claim)
@@ -521,6 +669,7 @@ class ChatWorker:
                     capture=capture,
                     on_raw_text=on_raw_text,
                     on_raw_attempt=on_raw_attempt,
+                    lifecycle=lifecycle,
                 )
             except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
                 if log_chat:
@@ -548,14 +697,22 @@ class ChatWorker:
                     claim.turn.id,
                     result.raw,
                 )
-            parts = await self._render_parts(
-                claim,
-                result.content,
-                prefix_text=result.intermediate_chat,
-                extra_widgets=(
-                    tuple(tools.rendered_widgets) if tools is not None else ()
-                ),
-            )
+            try:
+                parts = await self._render_parts(
+                    claim,
+                    result.content,
+                    prefix_text=result.intermediate_chat,
+                    extra_widgets=(
+                        tuple(tools.rendered_widgets) if tools is not None else ()
+                    ),
+                    lifecycle=lifecycle,
+                )
+            except Exception:
+                if lifecycle is not None:
+                    lifecycle.set_failure_hint(stage="widget")
+                raise
+            if lifecycle is not None:
+                lifecycle.record_parts(parts)
             if log_chat:
                 logger.info(
                     "chat_voice trace_id=%s job_id=%s text=%s",
@@ -581,7 +738,14 @@ class ChatWorker:
                 # extends the lease. Never close/cancel the upstream stream here:
                 # drain it to completion so the slot is released only when the
                 # provider confirms termination.
-                await self._renew_lease(claim)
+                try:
+                    await self._renew_lease(claim)
+                except ChatUnavailable:
+                    if lifecycle is not None:
+                        lifecycle.set_failure_hint(
+                            stage="persist", reason="cancel_confirmation_failed"
+                        )
+                    raise
 
         work = _spawn_task(reply(), name="chat-turn-work")
         renewal = _spawn_task(renew(), name="chat-turn-lease-renewal")
@@ -611,6 +775,7 @@ class ChatWorker:
         *,
         prefix_text: str = "",
         extra_widgets: tuple[RenderedWidget, ...] = (),
+        lifecycle: ChatTurnLifecycle | None = None,
     ) -> tuple[StoredPart, ...]:
         """Validate structured parts and render widgets; failures fall back to text."""
         stored: list[StoredPart] = []
@@ -628,19 +793,25 @@ class ChatWorker:
                 if not isinstance(part, WidgetSpecPart):
                     continue
                 try:
-                    async with asyncio.timeout(
-                        self._widget_engine.timeout_seconds + 1.0
-                    ):
-                        rendered = await self._widget_engine.render(
-                            self._owner_id,
-                            WidgetRequest(
-                                mode=part.mode,
-                                widget_id=part.widget_id,
-                                template=part.template,
-                                source=part.source,
-                                data=part.data,
-                            ),
-                        )
+                    widget_scope = (
+                        lifecycle.widget_span()
+                        if lifecycle is not None
+                        else nullcontext()
+                    )
+                    with widget_scope:
+                        async with asyncio.timeout(
+                            self._widget_engine.timeout_seconds + 1.0
+                        ):
+                            rendered = await self._widget_engine.render(
+                                self._owner_id,
+                                WidgetRequest(
+                                    mode=part.mode,
+                                    widget_id=part.widget_id,
+                                    template=part.template,
+                                    source=part.source,
+                                    data=part.data,
+                                ),
+                            )
                 except (WidgetRenderError, TimeoutError) as exc:
                     code = (
                         exc.code
