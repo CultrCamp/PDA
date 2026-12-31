@@ -20,6 +20,8 @@ class ChatSettings(BaseModel):
     chat_keys_ref: Path
     active_key_version: PositiveInt
     gateway_slot_directory: Path
+    owner_ref: Path | None = None
+    origin: str | None = None
 
     @classmethod
     def read(cls, path: Path) -> ChatSettings:
@@ -46,15 +48,21 @@ class ChatCipher:
         )
 
     def encrypt(self, text: str, binding: bytes) -> tuple[bytes, int]:
+        return self.encrypt_bytes(text.encode(), binding)
+
+    def encrypt_bytes(self, data: bytes, binding: bytes) -> tuple[bytes, int]:
         from secrets import token_bytes
 
         data_key = AESGCM.generate_key(bit_length=256)
         nonce = token_bytes(12)
         version = self._active_version
         wrapped = aes_key_wrap(self._keys[version], data_key)
-        encrypted = AESGCM(data_key).encrypt(nonce, text.encode(), binding)
+        encrypted = AESGCM(data_key).encrypt(nonce, data, binding)
         return wrapped + nonce + encrypted, version
 
     def decrypt(self, content: bytes, version: int, binding: bytes) -> str:
+        return self.decrypt_bytes(content, version, binding).decode()
+
+    def decrypt_bytes(self, content: bytes, version: int, binding: bytes) -> bytes:
         key = aes_key_unwrap(self._keys[version], content[:40])
-        return AESGCM(key).decrypt(content[40:52], content[52:], binding).decode()
+        return AESGCM(key).decrypt(content[40:52], content[52:], binding)

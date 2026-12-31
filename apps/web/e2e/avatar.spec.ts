@@ -15,10 +15,33 @@ const STUB_CHARACTER_ID = "11111111-1111-4111-8111-000000000001";
 
 async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/auth/status", (route) => route.fulfill({ status: 404, json: {} }));
+  await page.route("**/api/v1/setup/bootstrap/status", (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
   let nextId = 0;
   const bundles: Record<string, Record<string, unknown>> = {};
   let activeId: string | null = null;
+  let activeVersion = 1;
+  let activeEpoch = 1;
+  let activeBundleVersion = 1;
+  let generationSeq = 0;
+  let activeGeneration = "gen-0";
+  const activations = new Map<string, { body: string; response: Record<string, unknown> }>();
   const current = () => (activeId ? bundles[activeId] ?? null : null);
+  const activeView = () => {
+    const active = current();
+    if (!active) return null;
+    return {
+      ...active,
+      active: {
+        character_id: activeId,
+        bundle_version: activeBundleVersion,
+        generation_id: activeGeneration,
+        epoch: activeEpoch,
+        version: activeVersion,
+      },
+    };
+  };
   const newId = () => `11111111-1111-4111-8111-${String(++nextId).padStart(12, "0")}`;
   let memories: Record<string, unknown>[] = [];
   await page.route("**/api/v1/providers", (route) => route.fulfill({ json: { items: [] } }));
@@ -69,15 +92,68 @@ async function stubStandaloneChatApi(page: Page) {
         personality: { character_id: id, core_version: 1, tone: input.tone },
         voice: { character_id: id, provider_id: null, voice: null, style: null } };
       bundles[id] = created;
-      if (activeId === null) activeId = id;
+      if (activeId === null) {
+        activeId = id;
+        activeVersion = 1;
+        activeEpoch = 1;
+        activeBundleVersion = Number(created.version ?? 1);
+        activeGeneration = `gen-${++generationSeq}`;
+      }
       await route.fulfill({ status: 201, json: created });
     } else await route.fulfill({ json: Object.values(bundles) });
   });
   await page.route("**/api/v1/characters/*/activate", async (route) => {
     const id = route.request().url().split("/characters/")[1].split("/")[0];
-    if (!bundles[id]) return route.fulfill({ status: 404, json: { code: "not_found", message: "요청한 항목을 찾을 수 없습니다." } });
+    const target = bundles[id];
+    if (!target) return route.fulfill({ status: 404, json: { code: "not_found", message: "요청한 항목을 찾을 수 없습니다." } });
+    const idempotencyKey = route.request().headers()["idempotency-key"];
+    if (!idempotencyKey || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      return route.fulfill({ status: 422, json: { code: "validation_error", message: "Idempotency-Key 헤더가 필요합니다." } });
+    }
+    const bodyText = route.request().postData() ?? "";
+    let input: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(bodyText);
+      input = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      input = null;
+    }
+    if (
+      !input ||
+      typeof input.expected_version !== "number" ||
+      typeof input.expected_epoch !== "number" ||
+      typeof input.expected_bundle_version !== "number"
+    ) {
+      return route.fulfill({ status: 422, json: { code: "validation_error", message: "전환 본문이 올바르지 않습니다." } });
+    }
+    const prior = activations.get(idempotencyKey);
+    if (prior) {
+      if (prior.body !== bodyText) {
+        return route.fulfill({ status: 409, json: { code: "character_request_conflict", message: "같은 요청 키에 다른 본문을 사용할 수 없습니다." } });
+      }
+      return route.fulfill({ json: prior.response });
+    }
+    if (input.expected_version !== activeVersion || input.expected_epoch !== activeEpoch) {
+      return route.fulfill({ status: 409, json: { code: "active_character_conflict", message: "활성 캐릭터 상태가 변경되었습니다." } });
+    }
+    if (input.expected_bundle_version !== Number(target.version ?? 1)) {
+      return route.fulfill({ status: 409, json: { code: "character_version_conflict", message: "캐릭터 묶음 버전이 변경되었습니다." } });
+    }
+    if (activeId === id && activeBundleVersion === Number(target.version ?? 1)) {
+      const response = activeView() ?? {};
+      activations.set(idempotencyKey, { body: bodyText, response });
+      return route.fulfill({ json: response });
+    }
     activeId = id;
-    await route.fulfill({ json: bundles[id] });
+    activeVersion += 1;
+    activeEpoch += 1;
+    activeBundleVersion = Number(target.version ?? 1);
+    activeGeneration = `gen-${++generationSeq}`;
+    const response = activeView() ?? {};
+    activations.set(idempotencyKey, { body: bodyText, response });
+    await route.fulfill({ json: response });
   });
   await page.route("**/api/v1/characters/*/personality/traits", (route) =>
     route.fulfill({
@@ -136,6 +212,14 @@ async function stubStandaloneChatApi(page: Page) {
   await page.route("**/api/v1/characters/*", (route) => {
     const id = route.request().url().split("/characters/")[1].split("/")[0];
     return route.fulfill({ json: bundles[id] ?? {} });
+  });
+  // Registered after the wildcard detail route so /characters/active wins.
+  await page.route("**/api/v1/characters/active", (route) => {
+    const view = activeView();
+    if (!view) {
+      return route.fulfill({ status: 409, json: { code: "character_mapping_required", message: "활성 캐릭터가 없습니다." } });
+    }
+    return route.fulfill({ json: view });
   });
   // Expose a helper to seed memories for the memory-view tests.
   (page as Page & { __seedMemories?: (items: Record<string, unknown>[]) => void }).__seedMemories = (items) => {
@@ -233,10 +317,14 @@ test("only the latest utterance and response appear above and below the characte
     await page.setViewportSize({ width, height: 844 });
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await assertSubtitlePlacement(page);
-    const content = page.getByLabel("응답 내용", { exact: true });
+    const content = page.locator(".chat-drawer");
     await content.focus();
     await content.press("End");
-    await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(() => content.evaluate((element) => {
+      const scroller = element.closest(".pane-scroll");
+      const target = scroller instanceof HTMLElement && scroller.scrollHeight > scroller.clientHeight ? scroller : element;
+      return target.scrollTop;
+    })).toBeGreaterThan(0);
     await assertInputInsideScene(page);
   }
 });
@@ -268,7 +356,7 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
   await page.reload();
   await expect(pane).toHaveAttribute("data-avatar-status", "error", { timeout: 15_000 });
   await expect(page.getByText("아바타 초기화에 실패했습니다")).toBeVisible();
-  await expect(page.locator(".avatar-error-code")).toHaveText("ASSET_LOAD_FAILED");
+  await expect(page.locator(".avatar-error")).toHaveAttribute("data-error-code", "ASSET_LOAD_FAILED");
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeVisible();
 
   shouldFail = false;
@@ -292,8 +380,8 @@ test("S2: synthetic fixture renders in WebGL2, handles init failure with retry, 
     const reducedPane = reducedPage.locator(".avatar-pane");
     await expect(reducedPane).toHaveAttribute("data-avatar-status", "ready", { timeout: 15_000 });
     await expect(reducedPane).toHaveAttribute("data-reduced-motion", "true");
-    await reducedPage.getByRole("button", { name: "설정", exact: true }).click();
-    await expect(reducedPage.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+    await reducedPage.getByRole("link", { name: "설정", exact: true }).click();
+    await expect(reducedPage.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
     await expect(reducedPage.getByRole("button", { name: "모션 감소 켜짐" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -319,15 +407,15 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
     route.fulfill({ status: 200, contentType: "image/png", body: SYNTHETIC_PNG }),
   );
 
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await expect(createDialog).toBeVisible();
   await createDialog.getByLabel("이름", { exact: true }).fill("커스텀 캐릭터");
-  await createDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await createDialog.getByLabel("아바타 모델", { exact: true }).selectOption("__custom__");
   await createDialog.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("custom-pack-01");
-  await createDialog.getByLabel("리깅 경로").fill(rigPath);
+  await createDialog.getByLabel("모델 경로").fill(rigPath);
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
   // Saving does not close the create modal; the close button does.
   await expect(createDialog).toBeVisible();
@@ -343,7 +431,7 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   await editDialog.getByRole("button", { name: "캐릭터 수정 닫기" }).click();
   await expect(editDialog).toBeHidden();
 
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   const pane = page.locator(".avatar-pane");
   await expect(pane).toHaveAttribute("data-avatar-model", "custom-pack-01");
   await expect(pane).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
@@ -355,14 +443,14 @@ test("S5: non-bundled character pack can be entered directly and rendered withou
   }
 
   // Invalid model id is rejected before the request is sent.
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const invalidDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await invalidDialog.getByLabel("이름", { exact: true }).fill("잘못된 캐릭터");
-  await invalidDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("__custom__");
+  await invalidDialog.getByLabel("아바타 모델", { exact: true }).selectOption("__custom__");
   await invalidDialog.getByLabel("캐릭터팩 모델 ID", { exact: true }).fill("../escape");
   await invalidDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
-  await expect(invalidDialog.getByRole("alert")).toContainText("모델 ID는 소문자·숫자·하이픈 형식");
+  await expect(invalidDialog.getByRole("alert")).toContainText("모델 ID는 소문자, 숫자, 하이픈만 사용할 수 있으며");
 });
 
 test("S4: character registration preserves its bundle across reconnect and renders the server model", async ({
@@ -400,12 +488,12 @@ test("S4: character registration preserves its bundle across reconnect and rende
   }
 
   // Character registration replaces the old device-local appearance switch (#11).
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
   const createDialog = page.getByRole("dialog", { name: "캐릭터 등록" });
   await createDialog.getByLabel("이름", { exact: true }).fill("Synthetic iRUKA");
-  await createDialog.getByLabel("Live2D 모델", { exact: true }).selectOption("iruka");
+  await createDialog.getByLabel("아바타 모델", { exact: true }).selectOption("iruka");
   await createDialog.getByRole("checkbox").check();
   await createDialog.getByRole("button", { name: "캐릭터 저장", exact: true }).click();
   await expect(createDialog).toBeVisible();
@@ -426,7 +514,7 @@ test("S4: character registration preserves its bundle across reconnect and rende
     );
   }
 
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(pane).toHaveAttribute("data-avatar-model", "iruka");
   await expect(pane).toHaveAttribute("data-character-id", STUB_CHARACTER_ID);
   await expect(pane).toHaveAttribute("data-bundle-version", "1");
@@ -470,8 +558,8 @@ test("character grid uses thumbnail cards with overlay and a green active dot", 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "캐릭터 설정" })).toBeVisible();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible();
 
   // Register one character so the grid has a card.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
@@ -508,7 +596,7 @@ test("character edit modal saves on button click without closing and closes via 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Create a character first.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();
@@ -540,7 +628,7 @@ test("the active character can be switched from the character edit modal", async
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Register two characters; the first created one starts active.
   for (const name of ["첫 캐릭터", "둘째 캐릭터"]) {
@@ -576,7 +664,7 @@ test("the active character can be switched from the character edit modal", async
   await expect(firstCard.locator(".character-active-dot")).toHaveCount(0);
 
   // The active character is also used by the conversation screen.
-  await page.getByRole("button", { name: "대화로 돌아가기" }).click();
+  await page.getByRole("button", { name: "돌아가기" }).click();
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-character-id", "11111111-1111-4111-8111-000000000002");
 });
 
@@ -602,7 +690,7 @@ test("memory is moved to settings: shared memory globally and character memory i
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/");
   await expect(page.locator(".avatar-pane")).toHaveAttribute("data-avatar-status", "ready", { timeout: 20_000 });
-  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("link", { name: "설정", exact: true }).click();
 
   // Create a character so the active id and the character modal are available.
   await page.getByRole("button", { name: "새 캐릭터 등록" }).click();

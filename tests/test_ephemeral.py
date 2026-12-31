@@ -175,6 +175,40 @@ def test_ephemeral_cancel_and_lease_expiry() -> None:
     asyncio.run(run())
 
 
+def test_ephemeral_messages_to_before_is_exclusive() -> None:
+    owner_id = uuid4()
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=UTC))
+    store = EphemeralConversationStore(clock=clock)
+    routing = RoutingChat(cast(Any, None), cast(Any, None), store)
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        await store.submit(owner_id, uuid4(), "first", uuid4())
+        clock.now += timedelta(minutes=1)
+        await store.submit(owner_id, uuid4(), "second", uuid4())
+        boundary = datetime(2026, 12, 22, 12, 1, tzinfo=UTC)
+
+        exclusive = await store.messages(owner_id, 0, 50, to_before=boundary)
+        assert [m.text for m in exclusive] == ["first"]
+        inclusive = await store.messages(owner_id, 0, 50, to_at=boundary)
+        assert [m.text for m in inclusive] == ["first", "second"]
+
+        via_routing = await routing.messages(owner_id, 0, 50, to_before=boundary)
+        assert [m.text for m in via_routing] == ["first"]
+        status = await store.status(owner_id)
+        assert status.conversation_id is not None
+        via_routing_conversation = await routing.messages(
+            owner_id,
+            0,
+            50,
+            conversation_id=status.conversation_id,
+            to_before=boundary,
+        )
+        assert [m.text for m in via_routing_conversation] == ["first"]
+
+    asyncio.run(run())
+
+
 def test_routing_chat_routes_active_and_turns_to_ephemeral_store() -> None:
     owner_id = uuid4()
     store = EphemeralConversationStore()
@@ -299,3 +333,85 @@ def test_ephemeral_api_flow_keeps_temporary_flag_across_context() -> None:
         busy = client.post("/api/v1/ephemeral/start", headers=headers, json={})
         assert busy.status_code == 409
         assert busy.json()["code"] == "conversation_busy"
+
+
+def test_ephemeral_event_list_is_capped_and_sequence_stays_monotonic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pda_persistence import ephemeral as ephemeral_module
+
+    assert ephemeral_module.MAX_EPHEMERAL_EVENTS == 2000
+    owner_id = uuid4()
+    clock = _Clock(datetime(2026, 12, 22, 12, 0, tzinfo=UTC))
+    store = EphemeralConversationStore(clock=clock)
+    monkeypatch.setattr(ephemeral_module, "MAX_EPHEMERAL_EVENTS", 5)
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        await store.submit(owner_id, uuid4(), "cap", uuid4())  # seq 1
+        claim = await store.claim(owner_id, uuid4())  # seq 2
+        assert claim is not None
+        for _ in range(10):
+            assert await store.delta(claim, "x") is True  # seq 3..12
+        events = await store.events(owner_id, 0, 100)
+        assert [event.seq for event in events] == [8, 9, 10, 11, 12]
+        assert len(events) == 5
+        session = await store.session(owner_id)
+        assert session is not None
+        assert session.next_event_seq == 12
+
+    asyncio.run(run())
+
+
+def test_ephemeral_turn_start_cursor_returns_exclusive_min_seq_cursor() -> None:
+    owner_id = uuid4()
+    store = EphemeralConversationStore()
+
+    async def run() -> None:
+        assert await store.turn_start_cursor(owner_id, uuid4()) == 0
+        await _start(store, owner_id)
+        first = await store.submit(owner_id, uuid4(), "first", uuid4())
+        second = await store.submit(owner_id, uuid4(), "second", uuid4())
+        claim = await store.claim(owner_id, uuid4())
+        assert claim is not None and claim.turn.id == first.id
+        assert await store.turn_start_cursor(owner_id, first.id) == 0
+        assert await store.turn_start_cursor(owner_id, second.id) == 1
+        assert await store.turn_start_cursor(owner_id, uuid4()) == 0
+        routing = RoutingChat(cast(Any, None), cast(Any, None), store)
+        assert await routing.turn_start_cursor(owner_id, first.id) == 0
+
+    asyncio.run(run())
+
+
+def test_ephemeral_turn_start_cursor_keeps_first_event_after_trim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pda_persistence import ephemeral as ephemeral_module
+
+    monkeypatch.setattr(ephemeral_module, "MAX_EPHEMERAL_EVENTS", 2)
+    owner_id = uuid4()
+    store = EphemeralConversationStore()
+
+    async def run() -> None:
+        await _start(store, owner_id)
+        turn = await store.submit(owner_id, uuid4(), "trimmed", uuid4())
+        claim = await store.claim(owner_id, uuid4())
+        assert claim is not None
+        assert await store.voice(claim, "first") is True
+        assert await store.voice(claim, "second") is True
+
+        events = await store.events(owner_id, 0, 100)
+        assert [event.type for event in events] == ["chat.voice", "chat.voice"]
+        assert [event.seq for event in events] == [3, 4]
+        first_event_seq = events[0].seq
+        assert first_event_seq == 3
+
+        cursor = await store.turn_start_cursor(owner_id, turn.id)
+        assert cursor == first_event_seq - 1
+        assert cursor == 2
+        replay = await store.events(owner_id, cursor, 100)
+        assert [event.seq for event in replay] == [3, 4]
+        assert replay[0].type == "chat.voice"
+        assert replay[0].stream_id == turn.id
+
+    asyncio.run(run())

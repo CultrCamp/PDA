@@ -7,8 +7,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from pda_logging.timing import MonotonicTimer
 from pda_memory.model import (
     FactKind,
+    MemoryAccessScope,
     MemoryActor,
     MemoryConflict,
     MemoryExport,
@@ -22,6 +24,7 @@ from pda_memory.model import (
     MemoryRevision,
     MemorySource,
     MemoryStatus,
+    MemoryUnavailable,
     PersonalityConflict,
     PersonalityExperienceContext,
     PersonalityLimits,
@@ -32,6 +35,10 @@ from pda_memory.model import (
     PersonalityVersion,
     RelationshipDelta,
     RelationshipExpression,
+)
+from pda_memory.observability import (
+    emit_search_failed,
+    emit_search_finished,
 )
 from pda_memory.store import (
     MemoryStore,
@@ -67,17 +74,64 @@ class MemoryEngine:
         proposal: MemoryProposal,
         *,
         actor: MemoryActor,
+        origin_character_id: UUID | None = None,
+        origin_conversation_id: UUID | None = None,
+        origin_turn_id: UUID | None = None,
         temporary: bool = False,
         now: datetime | None = None,
     ) -> MemoryOutcome:
+        """Apply a proposal; automatic origins must come from trusted server state.
+
+        Conversation sources can cite only the supplied originating turn. User
+        operations rely on the caller's explicit resource authorization instead.
+        """
         at = now or self._clock()
         if temporary:
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="temporary_conversation"
             )
-        invalid = self._scope_error(proposal)
+        invalid = self._scope_error(proposal, actor=actor)
         if invalid is not None:
             return MemoryOutcome(applied=False, kind="skipped", reason=invalid)
+        if actor != "user":
+            if origin_character_id is None:
+                return MemoryOutcome(
+                    applied=False, kind="skipped", reason="trusted_origin_required"
+                )
+            if proposal.origin_character_id != origin_character_id or (
+                proposal.scope_kind == "character"
+                and proposal.character_id != origin_character_id
+            ):
+                return MemoryOutcome(
+                    applied=False, kind="skipped", reason="origin_character_mismatch"
+                )
+            for source in proposal.sources:
+                if source.source_character_id not in {None, origin_character_id}:
+                    return MemoryOutcome(
+                        applied=False,
+                        kind="skipped",
+                        reason="source_character_mismatch",
+                    )
+                has_conversation_source = source.source_kind == "conversation" or any(
+                    pointer is not None
+                    for pointer in (
+                        source.conversation_id,
+                        source.turn_id,
+                        source.message_id,
+                    )
+                )
+                if has_conversation_source and (
+                    origin_conversation_id is None
+                    or origin_turn_id is None
+                    or source.source_character_id != origin_character_id
+                    or source.conversation_id != origin_conversation_id
+                    or source.turn_id != origin_turn_id
+                    or source.message_id is not None
+                    or source.ref_id is not None
+                ):
+                    return MemoryOutcome(
+                        applied=False, kind="skipped", reason="source_origin_mismatch"
+                    )
 
         if proposal.op == "create":
             return await self._create(owner_id, proposal, actor=actor, now=at)
@@ -86,14 +140,20 @@ class MemoryEngine:
         if proposal.op == "contradict":
             return await self._contradict(owner_id, proposal, actor=actor, now=at)
         if proposal.op == "delete":
-            return await self._delete(owner_id, proposal, now=at)
-        return await self._pin(owner_id, proposal, now=at)
+            return await self._delete(owner_id, proposal, actor=actor, now=at)
+        return await self._pin(owner_id, proposal, actor=actor, now=at)
 
-    def _scope_error(self, proposal: MemoryProposal) -> str | None:
+    def _scope_error(
+        self, proposal: MemoryProposal, *, actor: MemoryActor
+    ) -> str | None:
         if proposal.scope_kind == "owner_shared":
             if proposal.character_id is not None:
                 return "owner_shared_must_not_bind_character"
             if proposal.type in _CORE_TYPES or proposal.area == "self":
+                return "character_memory_required"
+            if proposal.type == "short_term" and (
+                actor != "user" or proposal.op in {"create", "contradict"}
+            ):
                 return "character_memory_required"
         elif proposal.character_id is None:
             return "character_id_required"
@@ -176,9 +236,27 @@ class MemoryEngine:
             return await self._merge_duplicate(
                 owner_id, duplicate, proposal, actor=actor, now=now
             )
+        if actor != "user":
+            deleted = await self._store.find_deleted_duplicate(
+                owner_id,
+                scope_kind=proposal.scope_kind,
+                character_id=proposal.character_id,
+                area=proposal.area,
+                type=proposal.type,
+                content=proposal.content,
+            )
+            if deleted is not None:
+                return MemoryOutcome(
+                    applied=False,
+                    kind="skipped",
+                    reason="tombstoned",
+                    memory=deleted,
+                )
 
         memory_id = uuid4()
-        revision = self._revision(memory_id, proposal, parent_id=None, actor=actor, now=now)
+        revision = self._revision(
+            memory_id, proposal, parent_id=None, actor=actor, now=now
+        )
         status = self._status_for(proposal)
         record = MemoryRecord(
             id=memory_id,
@@ -226,7 +304,10 @@ class MemoryEngine:
                 memory=existing,
             )
         merged_sources = tuple(
-            {**{str(source): source for source in existing.sources}, **{str(source): source for source in proposal.sources}}.values()
+            {
+                **{str(source): source for source in existing.sources},
+                **{str(source): source for source in proposal.sources},
+            }.values()
         )
         revision = self._revision(
             existing.id,
@@ -259,7 +340,12 @@ class MemoryEngine:
     ) -> MemoryRecord:
         assert proposal.existing_id is not None
         existing = await self._store.get(owner_id, proposal.existing_id)
-        if existing is None:
+        if existing is None or (
+            existing.scope_kind != proposal.scope_kind
+            or existing.character_id != proposal.character_id
+            or existing.area != proposal.area
+            or existing.type != proposal.type
+        ):
             raise MemoryMissing
         return existing
 
@@ -360,7 +446,9 @@ class MemoryEngine:
             return skipped
 
         memory_id = uuid4()
-        revision = self._revision(memory_id, proposal, parent_id=None, actor=actor, now=now)
+        revision = self._revision(
+            memory_id, proposal, parent_id=None, actor=actor, now=now
+        )
         status = self._status_for(proposal)
         record = MemoryRecord(
             id=memory_id,
@@ -404,12 +492,24 @@ class MemoryEngine:
         )
 
     async def _delete(
-        self, owner_id: UUID, proposal: MemoryProposal, *, now: datetime
+        self,
+        owner_id: UUID,
+        proposal: MemoryProposal,
+        *,
+        actor: MemoryActor,
+        now: datetime,
     ) -> MemoryOutcome:
         existing = await self._load_for_update(owner_id, proposal)
         if existing.status == "deleted":
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="tombstoned", memory=existing
+            )
+        core_error = self._core_error(
+            proposal, actor=actor, current_layer=existing.layer
+        )
+        if core_error is not None:
+            return MemoryOutcome(
+                applied=False, kind="skipped", reason=core_error, memory=existing
             )
         if existing.version != proposal.expected_version:
             raise MemoryConflict("memory_version_conflict")
@@ -419,12 +519,24 @@ class MemoryEngine:
         return MemoryOutcome(applied=True, kind="deleted", memory=deleted)
 
     async def _pin(
-        self, owner_id: UUID, proposal: MemoryProposal, *, now: datetime
+        self,
+        owner_id: UUID,
+        proposal: MemoryProposal,
+        *,
+        actor: MemoryActor,
+        now: datetime,
     ) -> MemoryOutcome:
         existing = await self._load_for_update(owner_id, proposal)
         if existing.status == "deleted":
             return MemoryOutcome(
                 applied=False, kind="skipped", reason="tombstoned", memory=existing
+            )
+        core_error = self._core_error(
+            proposal, actor=actor, current_layer=existing.layer
+        )
+        if core_error is not None:
+            return MemoryOutcome(
+                applied=False, kind="skipped", reason=core_error, memory=existing
             )
         if existing.version != proposal.expected_version:
             raise MemoryConflict("memory_version_conflict")
@@ -447,19 +559,45 @@ class MemoryEngine:
         now: datetime | None = None,
         character_id: UUID | None = None,
     ) -> list[MemoryRecord]:
+        timer = MonotonicTimer()
         at = now or self._clock()
         bounded = query.model_copy(
             update={"limit": min(query.limit, self.limits.max_limit)}
         )
-        records = await self._store.list_records(
-            owner_id,
-            bounded,
-            allowed_character_id=allowed_character_id,
-            now=at,
-            character_id=character_id,
+        try:
+            records = await self._store.list_records(
+                owner_id,
+                bounded,
+                allowed_character_id=allowed_character_id,
+                now=at,
+                character_id=character_id,
+            )
+            if records:
+                await self._store.touch(owner_id, [item.id for item in records], at)
+        except Exception as error:
+            emit_search_failed(
+                scope_valid=True,
+                scope_result="allowed",
+                candidate_count=0,
+                result_count=0,
+                index_version=0,
+                reason=(
+                    "memory_unavailable"
+                    if isinstance(error, MemoryUnavailable)
+                    else "search_failed"
+                ),
+                duration_ms=timer.stop(),
+            )
+            raise
+        emit_search_finished(
+            scope_valid=True,
+            scope_result="allowed",
+            candidate_count=len(records),
+            result_count=len(records),
+            index_version=0,
+            reason="ok",
+            duration_ms=timer.stop(),
         )
-        if records:
-            await self._store.touch(owner_id, [item.id for item in records], at)
         return records
 
     async def get(self, owner_id: UUID, memory_id: UUID) -> MemoryRecord:
@@ -474,8 +612,10 @@ class MemoryEngine:
     async def links(self, owner_id: UUID, memory_id: UUID) -> list[MemoryLink]:
         return await self._store.links(owner_id, memory_id)
 
-    async def export(self, owner_id: UUID) -> MemoryExport:
-        return await self._store.export(owner_id, self._clock())
+    async def export(
+        self, owner_id: UUID, *, scope: MemoryAccessScope | None = None
+    ) -> MemoryExport:
+        return await self._store.export(owner_id, self._clock(), scope=scope)
 
 
 class PersonalityEngine:
@@ -525,9 +665,7 @@ class PersonalityEngine:
             now=at,
         )
 
-    async def base_history(
-        self, owner_id: UUID, character_id: UUID, limit: int = 50
-    ):
+    async def base_history(self, owner_id: UUID, character_id: UUID, limit: int = 50):
         return await self._store.base_history(owner_id, character_id, limit)
 
     async def restore_base(
@@ -586,9 +724,7 @@ class PersonalityEngine:
         at = now or self._clock()
         state = await self._store.current(owner_id, character_id)
         if not self._eligible(context):
-            return PersonalityOutcome(
-                applied=False, reason="not_eligible", state=state
-            )
+            return PersonalityOutcome(applied=False, reason="not_eligible", state=state)
         window_started = state.window_started_at
         used = state.window_delta
         if (
@@ -600,9 +736,7 @@ class PersonalityEngine:
         delta, clamped = self._bounded_delta(used, proposal.relationship_delta)
         traits, changed = self._bounded_traits(state.traits, proposal)
         new_relationship = RelationshipExpression(
-            warmth=_clamp(
-                state.traits.relationship.warmth + delta.warmth, 0.0, 1.0
-            ),
+            warmth=_clamp(state.traits.relationship.warmth + delta.warmth, 0.0, 1.0),
             playfulness=_clamp(
                 state.traits.relationship.playfulness + delta.playfulness, 0.0, 1.0
             ),
@@ -681,7 +815,11 @@ class PersonalityEngine:
             touched = False
             for item in removed:
                 match = next(
-                    (existing for existing in items if existing.casefold() == item.casefold()),
+                    (
+                        existing
+                        for existing in items
+                        if existing.casefold() == item.casefold()
+                    ),
                     None,
                 )
                 if match is not None:

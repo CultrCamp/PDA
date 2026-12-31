@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import httpx2
 from cryptography.hazmat.primitives import serialization
@@ -14,11 +17,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from pda_api.main import create_app
+from pda_api.server_timezone import ServerTimezoneService
+from pda_notifications.channels.safe_destination import SafeDestinationValidator
 from pda_notifications.model import NotificationCreate, PushSubscriptionInput
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore
 from pda_notifications.webpush import generate_vapid_keys
+from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.install_config import InstallConfig, write_install_config
+from pda_persistence.notifications import NotificationUnavailable
+from pda_persistence.server_timezone import (
+    InMemoryServerTimezoneStore,
+    ServerTimezoneResolver,
+)
 
 ORIGIN = "http://testserver"
 
@@ -30,6 +42,14 @@ def _receiver_keys() -> tuple[str, str]:
     )
     b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     return b64(public), b64(b"\x05" * 16)
+
+
+def _public_validator() -> SafeDestinationValidator:
+    async def resolve(host: str, port: int) -> set[str]:
+        del host, port
+        return {"93.184.216.34"}
+
+    return SafeDestinationValidator(resolve_ips=resolve)
 
 
 def _client(
@@ -52,6 +72,7 @@ def _client(
             vapid=vapid,
             subject="mailto:owner@example.invalid",
             transport=transport,
+            validator=_public_validator(),
         )
     return TestClient(app, base_url=ORIGIN), owner_id, store
 
@@ -314,6 +335,7 @@ def test_push_subscription_lifecycle_and_generic_payload_dispatch() -> None:
             vapid=vapid,
             subject="mailto:owner@example.invalid",
             transport=httpx2.MockTransport(gone),
+            validator=_public_validator(),
         )
         failed = client.post(
             "/api/v1/notifications/test",
@@ -367,6 +389,134 @@ def test_deep_link_allowlist_and_unsupported_endpoint_rejection() -> None:
         routing = ok.json()["routing"]
         assert routing["channels"] == ["inbox"]
         assert routing["push_silent"] is True
+        target = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={
+                "severity": "SILENT",
+                "summary": "x",
+                "deep_link": "/app/infra/targets/target-1",
+            },
+        )
+        assert target.status_code == 201, target.text
+
+
+class _RecordingStore(InMemoryNotificationStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, UUID | None]] = []
+
+    async def create(
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("create", trace_id))
+        return await super().create(owner_id, data, now, trace_id=trace_id)
+
+    async def mark_read(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("mark_read", trace_id))
+        return await super().mark_read(
+            owner_id, notification_id, now, trace_id=trace_id
+        )
+
+    async def ack(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        now: datetime,
+        *,
+        trace_id: UUID | None = None,
+    ):
+        self.calls.append(("ack", trace_id))
+        return await super().ack(owner_id, notification_id, now, trace_id=trace_id)
+
+
+def test_notification_mutations_forward_trace_id_without_inprocess_hub() -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = _RecordingStore()
+    app.state.notification_store = store
+    app.state.notifications = NotificationService(store)
+    headers = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert not hasattr(app.state, "notification_hub")
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "trace me"},
+        )
+        assert created.status_code == 201, created.text
+        notification_id = created.json()["notification"]["id"]
+        read = client.post(
+            f"/api/v1/notifications/{notification_id}/read", headers=headers
+        )
+        assert read.status_code == 200, read.text
+        acked = client.post(
+            f"/api/v1/notifications/{notification_id}/ack", headers=headers
+        )
+        assert acked.status_code == 200, acked.text
+        assert store.calls == [
+            ("create", UUID(created.headers["X-Trace-Id"])),
+            ("mark_read", UUID(read.headers["X-Trace-Id"])),
+            ("ack", UUID(acked.headers["X-Trace-Id"])),
+        ]
+
+
+class _UnavailableStore(InMemoryNotificationStore):
+    async def create(self, owner_id, data, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+    async def mark_read(self, owner_id, notification_id, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+    async def ack(self, owner_id, notification_id, now, *, trace_id=None):
+        raise NotificationUnavailable
+
+
+def test_notification_storage_unavailable_returns_503() -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    store = _UnavailableStore()
+    app.state.notification_store = store
+    app.state.notifications = NotificationService(store)
+    headers = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        created = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "unavailable"},
+        )
+        assert created.status_code == 503
+        assert created.json()["code"] == "storage_unavailable"
+        missing_read = client.post(
+            f"/api/v1/notifications/{uuid4()}/read", headers=headers
+        )
+        assert missing_read.status_code == 503
+        assert missing_read.json()["code"] == "storage_unavailable"
+        missing_ack = client.post(
+            f"/api/v1/notifications/{uuid4()}/ack", headers=headers
+        )
+        assert missing_ack.status_code == 503
+        assert missing_ack.json()["code"] == "storage_unavailable"
 
 
 def test_push_subscription_input_validates_endpoint() -> None:
@@ -380,3 +530,148 @@ def test_push_subscription_input_validates_endpoint() -> None:
             p256dh="a",
             auth="b",
         )
+
+
+def _timezone_config(timezone: str = "Asia/Seoul") -> InstallConfig:
+    return InstallConfig(
+        server=ServerEnvConfig(
+            postgres_host="db.example.test",
+            postgres_port=5432,
+            postgres_database="pda",
+            postgres_username="owner",
+            postgres_password="db-synthetic-password",
+            redis_host="redis.example.test",
+            redis_port=6379,
+            origin="https://testserver",
+            timezone=timezone,
+        ),
+        providers=(),
+    )
+
+
+def _timezone_stack(
+    tmp_path: Path, *, timezone: str = "Asia/Seoul"
+) -> tuple[ServerTimezoneResolver, ServerTimezoneService]:
+    config_path = tmp_path / "deploy" / "config.yaml"
+    write_install_config(config_path, _timezone_config(timezone))
+    store = InMemoryServerTimezoneStore()
+    resolver = ServerTimezoneResolver(store, config_path, fallback_timezone=timezone)
+    asyncio.run(resolver.initialize())
+    service = ServerTimezoneService(store, resolver, config_path)
+    return resolver, service
+
+
+def test_notification_routing_uses_live_server_timezone_and_preserves_policy(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    resolver, timezone_service = _timezone_stack(tmp_path)
+    store = InMemoryNotificationStore()
+    fixed = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    service = NotificationService(
+        store, now=lambda: fixed, timezone=lambda: resolver.zoneinfo
+    )
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    app.state.notification_store = store
+    app.state.notifications = service
+    app.state.server_timezone_resolver = resolver
+    app.state.server_timezone_service = timezone_service
+    headers = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        saved = client.put(
+            "/api/v1/settings/notifications",
+            headers=headers,
+            json={
+                "expected_version": 0,
+                "quiet_hours": {"enabled": True, "start": "22:00", "end": "07:00"},
+                "quiet_exempt": ["CRITICAL", "HIGH"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        policy_before = saved.json()
+
+        normal = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "quiet hours kst"},
+        )
+        assert normal.status_code == 201, normal.text
+        assert normal.json()["routing"]["deferred_by_quiet_hours"] is True
+
+        for severity in ("HIGH", "CRITICAL"):
+            urgent = client.post(
+                "/api/v1/notifications/test",
+                headers=headers,
+                json={"severity": severity, "summary": f"urgent {severity}"},
+            )
+            assert urgent.status_code == 201, urgent.text
+            routing = urgent.json()["routing"]
+            assert routing["push_allowed"] is True
+            assert routing["deferred_by_quiet_hours"] is False
+
+        changed = client.put(
+            "/api/v1/settings/timezone",
+            headers=headers,
+            json={"timezone": "America/New_York", "expected_version": 1},
+        )
+        assert changed.status_code == 200, changed.text
+
+        normal_est = client.post(
+            "/api/v1/notifications/test",
+            headers=headers,
+            json={"severity": "NORMAL", "summary": "quiet hours est"},
+        )
+        assert normal_est.status_code == 201, normal_est.text
+        assert normal_est.json()["routing"]["deferred_by_quiet_hours"] is False
+
+        policy_after = client.get("/api/v1/settings/notifications")
+        assert policy_after.status_code == 200
+        assert policy_after.json()["quiet_hours"] == policy_before["quiet_hours"]
+        assert policy_after.json()["quiet_exempt"] == policy_before["quiet_exempt"]
+        assert policy_after.json()["version"] == policy_before["version"]
+
+
+def test_lazy_notification_service_follows_server_timezone_resolver(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+
+    async def authorize(_request):
+        return owner_id
+
+    resolver, timezone_service = _timezone_stack(tmp_path)
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    app.state.server_timezone_resolver = resolver
+    app.state.server_timezone_service = timezone_service
+    headers = {"Origin": ORIGIN}
+    fixed = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert getattr(app.state, "notifications", None) is None
+        saved = client.put(
+            "/api/v1/settings/notifications",
+            headers=headers,
+            json={
+                "expected_version": 0,
+                "quiet_hours": {"enabled": True, "start": "22:00", "end": "07:00"},
+                "quiet_exempt": ["CRITICAL", "HIGH"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        lazy = app.state.notifications
+        assert isinstance(lazy, NotificationService)
+        assert lazy.timezone == ZoneInfo("Asia/Seoul")
+        assert lazy.routing("NORMAL", now=fixed).deferred_by_quiet_hours is True
+
+        changed = client.put(
+            "/api/v1/settings/timezone",
+            headers=headers,
+            json={"timezone": "America/New_York", "expected_version": 1},
+        )
+        assert changed.status_code == 200, changed.text
+        assert app.state.notifications is lazy
+        assert lazy.timezone == ZoneInfo("America/New_York")
+        assert lazy.routing("NORMAL", now=fixed).deferred_by_quiet_hours is False

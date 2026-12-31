@@ -1,10 +1,11 @@
 import asyncio
+import inspect
 import json
 import logging
-import os
+import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID, uuid4
@@ -24,9 +25,30 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.auth import (
+    CONNECTION_DB_RECHECK_SECONDS,
+    CONNECTION_REPROOF_HTM,
+    CONNECTION_REPROOF_PATH,
+    parse_reproof_frame,
+)
+from pda_api.character_activation import CharacterActivationService
+from pda_api.frames import (
+    FrameAnalysisError,
+    FrameAnalysisStore,
+    install_frames,
+)
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
 from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.realtime import owner_events_from, parse_last_event_id, sse_event_id
+from pda_api.runtime_info import install_runtime_info
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
+from pda_api.voice import VoiceSessionRegistry
+from pda_attachments import (
+    ATTACHMENT_ERROR_MESSAGES,
+    DEFAULT_LIMITS,
+    AttachmentError,
+)
+from pda_decision_providers.metrics import process_decision_metrics
 from pda_emotion import (
     EmotionEngine,
     EmotionEventRecord,
@@ -36,10 +58,12 @@ from pda_emotion import (
     InMemoryEmotionStore,
     RelationshipState,
 )
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
+    AttachmentGone,
     ChatCapacity,
     ChatConflict,
     ChatDiagnostics,
@@ -53,9 +77,17 @@ from pda_persistence.chat import (
     WorkerReadiness,
     WorkerStatus,
 )
+from pda_persistence.context_capture import (
+    ContextCaptureConflict,
+    ContextCaptureInvalid,
+    ContextCaptureMissing,
+    ContextCaptureUnavailable,
+)
 from pda_persistence.emotion import EmotionUnavailable
+from pda_persistence.env_config import DEFAULT_TIMEZONE
 from pda_persistence.ephemeral import EphemeralStatus
 from pda_persistence.providers import ProviderUnavailable
+from pda_persistence.realtime import OwnerEvent, merge_realtime_events
 from pda_persistence.retention import (
     BACKUP_DELAY_NOTE,
     CONTROLLABLE_DELETION_SCOPE,
@@ -63,9 +95,12 @@ from pda_persistence.retention import (
     InMemoryRetentionStore,
     RetentionConflict,
     RetentionPolicy,
-    RetentionStore,
+    RetentionService,
     RetentionUnavailable,
 )
+from pda_persistence.server_timezone import ServerTimezoneResolver
+from pda_providers.request_queues import render_request_queue_metrics
+from pda_scheduler import JobState
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -90,6 +125,7 @@ class Readiness(BaseModel):
 class WorkerDiagnostics(BaseModel):
     status: WorkerStatus | None
     ready: bool
+    readiness_state: WorkerReadiness
     heartbeat_age_seconds: float | None
 
 
@@ -109,6 +145,18 @@ class JobCounts(BaseModel):
     cancelled: int = 0
 
 
+class SchedulerJobCounts(BaseModel):
+    queued: int = 0
+    running: int = 0
+    paused: int = 0
+    retry_wait: int = 0
+    cancel_pending: int = 0
+    cancelled: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    dead_letter: int = 0
+
+
 class OpsDiagnostics(BaseModel):
     mode: Literal["normal", "degraded"]
     database: Literal["ok"]
@@ -116,6 +164,7 @@ class OpsDiagnostics(BaseModel):
     worker: WorkerDiagnostics
     jobs: JobCounts
     slots: list[SlotDiagnostics]
+    scheduler: SchedulerJobCounts | None = None
 
 
 class Error(BaseModel):
@@ -129,6 +178,8 @@ class TurnInput(BaseModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
     ]
     speech: bool = True
+    mode: Literal["normal", "sfw"] = "normal"
+    attachment_ids: list[UUID] = Field(default_factory=list)
 
 
 class SpeechOutputInput(BaseModel):
@@ -146,8 +197,9 @@ class MessagePage(BaseModel):
 
 
 class EventPage(BaseModel):
-    items: list[ChatEvent]
+    items: list[ChatEvent | OwnerEvent]
     next_cursor: int | None
+    next_owner_cursor: int | None = None
 
 
 class EphemeralStartInput(BaseModel):
@@ -239,7 +291,104 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
             f'pda_chat_jobs{{state="cancelled"}} {snapshot.jobs.cancelled}',
         ]
     )
+    if snapshot.scheduler is not None:
+        scheduler = snapshot.scheduler
+        lines.extend(
+            [
+                "# HELP pda_scheduler_jobs Current durable scheduler jobs by state.",
+                "# TYPE pda_scheduler_jobs gauge",
+                f'pda_scheduler_jobs{{state="queued"}} {scheduler.queued}',
+                f'pda_scheduler_jobs{{state="running"}} {scheduler.running}',
+                f'pda_scheduler_jobs{{state="paused"}} {scheduler.paused}',
+                f'pda_scheduler_jobs{{state="retry_wait"}} {scheduler.retry_wait}',
+                f'pda_scheduler_jobs{{state="cancel_pending"}} {scheduler.cancel_pending}',
+                f'pda_scheduler_jobs{{state="cancelled"}} {scheduler.cancelled}',
+                f'pda_scheduler_jobs{{state="succeeded"}} {scheduler.succeeded}',
+                f'pda_scheduler_jobs{{state="failed"}} {scheduler.failed}',
+                f'pda_scheduler_jobs{{state="dead_letter"}} {scheduler.dead_letter}',
+            ]
+        )
     return "\n".join(lines) + "\n"
+
+
+def _accepts_keyword(function: Any, name: str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters
+    except TypeError, ValueError:
+        return False
+    return name in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+def _reproof_challenge_frame(auth: Any, challenge: str) -> dict[str, Any]:
+    expires_in = int(auth.settings.challenge_seconds)
+    htu = f"{auth.settings.origin}{CONNECTION_REPROOF_PATH}"
+    payload = {
+        "challenge": challenge,
+        "expires_in": expires_in,
+        "htm": CONNECTION_REPROOF_HTM,
+        "htu": htu,
+    }
+    return {
+        "type": "auth.reproof",
+        "challenge": challenge,
+        "expires_in": expires_in,
+        "htm": CONNECTION_REPROOF_HTM,
+        "htu": htu,
+        "payload": payload,
+    }
+
+
+def _reproof_timeout(auth: Any) -> float:
+    return float(
+        min(
+            int(auth.settings.challenge_seconds),
+            int(auth.settings.connection_reproof_seconds),
+        )
+    )
+
+
+def _conversation_event_seq(payload: dict[str, Any]) -> int:
+    try:
+        return int(payload.get("event_seq", 0))
+    except TypeError, ValueError:
+        return 0
+
+
+def _log_readiness_transition(
+    app: FastAPI,
+    *,
+    mode: ReadinessMode,
+    worker_state: WorkerReadiness | Literal["unknown"],
+    worker_status: WorkerStatus | None = None,
+    heartbeat_age_seconds: float | None = None,
+    redis_wakeup: WakeupStatus | None = None,
+    unknown_slots: tuple[str, ...] = (),
+) -> None:
+    key = (mode, worker_state, unknown_slots)
+    if getattr(app.state, "readiness_log_key", None) == key:
+        return
+    app.state.readiness_log_key = key
+    if mode == "normal":
+        logger.info("server_ready mode=normal worker=%s", worker_state)
+        return
+    if mode == "unavailable":
+        logger.warning(
+            "server_unavailable mode=unavailable worker_state=%s", worker_state
+        )
+        return
+    logger.warning(
+        "server_degraded mode=%s worker_state=%s worker_status=%s "
+        "heartbeat_age_seconds=%s redis_wakeup=%s unknown_slots=%s",
+        mode,
+        worker_state,
+        worker_status or "none",
+        heartbeat_age_seconds,
+        redis_wakeup or "unknown",
+        ",".join(unknown_slots) or "none",
+    )
 
 
 def create_app(
@@ -250,6 +399,7 @@ def create_app(
     hybrid_search: HybridSearchEngine | None = None,
     embedding_provider_resolver: EmbeddingProviderResolver | None = None,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+    models_path: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan_with_speech(target: FastAPI) -> AsyncGenerator[None]:
@@ -263,9 +413,12 @@ def create_app(
             service = getattr(target.state, "speech_output", None)
             if isinstance(service, SpeechOutputService):
                 await service.shutdown()
+            frames = getattr(target.state, "frame_analysis", None)
+            if frames is not None:
+                frames.close()
 
     app = FastAPI(
-        title="AI Companion API",
+        title="PDA API",
         version="1.0.0",
         openapi_url="/api/v1/openapi.json",
         docs_url=None,
@@ -277,9 +430,17 @@ def create_app(
     )
     speech_output = SpeechOutputService(app)
     app.state.speech_output = speech_output
+    app.state.origin = origin
+    app.state.models_path = models_path
+    app.state.voice_sessions = VoiceSessionRegistry()
+    app.state.character_activation_service = CharacterActivationService(app=app)
+    app.state.frame_analysis = FrameAnalysisStore()
     app.state.knowledge_service = knowledge_service
     app.state.hybrid_search = hybrid_search
     app.state.embedding_provider_resolver = embedding_provider_resolver
+    app.state.job_repository = None
+    app.state.job_scheduler = None
+    app.state.job_owner_id = None
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: Any) -> Response:
@@ -288,28 +449,43 @@ def create_app(
         path = request.url.path
         if response.status_code >= 500:
             logger.error(
-                "request_failed trace_id=%s method=%s path=%s status=%s",
+                "request_failed trace_id=%s method=%s status=%s",
                 request.state.trace_id,
                 request.method,
-                path,
                 response.status_code,
             )
-        if path.startswith(("/api/", "/health/")) or path == "/sw.js":
-            response.headers["Cache-Control"] = "no-store"
-        elif path.startswith("/assets/") and response.status_code == 200:
-            response.headers.setdefault(
-                "Cache-Control", "public, max-age=31536000, immutable"
-            )
-        elif path.startswith("/icons/") and response.status_code == 200:
-            response.headers.setdefault("Cache-Control", "no-cache")
-        elif "Cache-Control" not in response.headers:
+        if (
+            path.startswith(("/api/", "/health/"))
+            or path == "/sw.js"
+            or "Cache-Control" not in response.headers
+        ):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Trace-Id"] = str(request.state.trace_id)
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
+            "connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; "
+            "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        )
         return response
 
-    def error(request: Request, status: int, code: str, message: str) -> Response:
-        body = Error(code=code, message=message, trace_id=request.state.trace_id)
-        return JSONResponse(body.model_dump(mode="json"), status_code=status)
+    def error(
+        request: Request,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        reason: str | None = None,
+    ) -> Response:
+        payload = Error(
+            code=code,
+            message=message,
+            trace_id=request.state.trace_id,
+        ).model_dump(mode="json")
+        if reason is not None:
+            payload["reason"] = reason
+        return JSONResponse(payload, status_code=status)
 
     app.state.error_response = error
 
@@ -337,12 +513,34 @@ def create_app(
     @app.exception_handler(ChatConflict)
     async def conflict(request: Request, exc: ChatConflict) -> Response:
         code = str(exc) or "idempotency_conflict"
-        message = (
+        message = ATTACHMENT_ERROR_MESSAGES.get(code) or (
             "이미 사용된 요청 ID입니다."
             if code == "idempotency_conflict"
             else "대화 상태가 변경되어 처리할 수 없습니다."
         )
         return error(request, 409, code, message)
+
+    @app.exception_handler(AttachmentError)
+    async def attachment_error(request: Request, exc: AttachmentError) -> Response:
+        message = ATTACHMENT_ERROR_MESSAGES.get(
+            exc.code, "첨부 파일을 처리할 수 없습니다."
+        )
+        return error(request, exc.status, exc.code, message)
+
+    @app.exception_handler(FrameAnalysisError)
+    async def frame_analysis_error(
+        request: Request, exc: FrameAnalysisError
+    ) -> Response:
+        return error(request, exc.status, exc.code, exc.message)
+
+    @app.exception_handler(AttachmentGone)
+    async def attachment_gone(request: Request, _exc: AttachmentGone) -> Response:
+        return error(
+            request,
+            410,
+            "attachment_unavailable",
+            ATTACHMENT_ERROR_MESSAGES["attachment_unavailable"],
+        )
 
     @app.exception_handler(RetentionConflict)
     async def retention_conflict(request: Request, _exc: RetentionConflict) -> Response:
@@ -357,10 +555,14 @@ def create_app(
     async def retention_unavailable(
         request: Request, exc: RetentionUnavailable
     ) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "retention_storage_unavailable trace_id=%s",
+            "retention_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request,
@@ -377,10 +579,14 @@ def create_app(
 
     @app.exception_handler(ChatUnavailable)
     async def unavailable(request: Request, exc: ChatUnavailable) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "chat_storage_unavailable trace_id=%s",
+            "chat_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
@@ -390,13 +596,57 @@ def create_app(
     async def emotion_unavailable(
         request: Request, exc: EmotionUnavailable
     ) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "emotion_storage_unavailable trace_id=%s",
+            "emotion_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
+        )
+
+    @app.exception_handler(ContextCaptureMissing)
+    async def context_capture_missing(
+        request: Request, _exc: ContextCaptureMissing
+    ) -> Response:
+        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+
+    @app.exception_handler(ContextCaptureConflict)
+    async def context_capture_conflict(
+        request: Request, _exc: ContextCaptureConflict
+    ) -> Response:
+        return error(
+            request,
+            409,
+            "context_capture_version_conflict",
+            "다른 곳에서 캡처 설정이 변경되었습니다. 다시 확인한 뒤 저장해 주세요.",
+        )
+
+    @app.exception_handler(ContextCaptureInvalid)
+    async def context_capture_invalid(
+        request: Request, _exc: ContextCaptureInvalid
+    ) -> Response:
+        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+
+    @app.exception_handler(ContextCaptureUnavailable)
+    async def context_capture_unavailable(
+        request: Request, exc: ContextCaptureUnavailable
+    ) -> Response:
+        logger.error(
+            "context_capture_storage_unavailable trace_id=%s reason=%s",
+            request.state.trace_id,
+            exc.reason,
+        )
+        return error(
+            request,
+            503,
+            "storage_unavailable",
+            "진단 저장소를 사용할 수 없습니다.",
+            reason=exc.reason,
         )
 
     async def owner(request: Request) -> UUID:
@@ -427,12 +677,15 @@ def create_app(
             return None
         return store
 
-    def retention_store(request: Request) -> RetentionStore:
+    def retention_service(request: Request) -> RetentionService:
         store = getattr(request.app.state, "retention", None)
+        if isinstance(store, RetentionService):
+            return store
         if store is None:
             store = InMemoryRetentionStore()
             request.app.state.retention = store
-        return store
+        repository = getattr(request.app.state, "chat", None)
+        return RetentionService(store, repository)
 
     def retention_view(policy: RetentionPolicy) -> RetentionView:
         return RetentionView(
@@ -446,16 +699,36 @@ def create_app(
             backup_delay_note=BACKUP_DELAY_NOTE,
         )
 
+    from pda_api.attachments import install_attachments
+    from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
+    from pda_api.diagnostics import install_diagnostics
+    from pda_api.integrations import install_integrations
+    from pda_api.jobs import install_jobs
+    from pda_api.mail import install_mail
     from pda_api.memories import install_memories
+    from pda_api.notification_channels import install_notification_channels
     from pda_api.notifications import install_notifications
     from pda_api.personality import install_personality
+    from pda_api.proactive import install_proactive
+    from pda_api.server_timezone import install_server_timezone
 
+    install_attachments(app, owner)
+    install_frames(app, owner)
     install_characters(app, owner)
+    install_character_speech(app, owner)
     install_memories(app, owner)
     install_knowledge(app, owner)
     install_personality(app, owner)
     install_notifications(app, owner)
+    install_proactive(app, owner)
+    install_mail(app, owner)
+    install_notification_channels(app, owner)
+    install_integrations(app, owner)
+    install_jobs(app, owner)
+    install_diagnostics(app, owner)
+    install_server_timezone(app, owner)
+    install_runtime_info(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -506,17 +779,49 @@ def create_app(
             if await wakeup.reachable()
             else "unavailable"
         )
+        mode: Literal["normal", "degraded"] = "normal" if health.ready else "degraded"
+        unknown_slots = tuple(
+            f"{slot.provider_id}:{slot.unknown_reason or 'unknown'}"
+            for slot in slots
+            if slot.lifecycle_state == "unknown"
+        )
+        scheduler = getattr(request.app.state, "job_scheduler", None)
+        scheduler_counts: SchedulerJobCounts | None = None
+        if scheduler is not None:
+            raw_counts = await asyncio.to_thread(scheduler.counts)
+            scheduler_counts = SchedulerJobCounts(
+                queued=raw_counts.get(JobState.QUEUED, 0),
+                running=raw_counts.get(JobState.RUNNING, 0),
+                paused=raw_counts.get(JobState.PAUSED, 0),
+                retry_wait=raw_counts.get(JobState.RETRY_WAIT, 0),
+                cancel_pending=raw_counts.get(JobState.CANCEL_PENDING, 0),
+                cancelled=raw_counts.get(JobState.CANCELLED, 0),
+                succeeded=raw_counts.get(JobState.SUCCEEDED, 0),
+                failed=raw_counts.get(JobState.FAILED, 0),
+                dead_letter=raw_counts.get(JobState.DEAD_LETTER, 0),
+            )
+        _log_readiness_transition(
+            request.app,
+            mode=mode,
+            worker_state=health.readiness_state,
+            worker_status=health.status,
+            heartbeat_age_seconds=health.heartbeat_age_seconds,
+            redis_wakeup=redis_wakeup,
+            unknown_slots=unknown_slots,
+        )
         return OpsDiagnostics(
-            mode="normal" if health.ready else "degraded",
+            mode=mode,
             database="ok",
             redis_wakeup=redis_wakeup,
             worker=WorkerDiagnostics(
                 status=health.status,
                 ready=health.ready,
+                readiness_state=health.readiness_state,
                 heartbeat_age_seconds=health.heartbeat_age_seconds,
             ),
             jobs=JobCounts(**counts),
             slots=slots,
+            scheduler=scheduler_counts,
         )
 
     Owner = Annotated[UUID, Depends(owner)]
@@ -543,6 +848,9 @@ def create_app(
         try:
             health = await diagnostics_store(request).worker_health()
         except ChatUnavailable:
+            _log_readiness_transition(
+                request.app, mode="unavailable", worker_state="unknown"
+            )
             body = Readiness(
                 status="not_ready",
                 mode="unavailable",
@@ -551,6 +859,13 @@ def create_app(
             )
             return JSONResponse(body.model_dump(mode="json"), status_code=503)
         worker_state = health.readiness_state
+        _log_readiness_transition(
+            request.app,
+            mode="normal" if health.ready else "degraded",
+            worker_state=worker_state,
+            worker_status=health.status,
+            heartbeat_age_seconds=health.heartbeat_age_seconds,
+        )
         if health.ready:
             body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
             return JSONResponse(body.model_dump(mode="json"), status_code=200)
@@ -562,7 +877,7 @@ def create_app(
         )
         return JSONResponse(body.model_dump(mode="json"), status_code=503)
 
-    @app.get("/api/v1/ops/diagnostics")
+    @app.get("/api/v1/ops/diagnostics", response_model_exclude_none=True)
     async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
         return await collect_diagnostics(request, owner_id)
 
@@ -593,23 +908,19 @@ def create_app(
 
     @app.get("/api/v1/settings/retention")
     async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
-        return retention_view(await retention_store(request).get(owner_id))
+        return retention_view(await retention_service(request).get_policy(owner_id))
 
     @app.put("/api/v1/settings/retention")
     async def set_retention_setting(
         request: Request, body: RetentionInput, owner_id: Owner
     ) -> RetentionView:
-        now = datetime.now(UTC)
-        policy = await retention_store(request).set(
+        policy = await retention_service(request).update_policy(
             owner_id,
             retention_days=body.retention_days,
             archive_days=body.archive_days,
             expected_version=body.expected_version,
-            now=now,
+            now=datetime.now(UTC),
         )
-        recalculate = getattr(repository(request), "recalculate_expiry", None)
-        if callable(recalculate):
-            await recalculate(owner_id, policy.retention_days, now)
         return retention_view(policy)
 
     @app.get("/api/v1/ephemeral")
@@ -626,7 +937,14 @@ def create_app(
         store = ephemeral_store(request)
         if store is None:
             raise HTTPException(503)
-        return await store.ephemeral_start(
+        start = store.ephemeral_start
+        if _accepts_keyword(start, "trace_id"):
+            return await start(
+                owner_id,
+                recall_existing_memories=body.recall_existing_memories,
+                trace_id=request.state.trace_id,
+            )
+        return await start(
             owner_id, recall_existing_memories=body.recall_existing_memories
         )
 
@@ -644,7 +962,10 @@ def create_app(
         store = ephemeral_store(request)
         if store is None:
             return EphemeralStatus(active=False)
-        return await store.ephemeral_stop(owner_id)
+        stop = store.ephemeral_stop
+        if _accepts_keyword(stop, "trace_id"):
+            return await stop(owner_id, trace_id=request.state.trace_id)
+        return await stop(owner_id)
 
     @app.put("/api/v1/settings/expression")
     async def set_expression_setting(
@@ -673,10 +994,23 @@ def create_app(
     )
     async def ops_metrics(request: Request, owner_id: Owner) -> PlainTextResponse:
         snapshot = await collect_diagnostics(request, owner_id)
+        provider_ids: set[UUID] = set()
+        store = getattr(request.app.state, "providers_store", None)
+        if store is not None:
+            service = ProviderService(store, settings=ProviderAPISettings())
+            provider_ids = await service.queue_metric_provider_ids(owner_id)
         return PlainTextResponse(
-            _format_metrics(snapshot),
+            _format_metrics(snapshot)
+            + render_request_queue_metrics(provider_ids)
+            + process_decision_metrics.render(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
+
+    def day_utc_bounds(request: Request, day: date) -> tuple[datetime, datetime]:
+        resolver = getattr(request.app.state, "server_timezone_resolver", None)
+        if isinstance(resolver, ServerTimezoneResolver):
+            return resolver.day_utc_bounds(day)
+        return ServerTimezoneResolver.day_utc_bounds_for_timezone(day, DEFAULT_TIMEZONE)
 
     async def query_message_page(
         request: Request,
@@ -689,9 +1023,41 @@ def create_app(
         q: str | None,
         from_at: datetime | None,
         to_at: datetime | None,
+        from_date: str | None = None,
+        to_date: str | None = None,
     ) -> MessagePage:
+        if (from_at is not None or to_at is not None) and (
+            from_date is not None or to_date is not None
+        ):
+            raise HTTPException(422)
         if from_at is not None and to_at is not None and from_at > to_at:
             raise HTTPException(422)
+        parsed_from: date | None = None
+        parsed_to: date | None = None
+        try:
+            if from_date is not None:
+                parsed_from = date.fromisoformat(from_date)
+            if to_date is not None:
+                parsed_to = date.fromisoformat(to_date)
+        except ValueError:
+            raise HTTPException(422) from None
+        if (
+            parsed_from is not None
+            and parsed_to is not None
+            and parsed_from > parsed_to
+        ):
+            raise HTTPException(422)
+        try:
+            from_bound = (
+                day_utc_bounds(request, parsed_from)[0]
+                if parsed_from is not None
+                else from_at
+            )
+            to_before = (
+                day_utc_bounds(request, parsed_to)[1] if parsed_to is not None else None
+            )
+        except OverflowError:
+            raise HTTPException(422) from None
         query_text = q.strip() if q and q.strip() else None
         items = await repository(request).messages(
             owner_id,
@@ -700,8 +1066,9 @@ def create_app(
             conversation_id=conversation_id,
             all_conversations=all_conversations,
             query=query_text,
-            from_at=from_at,
+            from_at=from_bound,
             to_at=to_at,
+            to_before=to_before,
         )
         has_more = len(items) > limit
         page_items = items[:limit]
@@ -770,6 +1137,12 @@ def create_app(
         q: Annotated[str | None, Query(max_length=200)] = None,
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
+        from_date: Annotated[
+            str | None, Query(alias="from_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
+        to_date: Annotated[
+            str | None, Query(alias="to_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
     ) -> MessagePage:
         return await query_message_page(
             request,
@@ -781,6 +1154,8 @@ def create_app(
             q=q,
             from_at=from_at,
             to_at=to_at,
+            from_date=from_date,
+            to_date=to_date,
         )
 
     @app.get("/api/v1/messages")
@@ -794,6 +1169,12 @@ def create_app(
         q: Annotated[str | None, Query(max_length=200)] = None,
         from_at: Annotated[datetime | None, Query(alias="from")] = None,
         to_at: Annotated[datetime | None, Query(alias="to")] = None,
+        from_date: Annotated[
+            str | None, Query(alias="from_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
+        to_date: Annotated[
+            str | None, Query(alias="to_date", pattern=r"^\d{4}-\d{2}-\d{2}$")
+        ] = None,
     ) -> MessagePage:
         return await query_message_page(
             request,
@@ -805,6 +1186,8 @@ def create_app(
             q=q,
             from_at=from_at,
             to_at=to_at,
+            from_date=from_date,
+            to_date=to_date,
         )
 
     @app.post("/api/v1/turns", status_code=202)
@@ -814,10 +1197,22 @@ def create_app(
         idempotency_key: Annotated[UUID, Header()],
         owner_id: Owner,
     ) -> Turn:
+        if len(body.attachment_ids) > DEFAULT_LIMITS.max_per_message:
+            raise HTTPException(422)
         turn = await repository(request).submit(
-            owner_id, idempotency_key, body.text, request.state.trace_id
+            owner_id,
+            idempotency_key,
+            body.text,
+            request.state.trace_id,
+            attachment_ids=tuple(body.attachment_ids),
         )
-        speech_output.start_turn(owner_id, turn.id, enabled=body.speech)
+        speech_enabled = body.speech and body.mode == "normal"
+        speech_output.start_turn(
+            owner_id,
+            turn.id,
+            enabled=speech_enabled,
+            mode=body.mode,
+        )
         wakeup = getattr(request.app.state, "wakeup", None)
         if wakeup is not None:
             await wakeup.signal()
@@ -843,12 +1238,33 @@ def create_app(
         request: Request,
         owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
     ) -> EventPage:
-        items = await repository(request).events(owner_id, after, limit + 1)
+        store = repository(request)
+        chat_batch = await store.events(owner_id, after, limit + 1)
+        owner_batch = await owner_events_from(store, owner_id, owner_after, limit + 1)
+        merged = merge_realtime_events(chat_batch, owner_batch)
+        page = merged[:limit]
+        remaining = merged[limit:]
+        included_chat = [e for e in page if not isinstance(e, OwnerEvent)]
+        included_owner = [e for e in page if isinstance(e, OwnerEvent)]
+        has_more_chat = any(not isinstance(e, OwnerEvent) for e in remaining)
+        has_more_owner = any(isinstance(e, OwnerEvent) for e in remaining)
+        next_cursor = (
+            (included_chat[-1].seq if included_chat else after)
+            if has_more_chat
+            else None
+        )
+        next_owner_cursor = (
+            (included_owner[-1].seq if included_owner else owner_after)
+            if has_more_owner
+            else None
+        )
         return EventPage(
-            items=items[:limit],
-            next_cursor=items[limit - 1].seq if len(items) > limit else None,
+            items=page,
+            next_cursor=next_cursor,
+            next_owner_cursor=next_owner_cursor,
         )
 
     @app.get(
@@ -860,49 +1276,105 @@ def create_app(
     )
     async def stream(
         request: Request,
-        owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
-        last_event_id: Annotated[int | None, Header(ge=0, le=2**63 - 1)] = None,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     ) -> StreamingResponse:
+        try:
+            parsed_chat, parsed_owner = parse_last_event_id(last_event_id)
+        except ValueError:
+            raise HTTPException(422) from None
+        auth_service = getattr(app.state, "auth", None)
+        binding: Any = None
+        if auth_service is None or authorize is not None:
+            owner_id = await authenticate(request)
+        else:
+            binding = await auth_service.authorize_connection(
+                request, purpose="events_sse"
+            )
+            owner_id = binding.owner_id
+        chat_cursor = max(after, parsed_chat or 0)
+        owner_cursor = max(owner_after, parsed_owner or 0)
         store = repository(request)
-        cursor = max(after, last_event_id or 0)
-        initial = await store.events(owner_id, cursor, 100)
+        initial_chat = await store.events(owner_id, chat_cursor, 100)
+        initial_owner = await owner_events_from(store, owner_id, owner_cursor, 100)
+        initial = merge_realtime_events(initial_chat, initial_owner)
 
         async def frames() -> AsyncIterator[str]:
-            nonlocal cursor
+            nonlocal chat_cursor, owner_cursor
             subscription = speech_output.hub.subscribe(owner_id)
-            notification_hub = getattr(app.state, "notification_hub", None)
-            notification_subscription = (
-                notification_hub.subscribe(owner_id)
-                if notification_hub is not None
-                else None
+            transient_hub = getattr(store, "transient_events", None)
+            transient_subscription = (
+                transient_hub.subscribe(owner_id) if transient_hub is not None else None
             )
+            registration = None
+            revocation_event: asyncio.Event | None = None
+            if auth_service is not None and binding is not None:
+                registration = auth_service.register_connection(
+                    binding.session_id, binding.device_id, binding.owner_id
+                )
+                revocation_event = registration.event
             try:
                 batch = initial
-                deadline = asyncio.get_running_loop().time() + 30.0
-                # Reconnect periodically to revalidate the authenticated session.
-                while asyncio.get_running_loop().time() < deadline:
-                    try:
-                        authenticated_owner = await authenticate(
-                            request, revalidate=True
-                        )
-                    except HTTPException, AuthUnavailable:
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 30.0
+                last_db_check = loop.time()
+                # Revalidate the bound session and listen for revocation wake-ups.
+                while loop.time() < deadline:
+                    if revocation_event is not None and revocation_event.is_set():
                         return
-                    if authenticated_owner != owner_id:
-                        return
+                    if binding is not None and auth_service is not None:
+                        if (
+                            loop.time() - last_db_check
+                            >= CONNECTION_DB_RECHECK_SECONDS
+                        ):
+                            last_db_check = loop.time()
+                            if not await auth_service.connection_valid(
+                                session_id=binding.session_id,
+                                device_id=binding.device_id,
+                                owner_id=binding.owner_id,
+                            ):
+                                return
+                    else:
+                        try:
+                            authenticated_owner = await authenticate(
+                                request, revalidate=True
+                            )
+                        except HTTPException, AuthUnavailable:
+                            return
+                        if authenticated_owner != owner_id:
+                            return
                     had_events = bool(batch)
                     for event in batch:
-                        cursor = event.seq
-                        yield f"id: {cursor}\ndata: {event.model_dump_json()}\n\n"
+                        if isinstance(event, OwnerEvent):
+                            owner_cursor = event.seq
+                            if event.type in {
+                                "conversation.changed",
+                                "character.changed",
+                            }:
+                                chat_cursor = _conversation_event_seq(event.payload)
+                        else:
+                            chat_cursor = event.seq
+                        yield (
+                            f"id: {sse_event_id(chat_cursor, owner_cursor)}"
+                            f"\ndata: {event.model_dump_json()}\n\n"
+                        )
                     for item in subscription.drain():
                         had_events = True
                         yield (
                             f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
                             "\n\n"
                         )
-                    if notification_subscription is not None:
-                        for item in notification_subscription.drain():
+                    if transient_subscription is not None:
+                        for item in transient_subscription.drain():
                             had_events = True
+                            if item.get("type") in {
+                                "conversation.changed",
+                                "character.changed",
+                            }:
+                                payload = item.get("payload")
+                                if isinstance(payload, dict):
+                                    chat_cursor = _conversation_event_seq(payload)
                             yield (
                                 f"data: {json.dumps(item, separators=(',', ':'), ensure_ascii=False)}"
                                 "\n\n"
@@ -912,13 +1384,19 @@ def create_app(
                     if len(batch) < 100:
                         await subscription.wait(0.25)
                     try:
-                        batch = await store.events(owner_id, cursor, 100)
+                        chat_batch = await store.events(owner_id, chat_cursor, 100)
+                        owner_batch = await owner_events_from(
+                            store, owner_id, owner_cursor, 100
+                        )
+                        batch = merge_realtime_events(chat_batch, owner_batch)
                     except ChatUnavailable:
                         return
             finally:
+                if registration is not None:
+                    registration.unregister()
                 speech_output.hub.unsubscribe(owner_id, subscription)
-                if notification_hub is not None and notification_subscription is not None:
-                    notification_hub.unsubscribe(owner_id, notification_subscription)
+                if transient_hub is not None and transient_subscription is not None:
+                    transient_hub.unsubscribe(owner_id, transient_subscription)
 
         return StreamingResponse(
             frames(),
@@ -930,39 +1408,148 @@ def create_app(
     async def websocket_events(
         socket: WebSocket,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+        owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
     ) -> None:
         auth = getattr(app.state, "auth", None)
         if auth is None:
             await socket.close(code=1008)
             return
         owner_id: UUID | None = None
+        binding: Any = None
+        registration: Any = None
+        revocation_event: asyncio.Event | None = None
         subscription: SpeechSubscription | None = None
-        notification_hub = getattr(app.state, "notification_hub", None)
-        notification_subscription = None
+        transient_hub: Any = None
+        transient_subscription: Any = None
+        receive: asyncio.Task[Any] | None = None
         try:
-            owner_id = await auth.authorize(socket)
+            binding = await auth.authorize_connection(socket, purpose="events_ws")
+            owner_id = binding.owner_id
             await socket.accept()
-            cursor = after
+            registration = auth.register_connection(
+                binding.session_id, binding.device_id, binding.owner_id
+            )
+            revocation_event = registration.event
+            chat_cursor = after
+            owner_cursor = owner_after
             subscription = speech_output.hub.subscribe(owner_id)
-            if notification_hub is not None:
-                notification_subscription = notification_hub.subscribe(owner_id)
+            initial_store = getattr(app.state, "chat", None)
+            transient_hub = (
+                getattr(initial_store, "transient_events", None)
+                if initial_store is not None
+                else None
+            )
+            if transient_hub is not None:
+                transient_subscription = transient_hub.subscribe(owner_id)
+            loop = asyncio.get_running_loop()
+            last_db_check = loop.time()
+            last_reproof = loop.time()
+            reproof_challenge: str | None = None
+            reproof_deadline: float | None = None
             while True:
-                if await auth.authorize(socket, revalidate=True) != owner_id:
+                now_mono = loop.time()
+                if revocation_event is not None and revocation_event.is_set():
                     await socket.close(code=1008)
                     return
+                if (
+                    reproof_challenge is not None
+                    and reproof_deadline is not None
+                    and now_mono >= reproof_deadline
+                ):
+                    await socket.close(code=1008)
+                    return
+                if now_mono - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
+                    last_db_check = now_mono
+                    if not await auth.connection_valid(
+                        session_id=binding.session_id,
+                        device_id=binding.device_id,
+                        owner_id=binding.owner_id,
+                    ):
+                        await socket.close(code=1008)
+                        return
+                if (
+                    reproof_challenge is None
+                    and binding.binding_level >= 1
+                    and binding.session_id is not None
+                    and binding.device_id is not None
+                    and now_mono - last_reproof
+                    >= auth.settings.connection_reproof_seconds
+                ):
+                    try:
+                        challenge = await auth.issue_connection_reproof_challenge(
+                            binding.session_id, binding.device_id
+                        )
+                    except HTTPException, AuthUnavailable:
+                        await socket.close(code=1008)
+                        return
+                    reproof_challenge = challenge
+                    reproof_deadline = now_mono + _reproof_timeout(auth)
+                    await socket.send_json(_reproof_challenge_frame(auth, challenge))
+                if receive is None:
+                    receive = asyncio.create_task(socket.receive_json())
+                if receive.done():
+                    try:
+                        message = receive.result()
+                    except WebSocketDisconnect:
+                        return
+                    except RuntimeError, ValueError:
+                        message = None
+                    receive = None
+                    fields = parse_reproof_frame(message)
+                    if fields is not None and reproof_challenge is not None:
+                        challenge_value, proof_value = fields
+                        assert (
+                            binding.session_id is not None
+                            and binding.device_id is not None
+                        )
+                        if challenge_value == reproof_challenge and proof_value:
+                            try:
+                                verified = await auth.verify_connection_reproof(
+                                    binding.session_id,
+                                    binding.device_id,
+                                    challenge_value,
+                                    proof_value,
+                                )
+                            except HTTPException, AuthUnavailable:
+                                verified = False
+                            if not verified:
+                                await socket.close(code=1008)
+                                return
+                            reproof_challenge = None
+                            reproof_deadline = None
+                            last_reproof = loop.time()
+                        else:
+                            await socket.close(code=1008)
+                            return
                 store = getattr(app.state, "chat", None)
                 if store is None:
                     raise ChatUnavailable
-                batch = await store.events(owner_id, cursor, 100)
+                chat_batch = await store.events(owner_id, chat_cursor, 100)
+                owner_batch = await owner_events_from(
+                    store, owner_id, owner_cursor, 100
+                )
+                batch = merge_realtime_events(chat_batch, owner_batch)
                 for event in batch:
-                    cursor = event.seq
+                    if isinstance(event, OwnerEvent):
+                        owner_cursor = event.seq
+                        if event.type in {"conversation.changed", "character.changed"}:
+                            chat_cursor = _conversation_event_seq(event.payload)
+                    else:
+                        chat_cursor = event.seq
                     await socket.send_json(event.model_dump(mode="json"))
                 ephemeral = subscription.drain()
                 for item in ephemeral:
                     await socket.send_json(item)
-                if notification_subscription is not None:
-                    for item in notification_subscription.drain():
+                if transient_subscription is not None:
+                    for item in transient_subscription.drain():
                         ephemeral.append(item)
+                        if item.get("type") in {
+                            "conversation.changed",
+                            "character.changed",
+                        }:
+                            payload = item.get("payload")
+                            if isinstance(payload, dict):
+                                chat_cursor = _conversation_event_seq(payload)
                         await socket.send_json(item)
                 if not batch and not ephemeral:
                     await socket.send_json({"type": "keepalive"})
@@ -974,14 +1561,20 @@ def create_app(
         except WebSocketDisconnect:
             return
         finally:
+            if receive is not None:
+                if not receive.done():
+                    receive.cancel()
+                await asyncio.gather(receive, return_exceptions=True)
+            if registration is not None:
+                registration.unregister()
             if owner_id is not None and subscription is not None:
                 speech_output.hub.unsubscribe(owner_id, subscription)
             if (
                 owner_id is not None
-                and notification_hub is not None
-                and notification_subscription is not None
+                and transient_hub is not None
+                and transient_subscription is not None
             ):
-                notification_hub.unsubscribe(owner_id, notification_subscription)
+                transient_hub.unsubscribe(owner_id, transient_subscription)
 
     from pda_api.voice import install_voice
 
@@ -990,11 +1583,6 @@ def create_app(
 
 
 def _app_for_process() -> FastAPI:
-    config = os.environ.get("PDA_AUTH_CONFIG")
-    if config:
-        from pda_api.auth_process import configured_app
-
-        return configured_app(Path(config))
     return create_app()
 
 

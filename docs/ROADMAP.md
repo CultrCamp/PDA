@@ -1,123 +1,184 @@
 # 구현 로드맵 및 완료 기준
-v1.1 / 2026-12-21 KST. 단계 번호는 기능 출시 순서이며 상호 의존되는 보안/저장/확장 인터페이스 선행. 일정과 인력은 미확정이므로 예상 기간을 임의 확정하지 않는다.
 
-2026-12-21 사용자 승인으로 [CSI 연구 명세](PDA_CSI_Research_Specification.md)와 ADR-013/014를 반영했다. 이는 계획/요구사항 갱신이며 어느 Phase의 완료도 선언하지 않는다. CSI의 P0~P5는 아래 제품 Phase 및 큐 우선순위 P0~P6와 구별하는 연구 산출물 단계다. 현재 CSI 검증 증거는 공식 문서 조사까지이며 실제 합성·청취·지연·실기기 검증은 pending이다.
+v1.2 / 2026-12-31 KST. 이 문서는 프로젝트의 개발 방향과 기능별 개발 계획을 나타내며 요구사항·설계의 정본이 아니다. [SRS](SRS.md), [ADR](ADR.md), [IA](IA.md), [DATA_MODEL](DATA_MODEL.md), [AGENT_SPEC](specs/AGENT_SPEC.md), [SECURITY](SECURITY.md), [DEPLOYMENT](DEPLOYMENT.md), [User Story](USER_STORY.md) 등 다른 프로젝트 문서와 상충하면 다른 프로젝트 문서를 정본으로 삼는다. 일정과 인력은 미확정이므로 예상 기간을 임의 확정하지 않는다.
 
-| 단계 | 핵심 결과 |
-|---|---|
-| Phase 1 | 웹 아바타·대화·PWA·인증과 기반 구조 |
-| Phase 2 | CSI 음성 표현·감정·행동 |
-| Phase 3 | 캐릭터 묶음 관리·장기 기억·인격·지식 |
-| Phase 4 | 서버 감시·알림 |
-| Phase 5 | 전문 역할·MCP·개인 비서 |
-| Phase 6 | 능동적 행동·멀티모달 |
-| Phase 7 | 비상 운영·분산·백업·출시 안정화 |
+Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정된 개발 범위는 해당 Phase에, 별도 마일스톤 없이 현재 구현이 완료된 기능은 phase-2에 배치한다. 프로젝트 기초 세팅 및 설계는 phase-1에 배치한다. 어느 Phase에도 해당하지 않는 내용은 T.B.D로 둔다. CSI의 P0~P5는 연구 산출물 단계이며 이 문서의 Phase 및 큐 우선순위 P0~P6와 구별한다. Phase 완료 표시는 해당 Phase의 기능적 범위에 한정하며 제품 릴리스나 다른 Phase의 완료를 뜻하지 않는다. 이 문서의 Phase 번호는 마일스톤 기준으로 재정의되었으며 과거 문서의 제품 Phase 번호 참조와 다를 수 있다.
 
-## Phase 1 — Vertical Slice 및 기반
-- 저장소, vendor commit 및 에셋 허가 검증, React/Vite 및 FastAPI 초기화. provider/agent/policy/persistence interface, 실제 스키마 version, durable job/event/outbox 기초. config secret ref, mock adapters.
-- Live2D adapter 초기 render/idle/표정 테스트, 텍스트 대화 스트리밍, OpenAI-compatible 중앙 slot, 사용자 대화 컨텍스트. 설정/모델 capability.
-- Passkey, 최초 token, 세션 관리 및 복구, OIDC RP(연결 허용 계정, 다중 IdP 설정) 및 CF Access 외부 경로 검증. enforce/disabled 서버 명시 구성. 단일 사용자·서버 전체 활성 캐릭터 1개 제한.
-- `character_id` 및 구성 버전, Live2D·성격·음성 1:1:1 결합과 공유/캐릭터별 scope 기초. 하나의 초기 캐릭터로 vertical slice를 검증하고 여러 묶음의 생성·전환 UI는 Phase 3에서 완성한다. 동기화된 DATA_MODEL의 계약을 실제 구현 브랜치에 적용할 migration/rollback을 검토한다.
-- 기본 PWA install/service worker, 반응형 화면, REST/WS/SSE, Docker Compose 기본, telemetry baseline, Git CI.
-**Exit:** 실제 vendor render 또는 사용자 제공 허용 에셋 render; mock + 허용된 OpenAI-compatible 소스 통신, 동시 1요청 테스트, Passkey/OIDC/CF 경로 및 disabled 검증, 기본 PWA 설치·대화 재연결, secrets 없음. 전역 단일 활성 캐릭터와 결합 버전/scope 기초 검증.
+진행 상태는 `Completed`(해당 Phase의 기능적 범위 달성), `In Progress`(기능의 일부 구현 또는 작업 진행 중), `Planned`(개발 범위 확정, 작업 미착수), `Blocked`(선행 조건·외부 요인으로 진행 불가), `T.B.D`(범위·계획 미확정)로 구분한다. 개별 이슈 종료 여부만이 아니라 관련 이슈 전체와 실제 구현 상태를 함께 검토해 판단한다.
 
-## Phase 2 — 음성/감정
-- OpenAI STT adapter, 독립 TTS Provider capability/mock, 캐릭터별 음성 선택, VAD/wake-word, PTT/continuous, 문장/자연스러운 구절 스트리밍, barge-in ID, AudioWorklet/lip-sync.
-- 감정 상태 VAD·Energy/Affection/Familiarity, 검증·감쇠·영속. 감정 엔진이 모든 상태를 관리하고 Director는 표현만 조정한다. Valence [-1,1], Arousal/Dominance [0,1] 유지. 모드별 오디오/화면 fallback.
-- CSI P0~P3: QwenCloud `qwen-audio-3.1-tts-flash` 사양/리전/한국어 음성·기능 조합 확인, Speech IR/스키마, Character Speech Profile, Resolver/Compiler, Qwen 및 Basic Adapter. 고급 표현 활용과 적용/근사/생략 보고. 메타데이터 오류 폴백, 원문 단어 보존, 검증된 지시 템플릿, 상황별 비언어 발성 제한. DSP 기본 OFF. 기존 제공/권한 확보 음성부터 검증하고 복제·음성 설계는 후속 기능으로 둔다.
-- CSI P4: 공유 발화 연출 계획과 표현 손실 정보를 사용한 음성/Live2D 재생 클록 동기화. 발화별 캐릭터/설정/매핑 버전 고정, 큐 상한/backpressure, 취소/지연 이벤트 폐기, 일부 재생 후 실패 시 중단·남은 텍스트·중단 표시, 자동 반복 방지.
-- CSI P5: 한국어·한영 혼용·숫자·약어에서 같은 음성/문장/감정의 기본 TTS / 캐릭터 기본 표현 / 캐릭터+감정·의도 블라인드 비교. 사용자 본인의 캐릭터성 판단을 핵심으로 정확도·자연스러움·의미 보존 검증. 다른 엔진 1개 이상에 같은 IR/프로파일 적용 및 표현 손실 보고. 응답 전체 첫 음성/TTS 구간/barge-in 정지 지연을 분리 측정하고 파일럿 후 합격 수치 확정.
-**Exit:** 세 음성 입력 모드, 발화 중단, late chunk 차단, mic denied, 모바일 활성 상태 및 bg 제한 명시, 감정 delta/범위/재시작 테스트. CSI 스키마/매핑·원문 보존·폴백·취소/장애·중복 재생 방지의 mock/contract 테스트 통과. 실합성/청취 검증에서 SRS NFR-11 충족. 인터페이스만 동작하고 캐릭터성 개선이 없으면 CSI 연구 목표 미달이며, 미실시 실검증은 pending으로 표시한다. 캐릭터 전환의 완전한 검증은 Phase 3에서 수행한다.
+| Phase | 마일스톤 | 핵심 결과 |
+|---|---|---|
+| phase-1 | — | 프로젝트 기초 세팅 및 설계 |
+| phase-2 | [v1.0.0](https://github.com/CultrCamp/PDA/milestone/1) | 현재 구현된 기능과 v1.0.0 안정화 |
+| phase-3 | [v1.1.0](https://github.com/CultrCamp/PDA/milestone/2) | 운영 회복력·표현 검증·사용자 경험 확장 |
+| phase-4 | [v1.2.0](https://github.com/CultrCamp/PDA/milestone/3) | 자율 작업과 모델 활용 최적화 |
+| T.B.D | — | 미배정·미확정·범위 제외 항목 |
 
-## Phase 3 — 기억 및 지식
-- 5 기억 계층/6 유형, 복수 캐릭터 묶음 저장·단일 활성, 고정 character ID와 core/성격/Live2D/음성 구성 버전, 원문 TTL/임시, 사용자 CRUD/export/delete, provenance.
-- pgvector+FTS hybrid, 영역 ACL, Embedding adapter local/API, 인덱스 버전·증분·충돌.
-- 공유 사용자 정보/선호·일정/할 일·개인 지식·인프라 정보와 캐릭터별 성격 변화·감정·관계·자기 기억 분리. 대화·일화의 출처/원래 캐릭터 보존 및 다른 캐릭터 자동 조회 기본 차단. 복제는 설정만 복사하고 경험은 초기화한다. 기존 데이터 소유권을 추측하여 공유/복제하지 않는다.
-- 캐릭터 묶음 생성·검증·전환·모든 기기 동기화, 설정 복제와 패키지 가져오기/내보내기, 기억·지식 화면. 전환 대상 사전 로딩/검증 실패 시 기존 묶음 유지, 성공 시 이전 답변·음성·연출 중단 및 지연 이벤트 폐기, 외부 업무 자동 재실행 금지. 일반 설정은 다음 발화부터 적용한다.
-- CSI 사용자 설정: 모델 독립 표현 조절/종류별 발성 opt-out, 고급 선언형 매핑·스키마 검증·미리 듣기, 캐릭터별 주/설정된 대체 바인딩 및 미지원 표시. 내보내기에 기억·자격 증명 제외, 권한 확인 자산만 포함하고 나머지는 참조. 설정 가져오기로 임의 코드/플러그인 실행 금지.
-**Exit:** TTL 삭제 후 추출 기억 유지, 임시 대화 비지속, cross-area 및 캐릭터별 접근 차단, memory gold-set 조회·충돌·삭제 검증. SRS NFR-12: 1:1:1 결합과 전역 단일 활성, 정상/실패/동시 기기 전환, 설정 버전 고정, 이전 음성/연출 혼입·중복 재생 없음, 전환/모델 업데이트 시 기존 기억 보존, 복제 시 경험 미복사, 패키지 개인정보/자격 증명 제외 검증. NFR-11과 통합하여 CSI 전체 검증.
+## phase-1 — 프로젝트 기초 세팅 및 설계
 
-## Phase 4 — 모니터링 및 알림
-- 데이터소스별 독립 MCP(Prometheus/Alertmanager, SSH template restricted·Docker/Podman reader, HTTP(S)/TLS, DNS/TCP/ICMP/MQTT), inventory/deps. 각 MCP는 widget capability로 상태 화면 템플릿/가이드라인 제공.
-- rule engine, incident coalescing/dedup/recovery, 즉시 기본 alert without LLM, AI 요약 및 원인 근거. 위젯 엔진 기반 서버 dashboard(ADR-015/016).
-- Web Push/VAPID, websocket/inbox, SMTP/Webhook/MQTT 채널, 중요도·quiet/ack/fallback 및 다중 기기.
-**Exit:** 오류·복구·연쇄/중복, LLM offline alert, 운영 write deny, SSH escaping/resource scope, ack/retry/deep link 테스트.
+**목표:** 저장소·개발 도구·설계 기준과 공통 아키텍처 기반을 확립해 이후 기능 개발이 일관된 계약과 검증 기반 위에서 진행되게 한다.
 
-## Phase 5 — 전문 에이전트, 개인 비서
-- 6 specialist roles + Main, scoped tools/prompt manifests, tool registry, state machine, checkpoints, activation checks/tool audit. 단일 MCP 관리자 + MCP별 widget capability, MCP STDIO/Streamable HTTP + remote auth(ADR-016).
-- 데이터소스별 독립 MCP(일정/VTODO, 리마인더, 메일 read-only, 문서/WebDAV, 검색·날씨, 스마트홈, Knowledge Base), 위젯 엔진·structured content parts 응답(ADR-015), execution results & ops UI.
-- 우선순위 P0~P6, fairness, quotas and fallback; 필요 시 split job.
-**Exit:** 업무·툴 정상 요청, 인수 변조/중복 실행/권한 누락 차단, 메일 read state 불변, L2 검사, MCP 외부 인젝션 방어, 순서·cancel·retry·idempotency 테스트.
+**주요 기능 및 역량**
 
-## Phase 6 — 능동성 및 멀티모달
-- 규칙 + AI proactive decision, briefing/interest/안부/제안, quiet/caps, user opt-out. 실시간 알림 및 5 UI 모드, Multi-device sync 완성.
-- 첨부 문서/PDF/Office/이미지 검증 및 분석, camera/screen explicit activation, client face tracking, frame-only vision.
-**Exit:** 알림 제한과 긴급 예외, 불필요한 context 전송 금지, stop and permission revoke, 임시 모드·첨부 TTL, 5 modes/모바일 동작 테스트.
+| 기능 및 역량 | 달성 결과 | 관련 요구사항·결정 | 진행 상태 |
+|---|---|---|---|
+| 모노레포·개발 기반 | React/TypeScript/Vite 웹, FastAPI API·워커·패키지 구조, Python/Node 도구 체인, 정적 검사·테스트 실행 기반, 컨테이너 이미지 빌드, 에이전트 지침·Live2D 업스트림 서브모듈 고정 | FR-09, FR-24/25/26, NFR-01, ADR-002/023 | Completed |
+| 설계·요구사항 기록 체계 | SRS·NFR, ADR, IA, DATA_MODEL, AGENT_SPEC, SECURITY, DEPLOYMENT, User Story와 에이전트 작업 지침의 분리·색인·추적 규칙 확립 | FR-24/25/26, ADR-001~012 | Completed |
+| 공통 아키텍처 계약 | Provider·Agent·Policy·Persistence 경계, 단일 LLM Gateway·단일 슬롯 불변식, 프롬프트 매니페스트, 비밀 참조·설정 스키마, 비동기 스키마 마이그레이션, Mock 기반 테스트 seam | FR-01/08/09/11/14/16, ADR-001/003/006/023/024, NFR-03/05 | Completed |
+| Live2D·자산·라이선스 기반 | 업스트림 서브모듈 고정, 번들 모델·에셋 허가 검증, Live2D adapter 기반 | FR-21, ADR-009/013, NFR-12 | Completed |
+| 디자인 기반 | Penpot `PDA` 디자인과 인증·채팅·설정 등 주요 화면 디자인 스펙의 초기 정립 | FR-13, ADR-018/019 | Completed |
+| CI·릴리스 기반 | 다중 아키텍처 컨테이너 이미지 빌드·게시 파이프라인과 릴리스 태그 체계 | FR-24/25/26, NFR-01 | Completed |
 
-## Phase 7 — 회복력, 운영 및 공개 준비
-- PG/Redis 외부 deployment, SQLite encrypted emergency store/actor/journal, mode transition and replay, auth failure handling.
-- 외부 VPS heartbeat watchdog/독립 채널, 인터넷 단절 모드, Backup/Restore, config import/export, profile setup, ARM64/AMD64 build/smoke.
-- Prometheus/Grafana dashboard, OpenTelemetry, usage/cost soft/hard/unlimited, dead-letter 및 operational UX.
-- Private repo 유지 릴리스 검증. 공개 전 source/asset license, source-offer 검토, secret/PII/Git history scan, SBOM, migration/rollback, reproducible setup. 공개 여부는 사용자 결정.
-**Exit:** 장애 전환+복구 fault suite, 비상 일치성, no LLM alert, authentication fail-closed, backup restore with tombstone, architecture smoke, provider quotas, documentation, license check.
+**진행 상태:** Completed. 남은 화면 디자인 정합성은 phase-2의 Design TODO에서 추적한다.
 
-## 전 단계 공통 DoD
-1. 요구사항 IDs/테스트 증거 기록. 실패/미검증 항목을 숨기지 않음.
-2. 타입/정적 검사, unit/integration, API/Provider contract, 적용 E2E 통과. 테스트 fixture는 synthetic.
-3. 보안 invariant test(권한·secret·인젝션·TTL) 적용. 외부 부작용 없이 테스트.
-4. 저장소 변경 및 migration/rollback 검토; 로그와 metric, UX 오류 처리 확인.
-5. 버전/라이선스/ARM64 호환 확인. 문서·구현 작업만으로 live deploy를 수행하지 않는다.
-6. 실기기/PWA/CF/real API 테스트는 환경 준비 후 별도 수동 검증.
+**완료 조건**
+- 저장소 구조·개발 도구·서브모듈 고정·컨테이너 빌드가 재현 가능하고, SRS·ADR·분야 문서·User Story·에이전트 지침의 색인과 추적 규칙이 확립되어 있다.
+- 공통 아키텍처 계약과 Mock 기반 테스트 seam이 문서화되고 기본 검증이 존재한다.
+- 초기 디자인 시스템과 주요 화면 스펙이 존재하며, 남은 화면 디자인은 phase-2에서 추적한다.
 
-## Epic 검증 매트릭스
-| 검증 항목 | 단계 | 관련 FR |
-|---|---:|---|
-| 단일 사용자, 인증, OIDC, 배포 경계 | 1,7 | 12,26,27 |
-| 텍스트 스트림, 구독 slot, 독립 Provider | 1,2,5 | 06,08,09,14 |
-| 감정/메모리/지식/외형 | 2,3 | 03,04,10,15,21,22 |
-| CSI 캐릭터 표현·교차 엔진·청취/지연 검증 (NFR-11) | 2,3 | 03,04,06,13,15,21,23 |
-| 캐릭터 1:1:1 결합·전역 전환·기억 경계 (NFR-12) | 1,2,3 | 03,04,10,13,15,21,22 |
-| 서버 L2, 데이터 소스, notification | 4 | 01,07,18 |
-| 개인 비서, MCP, 실행 결과 | 5 | 02,11,16 |
-| 능동, 화면, 멀티모달 | 6 | 05,13,17 |
-| local failover, observability, launch | 7 | 19,20,23,24,25,26 |
+## phase-2 — v1.0.0: 현재 구현과 안정화
 
-## #11 선행 구현 범위
-Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을 제공한다. FR-03/13/21·NFR-12·ADR-013을 따르며 전환·복제·패키지는 별도다. Phase 전체 완료를 의미하지 않는다. 검증/rollback: issue-11-handoff.md.
-현재 캐릭터 등록/조회/대화 경로에 캐릭터 카드(저장 필드 `system_prompt`)를 추가하고 성격 말투/캐릭터 카드의 사용자 편집·저장을 제공한다. 캐릭터 카드 내용을 기반으로 기존 등록 LLM의 중립 컨텍스트가 성격 말투 입력을 채우는 기능을 제공하며, 말하기 스타일 채우기는 provider별 적용 방법 연구가 완료될 때까지 비활성화한다(ADR-020, #87). Phase 2/3의 중립 보정·감정/성격 엔진 연동은 #10·#12에 요구사항을 추가하고 이번에는 구현하지 않는다. 기존 등록 LLM의 중립 컨텍스트 사용은 확정되었으며 실제 호출/비용 테스트는 사용자가 지정한 테스트 범위에서 수행한다.
+**목표:** 단일 사용자·단일 활성 캐릭터 제품의 핵심 수직 슬라이스를 완성하고, v1.0.0 마일스톤의 남은 안정화·인증·로깅·디자인 작업을 마쳐 비공개 릴리스 기준선을 확보한다.
 
-## #56 Personality 베이스 선행 범위
+**주요 기능 및 역량**
 
-## 2026-12-21 문서 변경 검증 기록
+| 기능 및 역량 | 달성 결과 | 관련 요구사항·결정 | 진행 상태 |
+|---|---|---|---|
+| 대화·에이전트 런타임 | OpenAI-compatible 소스 등록·모델 capability, 단일 슬롯 Gateway와 요청 큐, 스트리밍·취소·사용량, 대화 이력·재연결, 구조화 응답·도구 호출 루프, 위젯 엔진·WidgetRail, 디시전 모델 필터링 | FR-06/09/14/23, ADR-003/015/024, NFR-03/10 | Completed |
+| 전문 역할·오케스트레이션 | Main과 6개 bounded specialist 역할, 역할별 프롬프트 매니페스트·도구 범위·스키마, 우선순위 양보·재개, 정책 재검증·감사 | FR-08, ADR-001/006, NFR-03/04 | Completed |
+| Live2D 아바타·캐릭터 결합 | Live2D 렌더·표정·동작·립싱크, 고정 character ID의 Live2D·성격·음성 1:1:1 결합·버전, 서버 전역 단일 활성, 원자적 전환, 캐릭터 카드·성격 말투·중립 보정 | FR-03/21, ADR-013, NFR-12 | Completed |
+| 감정·성격·CSI 음성 표현 기반 | 감정 상태(VAD·Energy·Affection·Familiarity) 검증·감쇠·영속, Speech Director·IR·Compiler·Resolver, Qwen 참조·Basic Adapter, 표현 손실·폴백, 발화 단위 음성/Live2D 동기화·중단 | FR-03/04/15/06, ADR-014, NFR-11/12 | Completed |
+| 음성 입력·출력·화면 모드 | Push-to-Talk·STT·TTS, barge-in, 보이스 출력 토글, Normal/SFW/음성 어시스턴트 모드, 오디오 비영속, PWA 설치·재연결 | FR-06/13/17, ADR-019, NFR-02 | Completed |
+| 기억·지식 | 5계층·6유형 기억, 원문 TTL·임시 대화, 공유/캐릭터별 scope·provenance, 암호화, pgvector+FTS 하이브리드 검색·지식 관리 | FR-10/22/03, ADR-005, NFR-07/12 | Completed |
+| MCP·도구·연동 | 단일 MCP 관리자, 데이터소스별 독립 MCP, 번들 시계·달력·일정 MCP, STDIO/Streamable HTTP, MCP 2026-07-28 표준·레거시 폴백, OAuth2 자동 설정·CIMD, 사설·루프백 신뢰, 스키마 검증·자동 위젯 매칭, 프롬프트·리소스 | FR-11/16, ADR-006/016/030/042/043/044/045, NFR-05/13 | Completed |
+| 개인 비서·데이터소스 | 일정·할 일·리마인더, 메일 계정·읽기/발송 정책·MCP, 문서·WebDAV, 검색·날씨, 스마트홈, 지식 베이스 MCP | FR-02/11/16, ADR-021/025 | Completed |
+| 모니터링·인시던트 | HTTP(S)·TLS, DNS·TCP·ICMP·MQTT, Prometheus·Alertmanager, 제한 SSH·컨테이너 읽기, 규칙·인시던트 병합·복구·AI 진단, 대시보드 위젯 | FR-01/07/18, ADR-016, NFR-04/05 | Completed |
+| 알림·인박스·능동 메시지 | Web Push·VAPID, 인박스·확인·딥링크, SMTP·Webhook·MQTT 채널, 등급·방해 금지·대체 경로, 브리핑·관심 정보·안부·제안 | FR-05/18, ADR-004, NFR-09 | Completed |
+| 첨부·멀티모달 | 이미지·PDF·텍스트·Office 첨부 검증·분석, 명시적 카메라·화면 공유, 로컬 얼굴 추적·프레임 분석, 첨부 TTL·삭제 | FR-17, NFR-05/07 | Completed |
+| 설치·설정·진단·운영 기반 | 초기 설정 마법사·설치용 YAML, 비밀 참조, 서버 전역 타임존·서버 설정, 콘텍스트 캡처·진단 내보내기, health·metrics, 기본 로그 권한·회전 | FR-13/23/24/25/26, ADR-026/032/033, NFR-10 | Completed |
+| 인증·보안·정책 기반 | Passkey·Setup Token·세션·복구, enforce/disabled, CSRF·origin·rate limit, PDP/PEP·상위 DENY·L2, SSRF·인젝션 방어, v1.0.0 보안 감사와 지적사항 수정 | FR-12/16/26/27, ADR-006/017, NFR-05 | Completed |
+| 다중 기기 상태 동기화 | 대화·알림·감정 이벤트의 order/replay/resync와 기기 간 동일 상태 확인 (대표 이슈 #32) | FR-04/06/13/18, NFR-02 | In Progress |
+| 지속적 디바이스 바인딩 세션 인증 | 정규화 인증 저장소, 디바이스 등록·Device Proof·무로그인 재발급·회전·Step-up·복구·백업 복원 보호 (대표 이슈 #460) | FR-12/26/27, ADR-035/036/037, NFR-15 | In Progress |
+| 통합 로깅 아키텍처 | 표준 로깅 패키지, 구조화 이벤트·요청 컨텍스트, 중첩 로깅 설정·기본값 보완, 격리 콘텐츠 싱크, 운영 로그·감사 양방향 연계 (대표 이슈 #492) | FR-23, ADR-046, NFR-10 | In Progress |
+| 화면 디자인 정합성 | Penpot `PDA` 디자인과 구현 화면의 정합성 확보, 미디자인 화면·상태 정리 (대표 이슈 #185) | FR-13, IA, 디자인 스펙 | In Progress |
 
-- 변경: CSI 인터뷰 Q1~Q38 및 최종 승인 반영. FR-03/04/06/08/10/13/15/21/22/23, NFR-11/12, ADR-013/014와 연결한다.
-- 변경 범위: 연구 명세·SRS·ADR·본 ROADMAP. 다른 분야 문서/코드/DB는 이번 변경에 포함하지 않는다.
-- 검증: `git diff --check` 통과. PowerShell here-string을 `node`에 전달한 문서 검사에서 4문서의 상대 링크/앵커 8개, JSON 예제 1개와 VAD 범위, Q1~Q38 누락/중복, 코드 fence·공백·충돌 마커·과거 규범 문구 검사 통과. 네 문서의 결정 정합성을 수동 검토했다. 런타임 테스트 결과를 뜻하지 않는다.
-- migration/rollback: 실행된 DB/config migration 없음. 문서 변경은 해당 diff를 되돌려 롤백 가능하며, 신규 데이터 모델 구현 전 별도 migration/rollback 검토가 필요하다.
-- 미검증: 실제 제공자 기능 조합·합성 품질·교차 엔진·음성 유사성·청취 개선·지연 수치·실기기/ARM64. 어느 Phase도 완료로 변경하지 않는다.
-- 다음 과제(최초 기록): 관련 분야 문서 동기화는 아래 후속 기록에서 완료했다. CSI P0에서 실제 계정·리전별 지원표와 비용을 확인한다. 실제 API 테스트는 제공된 자격 증명과 사용자가 지정한 테스트 범위에서만 수행한다.
+**진행 상태:** Completed 13개, In Progress 4개(다중 기기 상태 동기화, 지속적 디바이스 바인딩 세션 인증, 통합 로깅 아키텍처, 화면 디자인 정합성).
 
-### 관련 명세 동기화 후속 기록
+**완료 조건**
+- v1.0.0 마일스톤의 모든 열린 작업이 완료·검증되어 통합 브랜치에 반영된다.
+- 현재 구현된 대화·캐릭터·음성·기억·지식·MCP·개인 비서·모니터링·알림·멀티모달·설치·인증·보안 기능이 실제 서버와 PWA에서 동작하고, v1.0.0 보안 감사 지적사항이 모두 해소·회귀 검증된다.
+- 관련 SRS/ADR MUST와 NFR-05/10/13/15의 검증 증거, 마이그레이션/롤백 검증이 확보된다. 실기기·실제 제공자 등 환경 의존 검증은 pending으로 표시한다.
 
-- 사용자 추가 승인에 따라 DATA_MODEL/AGENT_SPEC/IA/SECURITY/DEPLOYMENT, AGENTS 및 도메인 지침을 동일한 캐릭터/CSI 계약으로 갱신했다. 기존 다른 승인 결정의 번호와 충돌하지 않도록 신규 ADR은 013/014로 배정했다.
-- GitHub 기존 음성(#8)/감정(#10)/기억(#12~14) 기반을 재사용하고 새 기능은 데모/검증 가능한 수직 슬라이스로 분할한다. 기존 #11을 자유 외형 교체 대신 최소 캐릭터 결합 등록/조회로 재작성하고, 그 범위에 불필요한 #10 blocker를 제거하는 안을 준비했다. 기존 #11의 전환/복제/패키지 범위는 신규 티켓으로 분리한다. 부모/자식 없는 독립 이슈임을 확인했으며 #11→#12→#13→#14 및 #37→#38→#40의 실제 관계를 검토해 전이적 blocker 중복을 피한다. 승인 후 ready-for-agent 라벨과 네이티브 blocking 관계로 게시한다. 승인 전 신규 이슈를 발행하거나 기존 이슈를 변경하지 않는다.
-- 문서 동기화만으로 실제 구현 계약·정상/비상 schema·롤백을 완료 처리하지 않는다. 다음은 실제 구현 브랜치의 데이터 매핑/호환 이행, CSI P0 근거표·파일럿 및 실검증이다. 어느 Phase의 exit도 변경하지 않는다.
-- 검증 결과: `git diff --check` 통과. PowerShell here-string → `node`로 11문서·상대 링크/앵커 37개·JSON 예제 2개/VAD·표 30개·Q1~Q38·ADR ID/과거 규범을 검사해 통과했다. 티켓 초안 12건의 형식/작업 수·의존성 비순환을 검사했으며 GitHub 조회만 수행했다. 런타임/외부 API 테스트·DB/config migration은 없고 문서 diff로 롤백 가능하다.
-- 게시 결과(후속 승인): [#11](https://github.com/CultrCamp/PDA/issues/11)을 최소 캐릭터 결합 등록/조회로 갱신하고 기존 #10 blocker를 제거했다. 신규 [#45](https://github.com/CultrCamp/PDA/issues/45)~[#55](https://github.com/CultrCamp/PDA/issues/55) 11건을 생성했다. 12건의 ready-for-agent·네이티브 blocked-by·제목/본문·OPEN 및 독립 이슈 상태를 재조회해 승인안과 대조했다. 전체 번호/직접 의존성은 [CSI 게시 결과](PDA_CSI_Research_Specification.md#214-승인된-티켓-게시-결과)에 기록한다. 기존 부모/다른 이슈는 변경하지 않았고 구현/실검증 완료를 선언하지 않는다. 문서 diff 롤백은 외부 이슈를 자동 롤백하지 않는다.
+## phase-3 — v1.1.0: 운영 회복력·표현 검증·사용자 경험 확장
 
-### 2026-12-22 위젯 엔진·데이터소스 MCP 변경 기록
+**목표:** 배포·장애·백업·운영 기반과 CSI·캐릭터 검증을 완성하고, 테마·라이선스·다국어·파일 저장소·메일 설정 등 사용자 경험과 운영 역량을 확장한다.
 
-- 변경: 데이터소스별 독립 MCP, 단일 MCP 관리자 + `widget_enabled` capability, 위젯 엔진(structured content parts, Jinja2 샌드박스 렌더, 가이드라인/모델 생성 경로)을 ADR-015/016으로 추가하고 SRS/AGENT_SPEC/IA/DATA_MODEL/SECURITY/ROADMAP를 동기화했다.
-- 이슈: #17~19, #22~29 9건을 ADR-015/016 링크 코멘트와 함께 닫고, [#58](https://github.com/CultrCamp/PDA/issues/58) MCP 관리자·widget capability, [#59](https://github.com/CultrCamp/PDA/issues/59) structured 응답·위젯 엔진, [#60](https://github.com/CultrCamp/PDA/issues/60) 데이터소스별 독립 MCP 어댑터, [#61](https://github.com/CultrCamp/PDA/issues/61) 필요한 MCP 목록 이슈를 생성했다. #15·16은 이미 닫혀 있다.
-- 검증 범위: 문서 변경이며 런타임/DB migration과 위젯/보안 테스트 실행은 포함하지 않는다. 실제 구현·검증은 신규 이슈에서 수행한다.
-- 롤백: 문서 diff 되돌리기로 가능하며 GitHub 이슈 닫기/생성은 자동 롤백되지 않는다.
+**주요 기능 및 역량**
 
-## 운영 원칙 동기화 (2026-12-22)
+| 기능 및 역량 | 달성 결과 | 관련 요구사항·결정 | 진행 상태 |
+|---|---|---|---|
+| 연속 대화·호출어 | 로컬 VAD·호출어, 연속 음성 모드, 모바일 백그라운드·권한 제한 표시 | FR-06/13, ADR-007/019, NFR-02 | Planned |
+| 배포 프로파일·설치·설정 이동 | Standalone·External DB·Distributed cold install, 비밀·신원 제외 설정 내보내기/가져오기·차이 미리보기 | FR-19/20/24/25/26, ADR-008/026, NFR-01 | Planned |
+| 장애 대응·비상 운영·복구 | Redis·외부 연결 장애 로컬 운영, PG 장애 암호화 SQLite 비상 저장소·단일 writer·저널, idempotent 복귀, 외부 Watchdog, 암호화 백업·복원·tombstone, 비상/복원 캐릭터·기억 경계 | FR-19/20/21, ADR-008, NFR-06/07/12 | Planned |
+| 사용량·비용·운영 화면 | Provider별 사용량 원장·가격표 버전, Unlimited/Soft/Hard, 대체 경로, OTel·Prometheus·Grafana, dead-letter·운영 화면 | FR-14/23, ADR-024, NFR-10 | Planned |
+| 설치·아키텍처·비공개 릴리스 검증 | ARM64·AMD64 cold install·실기기 smoke, SBOM·라이선스·비밀/PII 검사, migration/rollback, 비공개 릴리스 재현성 (대표 이슈 #42) | FR-24/25/26, ADR-009, NFR-01/10 | In Progress |
+| 캐릭터 설정 복제·패키지 | 경험 없이 설정 복제, 패키지 import/export·preview·검증, 자산 재배포 권한·비밀 제외, 불신 패키지 방어 | FR-21/10, ADR-013, NFR-12 | Planned |
+| CSI 표현 고도화·교차 엔진·청취 검증 | 모델 독립 표현 조절·종류별 발성 OFF·고급 선언형 매핑·미리 듣기, 두 번째 실엔진 적용·손실 보고, 블라인드 청취·구간별 지연·합격 수치 확정 | FR-03/04/06/13/15/21/23, ADR-014, NFR-11/12 | Planned |
+| 테마 시스템 의미론적 토큰 전환 | 의미론적 토큰 스키마·resolver, Catppuccin 마이그레이션, Rosé Pine·Flexoki·Tokyo Night·Kanagawa 프리셋, 사용자 스킨 편집, WCAG 2.2 AA·회귀 검증 | FR-13, ADR-027, NFR-14 | Planned |
+| 라이선스·출처 고지 | 인증 없이 열리는 라이선스 페이지, 프로젝트·프론트엔드·서버 런타임·내장 스킴·번들 자산·업스트림 고지 | FR-13/24/25/26, ADR-028 | Planned |
+| 다국어 UI·서버 언어 | 한국어·일본어·중국어 간체·번체·영어 UI와 서버 응답, 운영 중 서버 언어 전환, 브라우저 로케일 기본값 | FR-13, ADR-034 | Planned |
+| 로깅·감사 관측성 | 사용자 선택 LLM 원문 로그, 구조화 요청·실행 ID, 슬롯·도구·인증·Provider·캐릭터·설정·TTL·음성·검색·알림 관측. 일부 요구사항은 phase-2 통합 로깅 스펙과 중복 | FR-23, ADR-003/046, NFR-10 | Planned |
+| 메일 MCP 설정·다중 활성화 | 메일 계정·화이트리스트·메일 MCP 추가·수정 UI, 계정 범위 제한, 서버 실행 경로 해석, 다중 활성화 | FR-11/16, ADR-021/030 | Planned |
+| 영속 파일 저장소 | SystemFileIO·S3 호환 저장소, 초기 설정 연동, 첨부 이중 읽기·자동 백필·마이그레이션, 삭제 재시도, 대용량 스트리밍 | FR-17/24/25/26, ADR-041 | Planned |
 
-종류를 불문하고 등록·설정·활성화 후 즉시 사용·테스트한다. 사용자 직접 조작과 시스템·모델의 능동 작업에 별도 운영 확인 단계를 두지 않는다. 현행 계약은 ADR-017과 SRS FR-16이며, 과거 기록의 확인 대기 조건은 적용하지 않는다. 코드·DB·API의 기존 차단 경로 이행은 아직 완료되지 않았다.
+**진행 상태:** Planned 12개, In Progress 1개(설치·아키텍처·비공개 릴리스 검증 — 네이티브 Linux CI 검증 일부 완료).
 
-- 변경 범위: FR-02/06/11/13/16/21, NFR-05, ADR-006/013/014/015/016/017. SRS·보안·화면·에이전트·데이터·배포·CSI·자산 명세와 관련 인계 문서를 동기화했다. 승인 화면·API·이벤트·상태·음성 바인딩 확인 조건을 설계 계약에서 제거했다.
-- 검증: `git diff --check` 통과. 변경한 Markdown 21개의 로컬 링크·앵커 신규 오류, 코드 fence, JSON 예제 2개, 충돌 마커와 이전 운영 확인 상태 식별자를 임시 Python 검사로 확인했다. 새 정책 문장은 한국어 윤문 light 경로의 의미·구조 검사도 통과했다. 애플리케이션 코드는 변경하지 않아 실행 테스트는 수행하지 않았다.
-- Migration/rollback: DB·설정·프로세스 변경 없음. 문서 diff를 되돌려 롤백할 수 있다.
-- 미완료 및 다음 과제: 기존 런타임의 확인 토큰·상태·차단 경로와 정상/비상 schema의 호환 이행, 회귀 검증은 별도 구현이 필요하다. 문서 변경으로 제품 Phase나 관련 기능 이슈를 완료 처리하지 않는다.
-- develop 병합 충돌 해결: 공식 명칭 `캐릭터 카드`, 호환 저장 필드 `system_prompt`, 중립 모델의 성격 말투·말하기 스타일 입력 채우기 설명을 보존했다. 새 인계 문서의 확인 대기 조건도 제거했다. 최신 develop 대비 변경은 Markdown 22개이며 애플리케이션 코드는 동일하다. 문서 링크·앵커·fence·JSON 예제·충돌 마커·이전 운영 확인 상태 식별자·개인정보 검사를 통과했다.
+**완료 조건**
+- v1.1.0 마일스톤의 모든 기능이 완료·검증된다: 세 배포 프로파일 cold install, 장애 전환·복구·백업/복원 fault suite, Watchdog, 사용량·운영 화면, ARM64/AMD64 비공개 릴리스 검증, 캐릭터 복제·패키지, CSI NFR-11 실검증, 테마 NFR-14, 라이선스 고지, 5개 언어 UI, 로깅·감사 관측성, 메일 MCP 다중 활성화, 영속 파일 저장소.
+- NFR-01/06/07/10/11/12/14와 관련 FR의 검증 증거가 확보되고, 실제 외부 서비스·실기기·ARM64 검증은 사용자 허용 범위에서 수행하거나 pending으로 표시한다.
+- 정상/비상 스키마와 설정의 마이그레이션·롤백·호환성 검증이 통과한다.
+
+## phase-4 — v1.2.0: 자율 작업과 모델 활용 최적화
+
+**목표:** 사용자 정의 자율 작업과 범용 Preflight·Reasoning Effort 제어를 도입해 지속적 자동화와 응답 품질·비용 최적화를 제공한다.
+
+**주요 기능 및 역량**
+
+| 기능 및 역량 | 달성 결과 | 관련 요구사항·결정 | 진행 상태 |
+|---|---|---|---|
+| 자율 작업(Agentic Task) | durable 우선순위 scheduler 기반, 작업 정의·버전·관리 화면, 수동 실행·읽기 도구 루프, 체크포인트·재개·재시도, 보고 정책·알림 등급, auto-permission tier 3·ESCALATE/backstop, 일회성 승인, 채팅 생성·상태 조회, 템플릿, 스케줄·이벤트 트리거, 예산·자동 일시정지, 작업 공간·마일스톤·장기기억, 실행 콘텍스트 내보내기 (대표 이슈 #151) | FR-28/14, ADR-029/004, NFR-03/10 | Planned |
+| 범용 Preflight Request·Reasoning Effort | 모델별 지원 Reasoning Effort·기본값 설정, 대화 제목 생성·매 턴 판단 Preflight, 제목 영속화·이력 표시, 병렬 전처리, Chat Completion 연동·Fallback 호환, 사용자 명시 값, 관측성 메트릭, A/B 비교·E2E 검증 (대표 이슈 #408) | FR-06/10/11/13/14/23, ADR-040, NFR-03/10 | Planned |
+
+**진행 상태:** Planned 2개.
+
+**완료 조건**
+- FR-28 자율 작업과 ADR-029의 요구사항(정의·트리거·실행·예산·작업 공간·기억·auto-permission·보고·UI)이 구현·검증된다.
+- ADR-040의 범용 Preflight·모델별 Reasoning Effort 요구사항과 대화 제목 영속화·이력 표시가 구현·검증된다.
+- 단일 LLM Gateway·단일 슬롯 불변식, P1 대화 우선·자율 작업 P3, 정책·감사·예산·일시정지, 관측성·A/B·E2E 검증 증거와 마이그레이션/롤백이 확보된다.
+
+## T.B.D
+
+상기 Phase에 해당하지 않거나 개발 범위·계획이 아직 확정되지 않은 항목이다.
+
+| 항목 | 내용 | 관련 근거 | 진행 상태 |
+|---|---|---|---|
+| v2.0.0 마일스톤 | 마일스톤은 존재하나 배정된 이슈·개발 범위 없음 | GitHub 마일스톤 v2.0.0 | T.B.D |
+| 말하기 스타일 적용 연구·캐릭터 카드 채우기 재활성화 | Provider별 말하기 스타일 적용 방식 조사 후 성격 말투 외 말하기 스타일 채우기 재활성화 | FR-03/21, ADR-020, 대표 이슈 #87 | T.B.D |
+| 모바일 설정 화면 레이아웃 결함 | 화면 설정·AI Provider·연동·MCP 화면의 모바일 가로 배치·텍스트 넘침 수정 | FR-13, IA, 대표 이슈 #453 | T.B.D |
+| 음성 복제·음성 설계 | 기존 제공·허용 음성 이후의 후속 기능 | FR-06/21 | T.B.D |
+| OIDC RP | 2026-12-31 사용자 승인으로 요구사항 범위에서 제외 | FR-12/26/27, ADR-035~037 | T.B.D |
+| Cloudflare Access | 기본 설치·릴리스 검증에서 제외, 채택 시에만 선택 구현 | FR-12/26/27, FR-24/25/26 | T.B.D |
+
+**진행 상태:** T.B.D. 범위·계획이 확정되면 해당 Phase로 이동한다.
+
+## 전 단계 공통 완료 조건
+1. 요구사항 IDs/ADR/이슈와 테스트 증거를 연결하고 실패·미검증 항목을 숨기지 않는다.
+2. 타입·정적 검사, unit/integration, API/Provider contract, 적용 E2E를 통과한다. 테스트 fixture는 synthetic을 사용한다.
+3. 권한·secret·인젝션·TTL 등 보안 invariant test를 적용하고 외부 부작용 없이 테스트한다.
+4. 저장소 변경과 migration/rollback을 검토하고 로그·metric·UX 오류 처리를 확인한다.
+5. 버전·라이선스·ARM64 호환을 확인한다. 문서·구현 작업만으로 live deploy를 수행하지 않는다.
+6. 실기기/PWA/실제 API 테스트는 환경 준비 후 별도 수동 검증으로 수행한다.
+
+## 참고 문서
+- [SRS](SRS.md) · [ADR](ADR.md) · [IA](IA.md) · [DATA_MODEL](DATA_MODEL.md) · [AGENT_SPEC](specs/AGENT_SPEC.md) · [SECURITY](SECURITY.md) · [DEPLOYMENT](DEPLOYMENT.md) · [USER_STORY](USER_STORY.md) · [CSI 연구 명세](specs/PDA_CSI_Research_Specification.md)
+
+## 2026-12-31 영속 디바이스 바인딩 세션 인증 (#460)
+
+- 범위: #460의 영속 디바이스 바인딩 세션 인증(FR-12.122, FR-12.128, V1~V30) 전환·전체 흐름 통합 검증(#487)을 기록한다. `tests/test_auth_end_to_end_transition.py`가 PGlite 기반 실제 PostgreSQL에서 0046 `auth_state` → 0047 전환·`auth_state` 삭제·0047 downgrade 거부·Owner/Passkey/복구 코드/감사 보존, 기존 세션 Cookie 즉시 401, 기존 Passkey 로그인·UV Step-up·디바이스 등록, 구클라이언트 Device Proof/연결 티켓 차단, Level 1 유휴·절대 만료와 클라이언트 재시작 후 무로그인 재발급, 연결 티켓 기반 WS/SSE 폐기 전파, 민감 경로 Step-up, 원자적 복구, 백업 매니페스트·restore guard·UV 기반 해제를 검증했다.
+- 검증 결과: `uv run --locked pytest -q tests/test_auth_end_to_end_transition.py` → 2 passed. `uv run --locked ruff check tests/test_auth_end_to_end_transition.py` 및 `uv run --locked ty check tests/test_auth_end_to_end_transition.py` 통과. 실제 서버 기반 Playwright 인증 E2E `npm --prefix apps/web run test:e2e:auth`는 2건 모두 실패했다. 관측된 실패는 9444 포트가 사용 중일 때 `pda_api.server exited early with code 3`(`address in use (errno 10048)`), 9444가 비어 있을 때는 `pda_api.server did not become ready: <urlopen error timed out>`이다. 하네스(`tests/capture_e2e_server.py`)는 origin에 랜덤 포트를 배정하지만 현재 `pda_api.server._listen_address`는 origin 포트를 무시하고 9444에 고정 바인딩하므로(커밋 `b0cf2e7`), 이 E2E는 9444 포트가 비어 있어도 origin 불일치로 대기 시간 초과가 된다. 서버/하네스 수정은 이번 #487 작업 범위 밖이다.
+- Exit criteria 상태: V1~V30 중 전환·세션 수명·구클라이언트 차단·폐기 전파·복구·백업/restore guard 항목은 `tests/test_auth_end_to_end_transition.py`의 실제 PostgreSQL(PGlite) 통합 테스트 증거를 확보했다. 실제 브라우저/PWA 인증 E2E(현재 서버 고정 포트 회귀), ARM64 실기기, 독립 PostgreSQL·컨테이너 배포 검증은 미확보이므로 #460이나 어느 Phase의 exit criteria 완료를 선언하지 않는다.
+- V1~V30 추적표 ([인증 아키텍처 재설계](design/specs/auth-architecture.md) §20.4 정의 기준):
+
+| ID | 검증 항목 | 상태 | 검증 증거 / 미검증 사유 |
+|---|---|---|---|
+| V1 | 최초 Setup Token 등록·동시 등록 하나만 성공, 기존 Credential 보존 | 검증됨 | `test_auth.py`(setup·동시 setup), `test_auth_postgres.py`(연결 간 원자성), `test_auth_store_credentials.py`(setup token 동시 소비), `test_auth_state_migration.py`(Owner·Credential 보존), `test_auth_end_to_end_transition.py`(전환 후 기존 Credential 보존) |
+| V2 | Passkey 등록·로그인 UP-only·UV 요구 분리 | 검증됨 | `test_auth.py`(UP-only 로그인·reauth UV), `test_auth_end_to_end_transition.py`(UP-only 로그인 허용·UP-only UV 거부) |
+| V3 | 신규 디바이스 로그인은 Level 0, 신뢰 등록은 UV+키 증명 필요 | 검증됨 | `test_auth_device_binding.py`(Level 0 비신뢰·등록 계약), `test_auth_end_to_end_transition.py`(Level 0 로그인→UV Step-up→디바이스 등록→Level 1) |
+| V4 | 신뢰 디바이스 재접속·브라우저/PWA 재시작 시 무로그인 | 부분 검증 | 서버: `test_auth_reissue_and_policy.py`(무쿠키 재발급), `test_auth_end_to_end_transition.py`(쿠키 삭제 후 조용한 재발급); 웹: `apps/web/tests/auth-device.test.ts`·`apps/web/tests/device-key.test.ts`. 실제 브라우저/PWA E2E는 `pda_api.server._listen_address`의 `127.0.0.1:9444` 고정으로 미검증 |
+| V5 | 만료 세션 소유 증명 재발급, 신뢰 만료·폐기·키 손실 거부 | 검증됨 | `test_auth_reissue_and_policy.py`(만료·폐기 세션·비신뢰·폐기 키 거부), `test_auth_device_lifecycle.py`(신뢰 만료·키 손실), `test_auth_end_to_end_transition.py`(유휴/절대 만료 후 재발급) |
+| V6 | 요청 증명 서명·origin·method·URI·iat·jti·did·sid 검증 | 검증됨 | `test_auth_device_proof.py`(서명·헤더·클레임·jti 재전송·iat), `apps/web/tests/device-key.test.ts`(JWS·정규 요청 바인딩) |
+| V7 | 쿠키만으로 API·WS·SSE·음성 사용 거부 | 검증됨 | `test_auth_device_binding.py`(증명 없는 요청 거부), `test_auth_connection_tickets.py`(WS/SSE/음성 티켓 강제), `test_auth_end_to_end_transition.py`(쿠키만으로 API 401·SSE/WS 거부) |
+| V8 | Challenge 용도·바인딩·TTL·동시 소비 하나만 성공 | 검증됨 | `test_auth_device_proof.py`(바인딩·단일 사용), `test_auth_device_binding.py`(단일 사용·만료), `test_auth_reissue_and_policy.py`(재사용·만료 거부), `test_auth_store_credentials.py`(동시 소비 단일 승자), `test_auth_end_to_end_transition.py` |
+| V9 | 회전·Grace·다중 탭·동시 회전 하나만 성공 | 검증됨 | `test_auth.py`(회전·UV 신선도 보존), `test_auth_store_sessions.py`(Grace 경계·동시 회전 단일 승자), `test_auth_connection_tickets.py`(Grace 토큰 거부), `apps/web/tests/auth-device.test.ts`(동시 회전 중복 제거) |
+| V10 | 로그아웃·세션 폐기·전체 폐기 후 토큰 패밀리 전체 무효 | 검증됨 | `test_auth.py`(로그아웃·Credential 폐기), `test_auth_store_sessions.py`(토큰 패밀리), `test_auth_end_to_end_transition.py`(복구 시 전체 폐기) |
+| V11 | Device·Credential 폐기 후 재발급·연결 차단 | 검증됨 | `test_auth_device_lifecycle.py`(디바이스 폐기·live 연결 종료), `test_auth_connection_tickets.py`(폐기 세션·디바이스 티켓 거부), `test_auth_end_to_end_transition.py`(폐기 후 `device_revoked` 재발급 차단) |
+| V12 | 폐기 전파 HTTP 즉시·장기 연결 5초 이내·다중 인스턴스 | 검증됨 | `test_auth_connection_tickets.py`(WS/SSE/음성 즉시 전파·다중 인스턴스·주기적 재증명), `test_auth_end_to_end_transition.py`(WS/SSE 5초 이내 종료). 실제 브라우저 E2E는 미검증 |
+| V13 | 민감 작업 UV Step-up, 디바이스 증명만으로 거부, 토큰 회전 | 검증됨 | `test_auth_stepup_and_recovery.py`(증명만으로 거부·동작 바인딩), `test_auth_end_to_end_transition.py`(민감 경로 403 `step_up_required`·UV 후 허용) |
+| V14 | UV 신선도 만료·재전송·동작 불일치 거부 | 검증됨 | `test_auth_stepup_and_recovery.py`(challenge 바인딩·회전), `test_auth.py`(UV 신선도), `test_auth_end_to_end_transition.py` |
+| V15 | 활동·비활동 분류, heartbeat/polling 유휴 미연장, 쓰기 제한 | 검증됨 | `test_auth_activity_classification.py`(분류·유휴 미연장·음성 프레임·쓰기 제한), `test_auth.py`(활동 쓰기 스로틀) |
+| V16 | 보증 수준 Level 0/1/2 정책, WebCrypto≠하드웨어, DBSC 미지원 fallback | 제외 (#461 확정 범위 밖) | #461 확정 범위 밖. Level 0/1 기본 동작은 V3·V4에서 검증되지만 Level 2·DBSC는 구현·검증 범위에서 제외 |
+| V17 | 서로 다른 세션 동시 요청 비직렬화·전역 잠금 없음 | 검증됨 | `test_auth_postgres.py`(두 세션 동시 요청), `test_auth_store_sessions.py`(세션 간 전역 잠금 없음) |
+| V18 | 요청별 전체 상태 재쓰기·접근 감사 없음, WAL 행 범위 | 검증됨 | `test_auth.py`(일반 요청 감사 미기록·활동 쓰기 스로틀), `test_auth_performance_benchmark.py`(감사 0행·`auth_state` 부재·쓰기 스로틀) |
+| V19 | 다중 인스턴스 회전·재발급·폐기·Challenge·연결 티켓 일관성 | 검증됨 | `test_auth_connection_tickets.py`(다중 인스턴스 폐기), `test_auth_store_sessions.py`·`test_auth_store_devices.py`(동시 회전·폐기), `test_auth_device_proof.py`(PostgreSQL jti 저장소), `test_auth_store_credentials.py`(동시 Challenge) |
+| V20 | 복구 코드 일회성·만료·Rate Limit·복구 후 전체 폐기·제한 세션 | 검증됨 | `test_auth_stepup_and_recovery.py`(원자적 복구·제한 세션·Rate Limit), `test_auth.py`(복구 코드), `test_auth_store_credentials.py`(동시 복구 코드), `test_auth_end_to_end_transition.py`(보존된 복구 코드로 전체 폐기) |
+| V21 | PostgreSQL 장애 Fail-closed, Redis 장애 영향 없음, disabled도 Fail-closed | 검증됨 | `test_auth_fail_closed.py`(PG 장애·Redis 장애·disabled), `test_auth.py`(disabled), `test_auth_store_credentials.py`(Rate Limit fail-closed) |
+| V22 | 저장소 유실·백업 복원·restore guard·폐기 부활 방지 | 부분 검증 | `test_auth_restore_guard.py`, `test_auth_fail_closed.py`(세션 저장소 유실), `test_auth_end_to_end_transition.py`(백업 매니페스트·guard·UV 해제). 독립 PostgreSQL·컨테이너 배포 검증은 미검증(PGlite만 사용) |
+| V23 | 시계 역행·인스턴스 시차·증명 허용 창 | 검증됨 | `test_auth_fail_closed.py`(시계 역행·증명 iat 허용 창), `test_auth_device_proof.py`(iat 경계) |
+| V24 | 서버 재시작 후 영속 상태·Challenge 원자성 | 부분 검증 | `test_auth_fail_closed.py`(재시작 후 영속 세션·Challenge 원자성), `test_auth_postgres.py`(연결 간 원자성). 독립 PostgreSQL 프로세스 재시작은 미검증(PGlite) |
+| V25 | 감사 append-only·상태 변경 원자성·비밀 제거·기존 감사 연속성 | 검증됨 | `test_auth.py`(감사 비밀 제거·본문 미기록), `test_auth_device_proof.py`(증명 비밀 미노출), `test_auth_connection_tickets.py`(원문 티켓 미기록), `test_auth_store_devices.py`(폐기 원장 UPDATE/DELETE 부재), `test_auth_state_migration.py`(기존 감사 연속성) |
+| V26 | 디바이스 키 회전·이전 키 Grace·폐기, 키 손실·저장소 초기화 | 검증됨 | `test_auth_device_lifecycle.py`(키 회전·Grace·키 손실 재등록·PostgreSQL 동시성), `test_auth_store_devices.py`(키 회전 Grace 계약) |
+| V27 | 성능 벤치마크(p95/p99·잠금 대기·동시 100 요청) | 부분 검증 | `test_auth_performance_benchmark.py`(PGlite·Level 1 10세션 기준). ARM64 저사양 실기기·독립 PostgreSQL 부하 측정은 미검증 |
+| V28 | 위협 T1~T23 대응 회귀(쿠키 탈취·재전송·CSRF·XSS·확장·OIDC 등) | 부분 검증 | `test_auth.py`, `test_auth_device_proof.py`, `test_auth_device_binding.py`, `test_auth_connection_tickets.py`, `test_auth_stepup_and_recovery.py`, `test_auth_fail_closed.py`, `test_auth_restore_guard.py`, `test_auth_end_to_end_transition.py`. 실제 브라우저/PWA E2E(확장·XSS 등)는 `pda_api.server._listen_address` 고정으로 미검증 |
+| V29 | JSONB 마이그레이션 보존·검증·멱등·실패 롤백·기존 세션 폐기 | 검증됨 | `test_auth_state_migration.py`(보존·멱등·롤백·0047 downgrade 거부), `test_auth_schema_migration.py`, `test_auth_end_to_end_transition.py`(0046→0047·기존 세션 401) |
+| V30 | 기존 Passkey 재등록 없음·기존 세션 신뢰 승격 없음·API 호환 | 검증됨 | `test_auth_end_to_end_transition.py`(기존 Passkey 로그인·기존 세션 401·Level 0 유지), `test_auth_state_migration.py`(기존 Credential 보존), `test_auth.py`(API 계약) |
+

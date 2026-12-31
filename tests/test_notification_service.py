@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from pda_notifications.model import (
     Notification,
     NotificationCreate,
     PushSubscriptionInput,
     Severity,
+    validate_deep_link,
 )
+from pda_notifications.policy import NotificationPolicy, QuietHours
 from pda_notifications.service import NotificationService
 from pda_notifications.store import InMemoryNotificationStore, NotificationMissing
 
@@ -272,6 +277,53 @@ def test_notification_deep_link_allowlist_rejects_external_and_javascript() -> N
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "/app",
+        "/app/inbox",
+        "/app/inbox/notifications/abc",
+        "/app/agentic-tasks/1",
+        "/app/infra/incidents/1",
+        "/app/infra/targets/1",
+        "/app/inbox?filter=unread",
+        "/app/inbox?tab=all#top",
+    ],
+)
+def test_deep_link_allowlist_accepts_app_paths(link: str) -> None:
+    assert validate_deep_link(link) == link
+
+
+def test_deep_link_allowlist_accepts_none() -> None:
+    assert validate_deep_link(None) is None
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "/",
+        "/login",
+        "/settings",
+        "/settings/security",
+        "/app2",
+        "/application",
+        "/app/../x",
+        "/app/%2e%2e/x",
+        "/app/%2E%2E/x",
+        "/app/%2e/x",
+        "//evil.test/app",
+        "https://evil.test/app",
+        "javascript:alert(1)",
+        "/app\\evil",
+        "/app/\x00x",
+        "/app/" + "a" * 2050,
+    ],
+)
+def test_deep_link_allowlist_rejects_non_app_or_unsafe_paths(link: str) -> None:
+    with pytest.raises(ValueError):
+        validate_deep_link(link)
+
+
 def test_generic_push_payload_never_contains_summary_text() -> None:
     from pda_notifications.service import build_push_payload
 
@@ -320,3 +372,51 @@ def test_severity_type_is_restricted() -> None:
 def test_severity_annotation_accepts_all_five() -> None:
     values: list[Severity] = ["CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT"]
     assert len(values) == 5
+
+
+def test_service_routing_uses_configured_timezone() -> None:
+    store = InMemoryNotificationStore()
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    # 14:30 UTC is 23:30 in Asia/Seoul — inside quiet hours.
+    service = NotificationService(store, now=_now, policy=policy, timezone="Asia/Seoul")
+    assert service.timezone == ZoneInfo("Asia/Seoul")
+
+    decision = service.routing("NORMAL", now=datetime(2026, 12, 23, 14, 30, tzinfo=UTC))
+    assert decision.push_allowed is False
+    assert decision.deferred_by_quiet_hours is True
+
+    # Without a configured timezone, the original behavior is preserved.
+    default_service = NotificationService(store, now=_now, policy=policy)
+    assert default_service.timezone is None
+    decision = default_service.routing(
+        "NORMAL", now=datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    )
+    assert decision.push_allowed is True
+    assert decision.deferred_by_quiet_hours is False
+
+
+def test_service_routing_tracks_live_timezone_provider_without_policy_change() -> None:
+    store = InMemoryNotificationStore()
+    policy = NotificationPolicy(
+        quiet_hours=QuietHours(enabled=True, start=time(22, 0), end=time(7, 0))
+    )
+    zone = ["Asia/Seoul"]
+
+    def provider() -> str:
+        return zone[0]
+
+    service = NotificationService(store, now=_now, policy=policy, timezone=provider)
+    moment = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)  # 23:30 KST / 09:30 EST
+
+    assert service.timezone == ZoneInfo("Asia/Seoul")
+    assert service.routing("NORMAL", now=moment).deferred_by_quiet_hours is True
+
+    zone[0] = "America/New_York"
+
+    assert service.timezone == ZoneInfo("America/New_York")
+    decision = service.routing("NORMAL", now=moment)
+    assert decision.push_allowed is True
+    assert decision.deferred_by_quiet_hours is False
+    assert service.policy is policy

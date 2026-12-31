@@ -1,11 +1,19 @@
 [project]
 name = "pda-notifications"
-version = "0.3.0"
+version = "1.0.0"
 requires-python = ">=3.15,<3.16"
 dependencies = [
-    "cryptography>=49,<50",
+    "aiosmtplib>=5.1.5,<6",
+    "cryptography>=50,<51",
+    "httpx2>=2,<3",
     "pydantic>=2.13,<3",
+    "pda-scheduler",
+    "pda-security",
 ]
+
+[tool.uv.sources]
+pda-scheduler = { workspace = true }
+pda-security = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]

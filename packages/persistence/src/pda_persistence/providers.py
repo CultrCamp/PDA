@@ -3,18 +3,47 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
-import asyncpg
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    field_validator,
+    model_validator,
+)
+from sqlalchemy import Float, any_, delete, func, literal, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_persistence.db import (
+    constraint_name,
+    is_unique_violation,
+    session_scope,
+)
+from pda_persistence.schema import (
+    provider,
+    provider_audit,
+    secret_ref,
+    usage_ledger,
+    usage_policy,
+)
 from pda_persistence.settings import ChatCipher
+from pda_request_queue import QueueConfig
 
 type AICapability = Literal["llm", "stt", "tts", "embedding", "vision"]
-type ProviderAdapterType = Literal["openai_compatible", "typecast"]
+type DecisionProviderCapability = Literal["decision"]
+type ProviderCapability = AICapability | DecisionProviderCapability
+type DecisionAdapterType = Literal["rest_decisions_v1", "typesafe_systemone_v1"]
+type ProviderAdapterType = (
+    Literal["openai_compatible", "typecast"] | DecisionAdapterType
+)
 type LimitMode = Literal["unlimited", "soft", "hard"]
 type UsageMetric = Literal["requests", "tokens", "cost"]
 type UsageWindow = Literal["day", "month"]
@@ -27,7 +56,23 @@ ALL_AI_CAPABILITIES: tuple[AICapability, ...] = (
     "embedding",
     "vision",
 )
+ALL_PROVIDER_CAPABILITIES: tuple[ProviderCapability, ...] = (
+    *ALL_AI_CAPABILITIES,
+    "decision",
+)
 IMPLEMENTED_CAPABILITIES: tuple[AICapability, ...] = ("llm", "stt", "tts", "embedding")
+DECISION_ADAPTER_TYPES: tuple[DecisionAdapterType, ...] = (
+    "rest_decisions_v1",
+    "typesafe_systemone_v1",
+)
+
+
+def is_decision_adapter_type(adapter_type: str) -> bool:
+    return adapter_type in DECISION_ADAPTER_TYPES
+
+
+class ProviderInvalidInput(ValueError):
+    """The provider request is structurally valid but violates provider rules."""
 
 
 class ProviderNotFound(LookupError):
@@ -47,27 +92,27 @@ class ProviderUnavailable(RuntimeError):
 
 
 def normalize_capabilities(
-    capabilities: list[AICapability] | tuple[AICapability, ...],
-) -> list[AICapability]:
-    ordered: list[AICapability] = []
-    for cap in ALL_AI_CAPABILITIES:
+    capabilities: list[ProviderCapability] | tuple[ProviderCapability, ...],
+) -> list[ProviderCapability]:
+    ordered: list[ProviderCapability] = []
+    for cap in ALL_PROVIDER_CAPABILITIES:
         if cap in capabilities:
             ordered.append(cap)
     if not ordered:
-        raise ValueError("At least one AI capability is required")
+        raise ValueError("At least one provider capability is required")
     return ordered
 
 
-def primary_capability(capabilities: list[AICapability]) -> AICapability:
+def primary_capability(capabilities: list[ProviderCapability]) -> ProviderCapability:
     return "llm" if "llm" in capabilities else capabilities[0]
 
 
 def normalize_capability_models(
-    models: dict[AICapability, str],
-    allowed: list[AICapability],
-) -> dict[AICapability, str]:
+    models: dict[ProviderCapability, str],
+    allowed: list[ProviderCapability],
+) -> dict[ProviderCapability, str]:
     allowed_set = set(allowed)
-    cleaned: dict[AICapability, str] = {}
+    cleaned: dict[ProviderCapability, str] = {}
     for cap, model in models.items():
         if cap in allowed_set and model.strip():
             cleaned[cap] = model.strip()
@@ -150,8 +195,142 @@ def _validated_speech_options(value: ProviderSpeechOptions) -> ProviderSpeechOpt
     return ProviderSpeechOptions.model_validate(value.model_dump())
 
 
+_DEFAULT_QUEUE = QueueConfig()
+
+
+class ProviderQueueSettings(BaseModel):
+    """Local request queue limits for a registered AI provider source."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, revalidate_instances="always"
+    )
+
+    concurrency: int = Field(default=_DEFAULT_QUEUE.concurrency, ge=1)
+    buffer_size: int = Field(default=_DEFAULT_QUEUE.buffer_size, ge=0)
+
+    def to_config(self) -> QueueConfig:
+        return QueueConfig(concurrency=self.concurrency, buffer_size=self.buffer_size)
+
+    def patched(self, patch: ProviderQueueSettings) -> ProviderQueueSettings:
+        return ProviderQueueSettings.model_validate(
+            self.model_dump() | patch.model_dump(exclude_unset=True)
+        )
+
+
+class DecisionProviderOptions(BaseModel):
+    """Registration settings for a decision model provider (ADR-022)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    path: str = Field(default="", max_length=256)
+    health_path: str | None = Field(default=None, max_length=256)
+    evaluate_mode: Literal["evaluate", "record"] = "evaluate"
+    auth_type: Literal["none", "bearer_token", "service_token", "mtls"] = "bearer_token"
+    ca_cert_path: str | None = Field(default=None, max_length=512)
+    client_cert_path: str | None = Field(default=None, max_length=512)
+    client_key_path: str | None = Field(default=None, max_length=512)
+    fallback_strategy: Literal["default_outcome", "secondary_provider", "fail_fast"] = (
+        "default_outcome"
+    )
+    default_outcome: Literal[
+        "ALLOW", "BLOCK", "QUARANTINE", "MANUAL_REVIEW", "APPROVE", "DENY"
+    ] = "MANUAL_REVIEW"
+    secondary_provider_key: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+    )
+    shadow_provider_key: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+    )
+    pii_features: list[str] = Field(default_factory=list, max_length=64)
+    model_routes: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        if not value:
+            return value
+        if not value.startswith("/") or any(ch in value for ch in "?# \t\r\n"):
+            raise ValueError("decision provider path must be an absolute URL path")
+        return value
+
+    @field_validator("health_path")
+    @classmethod
+    def _validate_health_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if (
+            not cleaned.startswith("/")
+            or any(ch in cleaned for ch in "?#")
+            or any(ch.isspace() for ch in cleaned)
+        ):
+            raise ValueError(
+                "decision provider health_path must be an absolute URL path"
+            )
+        return cleaned
+
+    @field_validator("ca_cert_path", "client_cert_path", "client_key_path")
+    @classmethod
+    def _normalize_optional_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("pii_features", "model_routes")
+    @classmethod
+    def _validate_string_list(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("list entries must be non-empty strings")
+        if any(len(item) > 128 for item in cleaned):
+            raise ValueError("list entries must be at most 128 characters")
+        return list(dict.fromkeys(cleaned))
+
+    @model_validator(mode="after")
+    def _validate_fallback(self) -> DecisionProviderOptions:
+        if self.fallback_strategy == "secondary_provider" and not (
+            self.secondary_provider_key and self.secondary_provider_key.strip()
+        ):
+            raise ValueError(
+                "secondary_provider fallback requires secondary_provider_key"
+            )
+        if self.auth_type == "mtls" and not (
+            self.client_cert_path and self.client_key_path
+        ):
+            raise ValueError("mtls auth requires client_cert_path and client_key_path")
+        return self
+
+
+def default_decision_options(
+    adapter_type: ProviderAdapterType,
+) -> DecisionProviderOptions:
+    if adapter_type == "typesafe_systemone_v1":
+        return DecisionProviderOptions(path="/typesafe/v1/systemone")
+    return DecisionProviderOptions(path="/v1/decisions")
+
+
+def resolve_decision_options(
+    adapter_type: ProviderAdapterType,
+    options: DecisionProviderOptions | None,
+) -> DecisionProviderOptions:
+    base = default_decision_options(adapter_type)
+    if options is None:
+        return base
+    data = options.model_dump()
+    if not data["path"]:
+        data["path"] = base.path
+    return DecisionProviderOptions.model_validate(data)
+
+
 class ProviderView(BaseModel):
-    """Public AI provider source DTO; never includes plaintext secrets."""
+    """Public provider source DTO; never includes plaintext secrets."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -159,8 +338,8 @@ class ProviderView(BaseModel):
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    capabilities: list[AICapability]
-    capability_models: dict[AICapability, str]
+    capabilities: list[ProviderCapability]
+    capability_models: dict[ProviderCapability, str]
     secret_ref: str | None
     has_secret: bool
     secret_rotated_at: datetime | None
@@ -173,6 +352,8 @@ class ProviderView(BaseModel):
     capability: ProviderCapabilityView
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
+    decision_options: DecisionProviderOptions | None = None
     policy_version: int
     created_at: datetime
     updated_at: datetime
@@ -251,8 +432,8 @@ class ProviderCreateRecord:
     provider_key: str
     adapter_type: ProviderAdapterType
     endpoint: str
-    capabilities: list[AICapability]
-    capability_models: dict[AICapability, str]
+    capabilities: list[ProviderCapability]
+    capability_models: dict[ProviderCapability, str]
     api_key: str | None
     key_scope_hash: str | None
     timeout_seconds: float
@@ -262,19 +443,30 @@ class ProviderCreateRecord:
     fallback_order: int
     usage_policy: UsagePolicyConfig
     speech_options: ProviderSpeechOptions = field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = field(default_factory=ProviderQueueSettings)
+    decision_options: DecisionProviderOptions | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "speech_options", _validated_speech_options(self.speech_options)
         )
+        object.__setattr__(
+            self, "queue", ProviderQueueSettings.model_validate(self.queue)
+        )
+        if self.decision_options is not None:
+            object.__setattr__(
+                self,
+                "decision_options",
+                DecisionProviderOptions.model_validate(self.decision_options),
+            )
 
 
 @dataclass(frozen=True, slots=True)
 class ProviderUpdateRecord:
     capability_settings: ProviderCapabilitySettings | None = None
     endpoint: str | None = None
-    capabilities: list[AICapability] | None = None
-    capability_models: dict[AICapability, str] | None = None
+    capabilities: list[ProviderCapability] | None = None
+    capability_models: dict[ProviderCapability, str] | None = None
     api_key: str | None = None
     clear_secret: bool = False
     key_scope_hash: str | None = None
@@ -286,11 +478,23 @@ class ProviderUpdateRecord:
     fallback_order: int | None = None
     speech_options: ProviderSpeechOptions | None = None
     usage_policy: UsagePolicyConfig | None = None
+    queue: ProviderQueueSettings | None = None
+    decision_options: DecisionProviderOptions | None = None
 
     def __post_init__(self) -> None:
         if self.speech_options is not None:
             object.__setattr__(
                 self, "speech_options", _validated_speech_options(self.speech_options)
+            )
+        if self.queue is not None:
+            object.__setattr__(
+                self, "queue", ProviderQueueSettings.model_validate(self.queue)
+            )
+        if self.decision_options is not None:
+            object.__setattr__(
+                self,
+                "decision_options",
+                DecisionProviderOptions.model_validate(self.decision_options),
             )
 
 
@@ -444,25 +648,31 @@ def _json_object(raw: Any) -> dict[str, Any]:
 
 
 def _pack_capability_models(
-    models: dict[AICapability, str],
+    models: dict[ProviderCapability, str],
     *,
     settings: ProviderCapabilitySettings | None = None,
+    queue: ProviderQueueSettings | None = None,
+    decision: DecisionProviderOptions | None = None,
     existing: Any = None,
-) -> str:
+) -> dict[str, Any]:
     # The v1 model envelope allows extension keys; legacy readers read only models.
     envelope = _json_object(existing)
     envelope.update(schema_version=1, models=models)
     if settings is not None:
         envelope["settings"] = settings.model_dump()
-    return json.dumps(envelope)
+    if queue is not None:
+        envelope["queue"] = queue.model_dump()
+    if decision is not None:
+        envelope["decision"] = decision.model_dump()
+    return envelope
 
 
 def _pack_capability_settings(
     raw_models: Any, settings: ProviderCapabilitySettings
-) -> str:
+) -> dict[str, Any]:
     envelope = _json_object(raw_models)
     envelope["settings"] = settings.model_dump()
-    return json.dumps(envelope)
+    return envelope
 
 
 def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabilityView:
@@ -473,13 +683,26 @@ def _stored_capability(raw_capability: Any, raw_models: Any) -> ProviderCapabili
     return ProviderCapabilityView.model_validate(probe)
 
 
-def _unpack_capability_models(raw: Any) -> dict[AICapability, str]:
+def _stored_queue(raw_models: Any) -> ProviderQueueSettings:
+    return ProviderQueueSettings.model_validate(
+        _json_object(raw_models).get("queue", {})
+    )
+
+
+def _stored_decision(raw_models: Any) -> DecisionProviderOptions | None:
+    raw = _json_object(raw_models).get("decision")
+    if raw is None:
+        return None
+    return DecisionProviderOptions.model_validate(raw)
+
+
+def _unpack_capability_models(raw: Any) -> dict[ProviderCapability, str]:
     parsed = json.loads(raw) if isinstance(raw, str) else (raw or {})
     inner = parsed.get("models") if isinstance(parsed, dict) else {}
     if not isinstance(inner, dict):
         return {}
-    result: dict[AICapability, str] = {}
-    for cap in ALL_AI_CAPABILITIES:
+    result: dict[ProviderCapability, str] = {}
+    for cap in ALL_PROVIDER_CAPABILITIES:
         val = inner.get(cap)
         if isinstance(val, str) and val.strip():
             result[cap] = val.strip()
@@ -596,6 +819,8 @@ class InMemoryProviderStore:
             fallback_order=record.fallback_order,
             capability=ProviderCapabilityView(),
             speech_options=record.speech_options,
+            queue=record.queue,
+            decision_options=record.decision_options,
             usage_policy=record.usage_policy,
             policy_version=1,
             created_at=now,
@@ -728,6 +953,12 @@ class InMemoryProviderStore:
                 "speech_options": record.speech_options
                 if record.speech_options is not None
                 else stored.view.speech_options,
+                "queue": stored.view.queue.patched(record.queue)
+                if record.queue is not None
+                else stored.view.queue,
+                "decision_options": record.decision_options
+                if record.decision_options is not None
+                else stored.view.decision_options,
                 "usage_policy": (
                     record.usage_policy
                     if record.usage_policy is not None
@@ -848,9 +1079,14 @@ class InMemoryProviderStore:
 class PostgresProviderStore:
     """PostgreSQL implementation for unified AI provider sources, secrets, audit, and usage."""
 
-    def __init__(self, pool: asyncpg.Pool, cipher: ChatCipher) -> None:
-        self._pool = pool
+    def __init__(self, session_factory, cipher: ChatCipher) -> None:
+        self._sessions = session_factory
         self._cipher = cipher
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
+        async with session_scope(self._sessions) as session:
+            yield session
 
     @staticmethod
     def _row_to_view(row: Any) -> ProviderView:
@@ -892,49 +1128,87 @@ class PostgresProviderStore:
                 else row["capability_speech_options"]
             ),
             usage_policy=usage_policy,
+            queue=_stored_queue(row["capability_models"]),
+            decision_options=_stored_decision(row["capability_models"]),
             policy_version=row["policy_version"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
 
-    _SELECT_BASE = """
-        SELECT p.id, p.provider_key, p.adapter_type, p.endpoint,
-               p.capabilities, p.capability_models, p.capability_speech_options, p.secret_ref_id,
-               p.timeout_seconds, p.is_default, p.enabled, p.allow_fallback,
-               p.fallback_order, p.capability, p.policy_version,
-               p.created_at, p.updated_at,
-               s.logical_ref, s.rotated_at,
-               u.mode AS up_mode, u.metric AS up_metric, u.window_unit AS up_window_unit,
-               u.threshold AS up_threshold,
-               u.cost_per_1k_input_tokens AS up_cost_in,
-               u.cost_per_1k_output_tokens AS up_cost_out,
-               u.currency AS up_currency, u.version AS up_version
-          FROM provider p
-          LEFT JOIN secret_ref s ON s.id = p.secret_ref_id
-          JOIN usage_policy u ON u.provider_id = p.id
-    """
+    def _select_base(self):
+        return (
+            select(
+                provider.c.id,
+                provider.c.provider_key,
+                provider.c.adapter_type,
+                provider.c.endpoint,
+                provider.c.capabilities,
+                provider.c.capability_models,
+                provider.c.capability_speech_options,
+                provider.c.secret_ref_id,
+                provider.c.timeout_seconds,
+                provider.c.is_default,
+                provider.c.enabled,
+                provider.c.allow_fallback,
+                provider.c.fallback_order,
+                provider.c.capability,
+                provider.c.policy_version,
+                provider.c.created_at,
+                provider.c.updated_at,
+                secret_ref.c.logical_ref,
+                secret_ref.c.rotated_at,
+                usage_policy.c.mode.label("up_mode"),
+                usage_policy.c.metric.label("up_metric"),
+                usage_policy.c.window_unit.label("up_window_unit"),
+                usage_policy.c.threshold.label("up_threshold"),
+                usage_policy.c.cost_per_1k_input_tokens.label("up_cost_in"),
+                usage_policy.c.cost_per_1k_output_tokens.label("up_cost_out"),
+                usage_policy.c.currency.label("up_currency"),
+                usage_policy.c.version.label("up_version"),
+            )
+            .select_from(provider)
+            .outerjoin(secret_ref, secret_ref.c.id == provider.c.secret_ref_id)
+            .join(usage_policy, usage_policy.c.provider_id == provider.c.id)
+        )
 
     async def list_providers(self, owner_id: UUID) -> list[ProviderView]:
         try:
-            async with self._pool.acquire() as conn:
-                rows = await conn.fetch(
-                    self._SELECT_BASE
-                    + " WHERE p.owner_id = $1 ORDER BY p.is_default DESC, p.fallback_order, p.provider_key",
-                    owner_id,
+            async with self._connection() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            self._select_base()
+                            .where(provider.c.owner_id == owner_id)
+                            .order_by(
+                                provider.c.is_default.desc(),
+                                provider.c.fallback_order,
+                                provider.c.provider_key,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return [self._row_to_view(row) for row in rows]
 
     async def get_provider(self, owner_id: UUID, provider_id: UUID) -> ProviderView:
         try:
-            async with self._pool.acquire() as conn:
-                row = await conn.fetchrow(
-                    self._SELECT_BASE + " WHERE p.owner_id = $1 AND p.id = $2",
-                    owner_id,
-                    provider_id,
+            async with self._connection() as session:
+                row = (
+                    (
+                        await session.execute(
+                            self._select_base().where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         if row is None:
             raise ProviderNotFound("Provider not found")
@@ -950,12 +1224,16 @@ class PostgresProviderStore:
         secret_id: UUID | None = None
         now = datetime.now(UTC)
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
+            async with self._connection() as session, session.begin():
                 if record.is_default and "llm" in caps:
-                    await conn.execute(
-                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND 'llm' = ANY(capabilities) AND is_default",
-                        now,
-                        owner_id,
+                    await session.execute(
+                        update(provider)
+                        .where(
+                            provider.c.owner_id == owner_id,
+                            literal("llm") == any_(provider.c.capabilities),
+                            provider.c.is_default.is_(True),
+                        )
+                        .values(is_default=False, updated_at=now)
                     )
                 if record.api_key is not None and record.api_key.strip():
                     logical_ref = f"secret://provider/{record.provider_key}"
@@ -963,86 +1241,76 @@ class PostgresProviderStore:
                         record.api_key.strip(), _secret_binding(owner_id, logical_ref)
                     )
                     secret_id = uuid4()
-                    await conn.execute(
-                        """
-                        INSERT INTO secret_ref (id, owner_id, logical_ref, key_version, secret_cipher, rotated_at)
-                        VALUES ($1, $2, $3, $4, $5, $6)
-                        """,
-                        secret_id,
-                        owner_id,
-                        logical_ref,
-                        key_version,
-                        cipher_bytes,
-                        now,
+                    await session.execute(
+                        secret_ref.insert().values(
+                            id=secret_id,
+                            owner_id=owner_id,
+                            logical_ref=logical_ref,
+                            key_version=key_version,
+                            secret_cipher=cipher_bytes,
+                            rotated_at=now,
+                        )
                     )
-                await conn.execute(
-                    """
-                    INSERT INTO provider (
-                        id, owner_id, kind, provider_key, adapter_type, endpoint,
-                        model_or_voice, capabilities, capability_models,
-                        capability_speech_options,
-                        secret_ref_id, key_scope_hash,
-                        max_concurrent_requests, capability, timeout_seconds,
-                        is_default, enabled, allow_fallback, fallback_order,
-                        policy_version, created_at, updated_at
-                    ) VALUES (
-                        $1, $2, $3, $4, $5, $6,
-                        $7, $8::text[], $9::jsonb,
-                        $10::jsonb,
-                        $11, $12,
-                        1, $13::jsonb, $14,
-                        $15, $16, $17, $18,
-                        1, $19, $19
+                await session.execute(
+                    provider.insert().values(
+                        id=provider_id,
+                        owner_id=owner_id,
+                        kind=kind,
+                        provider_key=record.provider_key,
+                        adapter_type=record.adapter_type,
+                        endpoint=record.endpoint,
+                        model_or_voice=cap_models.get("llm"),
+                        capabilities=caps,
+                        capability_models=_pack_capability_models(
+                            cap_models,
+                            queue=record.queue,
+                            decision=record.decision_options,
+                        ),
+                        capability_speech_options=record.speech_options.model_dump(
+                            mode="json"
+                        ),
+                        secret_ref_id=secret_id,
+                        key_scope_hash=record.key_scope_hash,
+                        max_concurrent_requests=1,
+                        capability=ProviderCapabilityView().model_dump(
+                            mode="json", exclude={"settings"}
+                        ),
+                        timeout_seconds=record.timeout_seconds,
+                        is_default=record.is_default,
+                        enabled=record.enabled,
+                        allow_fallback=record.allow_fallback,
+                        fallback_order=record.fallback_order,
+                        policy_version=1,
+                        created_at=now,
+                        updated_at=now,
                     )
-                    """,
-                    provider_id,
-                    owner_id,
-                    kind,
-                    record.provider_key,
-                    record.adapter_type,
-                    record.endpoint,
-                    cap_models.get("llm"),
-                    caps,
-                    _pack_capability_models(cap_models),
-                    record.speech_options.model_dump_json(),
-                    secret_id,
-                    record.key_scope_hash,
-                    ProviderCapabilityView().model_dump_json(exclude={"settings"}),
-                    record.timeout_seconds,
-                    record.is_default,
-                    record.enabled,
-                    record.allow_fallback,
-                    record.fallback_order,
-                    now,
                 )
                 up = record.usage_policy
-                await conn.execute(
-                    """
-                    INSERT INTO usage_policy (
-                        provider_id, metric, window_unit, mode, threshold,
-                        cost_per_1k_input_tokens, cost_per_1k_output_tokens, currency, version
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)
-                    """,
-                    provider_id,
-                    up.metric,
-                    up.window,
-                    up.mode,
-                    up.threshold,
-                    up.cost_per_1k_input_tokens,
-                    up.cost_per_1k_output_tokens,
-                    up.currency,
+                await session.execute(
+                    usage_policy.insert().values(
+                        provider_id=provider_id,
+                        metric=up.metric,
+                        window_unit=up.window,
+                        mode=up.mode,
+                        threshold=up.threshold,
+                        cost_per_1k_input_tokens=up.cost_per_1k_input_tokens,
+                        cost_per_1k_output_tokens=up.cost_per_1k_output_tokens,
+                        currency=up.currency,
+                        version=1,
+                    )
                 )
-        except asyncpg.UniqueViolationError as exc:
-            constraint = str(getattr(exc, "constraint_name", "") or "")
-            if "key_scope" in constraint:
+        except SQLAlchemyError as exc:
+            if is_unique_violation(exc):
+                if "key_scope" in constraint_name(exc):
+                    raise ProviderConflict(
+                        "duplicate_key_scope",
+                        "Duplicate LLM key scope is blocked to enforce single-request concurrency",
+                    ) from exc
                 raise ProviderConflict(
-                    "duplicate_key_scope",
-                    "Duplicate LLM key scope is blocked to enforce single-request concurrency",
+                    "duplicate_provider_key", "Provider key already exists"
                 ) from exc
-            raise ProviderConflict(
-                "duplicate_provider_key", "Provider key already exists"
-            ) from exc
-        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+        except OSError as exc:
             raise ProviderUnavailable from exc
         return await self.get_provider(owner_id, provider_id)
 
@@ -1051,18 +1319,35 @@ class PostgresProviderStore:
     ) -> ProviderView:
         now = datetime.now(UTC)
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                current = await conn.fetchrow(
-                    """
-                    SELECT id, provider_key, endpoint, capabilities, capability_models, capability,
-                           secret_ref_id, key_scope_hash, timeout_seconds, is_default,
-                           enabled, allow_fallback, fallback_order, policy_version
-                      FROM provider
-                     WHERE owner_id = $1 AND id = $2
-                     FOR UPDATE
-                    """,
-                    owner_id,
-                    provider_id,
+            async with self._connection() as session, session.begin():
+                current = (
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                provider.c.provider_key,
+                                provider.c.endpoint,
+                                provider.c.capabilities,
+                                provider.c.capability_models,
+                                provider.c.capability,
+                                provider.c.secret_ref_id,
+                                provider.c.key_scope_hash,
+                                provider.c.timeout_seconds,
+                                provider.c.is_default,
+                                provider.c.enabled,
+                                provider.c.allow_fallback,
+                                provider.c.fallback_order,
+                                provider.c.policy_version,
+                            )
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                            .with_for_update()
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
                 if current is None:
                     raise ProviderNotFound("Provider not found")
@@ -1079,21 +1364,26 @@ class PostgresProviderStore:
                     else bool(current["is_default"])
                 )
                 if new_default and "llm" in new_caps:
-                    await conn.execute(
-                        "UPDATE provider SET is_default = false, updated_at = $1 WHERE owner_id = $2 AND 'llm' = ANY(capabilities) AND id <> $3 AND is_default",
-                        now,
-                        owner_id,
-                        provider_id,
+                    await session.execute(
+                        update(provider)
+                        .where(
+                            provider.c.owner_id == owner_id,
+                            literal("llm") == any_(provider.c.capabilities),
+                            provider.c.id != provider_id,
+                            provider.c.is_default.is_(True),
+                        )
+                        .values(is_default=False, updated_at=now)
                     )
 
                 secret_ref_id = current["secret_ref_id"]
                 if record.clear_secret and secret_ref_id is not None:
-                    await conn.execute(
-                        "UPDATE provider SET secret_ref_id = NULL WHERE id = $1",
-                        provider_id,
+                    await session.execute(
+                        update(provider)
+                        .where(provider.c.id == provider_id)
+                        .values(secret_ref_id=None)
                     )
-                    await conn.execute(
-                        "DELETE FROM secret_ref WHERE id = $1", secret_ref_id
+                    await session.execute(
+                        delete(secret_ref).where(secret_ref.c.id == secret_ref_id)
                     )
                     secret_ref_id = None
                 elif record.api_key is not None and record.api_key.strip():
@@ -1102,30 +1392,26 @@ class PostgresProviderStore:
                         record.api_key.strip(), _secret_binding(owner_id, logical_ref)
                     )
                     if secret_ref_id is not None:
-                        await conn.execute(
-                            """
-                            UPDATE secret_ref
-                               SET key_version = $1, secret_cipher = $2, rotated_at = $3
-                             WHERE id = $4
-                            """,
-                            key_version,
-                            cipher_bytes,
-                            now,
-                            secret_ref_id,
+                        await session.execute(
+                            update(secret_ref)
+                            .where(secret_ref.c.id == secret_ref_id)
+                            .values(
+                                key_version=key_version,
+                                secret_cipher=cipher_bytes,
+                                rotated_at=now,
+                            )
                         )
                     else:
                         secret_ref_id = uuid4()
-                        await conn.execute(
-                            """
-                            INSERT INTO secret_ref (id, owner_id, logical_ref, key_version, secret_cipher, rotated_at)
-                            VALUES ($1, $2, $3, $4, $5, $6)
-                            """,
-                            secret_ref_id,
-                            owner_id,
-                            logical_ref,
-                            key_version,
-                            cipher_bytes,
-                            now,
+                        await session.execute(
+                            secret_ref.insert().values(
+                                id=secret_ref_id,
+                                owner_id=owner_id,
+                                logical_ref=logical_ref,
+                                key_version=key_version,
+                                secret_cipher=cipher_bytes,
+                                rotated_at=now,
+                            )
                         )
 
                 existing_models = _unpack_capability_models(
@@ -1142,121 +1428,137 @@ class PostgresProviderStore:
                 ).settings
                 if record.capability_settings is not None:
                     settings = settings.patched(record.capability_settings)
+                queue = (
+                    _stored_queue(current["capability_models"]).patched(record.queue)
+                    if record.queue is not None
+                    else None
+                )
 
                 new_scope = (
                     record.key_scope_hash
                     if record.update_key_scope_hash
                     else current["key_scope_hash"]
                 )
-                await conn.execute(
-                    """
-                    UPDATE provider
-                       SET kind = $1,
-                           endpoint = $2,
-                           model_or_voice = $3,
-                           capabilities = $4::text[],
-                           capability_models = $5::jsonb,
-                           capability = capability - 'settings',
-                           secret_ref_id = $6,
-                           key_scope_hash = $7,
-                           timeout_seconds = $8,
-                           is_default = $9,
-                           enabled = $10,
-                           allow_fallback = $11,
-                           fallback_order = $12,
-                           policy_version = policy_version + 1,
-                           updated_at = $13
-                     WHERE owner_id = $14 AND id = $15
-                    """,
-                    kind,
-                    record.endpoint
-                    if record.endpoint is not None
-                    else current["endpoint"],
-                    new_models.get("llm"),
-                    new_caps,
-                    _pack_capability_models(
-                        new_models,
-                        settings=settings,
-                        existing=current["capability_models"],
-                    ),
-                    secret_ref_id,
-                    new_scope,
-                    record.timeout_seconds
-                    if record.timeout_seconds is not None
-                    else current["timeout_seconds"],
-                    new_default,
-                    record.enabled
-                    if record.enabled is not None
-                    else current["enabled"],
-                    record.allow_fallback
-                    if record.allow_fallback is not None
-                    else current["allow_fallback"],
-                    record.fallback_order
-                    if record.fallback_order is not None
-                    else current["fallback_order"],
-                    now,
-                    owner_id,
-                    provider_id,
+                new_capability = dict(current["capability"])
+                new_capability.pop("settings", None)
+                await session.execute(
+                    update(provider)
+                    .where(
+                        provider.c.owner_id == owner_id,
+                        provider.c.id == provider_id,
+                    )
+                    .values(
+                        kind=kind,
+                        endpoint=(
+                            record.endpoint
+                            if record.endpoint is not None
+                            else current["endpoint"]
+                        ),
+                        model_or_voice=new_models.get("llm"),
+                        capabilities=new_caps,
+                        capability_models=_pack_capability_models(
+                            new_models,
+                            settings=settings,
+                            queue=queue,
+                            decision=record.decision_options,
+                            existing=current["capability_models"],
+                        ),
+                        capability=new_capability,
+                        secret_ref_id=secret_ref_id,
+                        key_scope_hash=new_scope,
+                        timeout_seconds=(
+                            record.timeout_seconds
+                            if record.timeout_seconds is not None
+                            else current["timeout_seconds"]
+                        ),
+                        is_default=new_default,
+                        enabled=(
+                            record.enabled
+                            if record.enabled is not None
+                            else current["enabled"]
+                        ),
+                        allow_fallback=(
+                            record.allow_fallback
+                            if record.allow_fallback is not None
+                            else current["allow_fallback"]
+                        ),
+                        fallback_order=(
+                            record.fallback_order
+                            if record.fallback_order is not None
+                            else current["fallback_order"]
+                        ),
+                        policy_version=provider.c.policy_version + 1,
+                        updated_at=now,
+                    )
                 )
                 if record.speech_options is not None:
-                    await conn.execute(
-                        "UPDATE provider SET capability_speech_options = $1::jsonb WHERE id = $2 AND owner_id = $3",
-                        record.speech_options.model_dump_json(),
-                        provider_id,
-                        owner_id,
+                    await session.execute(
+                        update(provider)
+                        .where(
+                            provider.c.id == provider_id,
+                            provider.c.owner_id == owner_id,
+                        )
+                        .values(
+                            capability_speech_options=record.speech_options.model_dump(
+                                mode="json"
+                            )
+                        )
                     )
                 if record.usage_policy is not None:
                     up = record.usage_policy
-                    await conn.execute(
-                        """
-                        UPDATE usage_policy
-                           SET metric = $1, window_unit = $2, mode = $3, threshold = $4,
-                               cost_per_1k_input_tokens = $5, cost_per_1k_output_tokens = $6,
-                               currency = $7, version = version + 1
-                         WHERE provider_id = $8
-                        """,
-                        up.metric,
-                        up.window,
-                        up.mode,
-                        up.threshold,
-                        up.cost_per_1k_input_tokens,
-                        up.cost_per_1k_output_tokens,
-                        up.currency,
-                        provider_id,
+                    await session.execute(
+                        update(usage_policy)
+                        .where(usage_policy.c.provider_id == provider_id)
+                        .values(
+                            metric=up.metric,
+                            window_unit=up.window,
+                            mode=up.mode,
+                            threshold=up.threshold,
+                            cost_per_1k_input_tokens=up.cost_per_1k_input_tokens,
+                            cost_per_1k_output_tokens=up.cost_per_1k_output_tokens,
+                            currency=up.currency,
+                            version=usage_policy.c.version + 1,
+                        )
                     )
         except ProviderNotFound:
             raise
-        except asyncpg.UniqueViolationError as exc:
-            constraint = str(getattr(exc, "constraint_name", "") or "")
-            if "key_scope" in constraint:
+        except SQLAlchemyError as exc:
+            if is_unique_violation(exc):
+                if "key_scope" in constraint_name(exc):
+                    raise ProviderConflict(
+                        "duplicate_key_scope",
+                        "Duplicate LLM key scope is blocked to enforce single-request concurrency",
+                    ) from exc
                 raise ProviderConflict(
-                    "duplicate_key_scope",
-                    "Duplicate LLM key scope is blocked to enforce single-request concurrency",
+                    "duplicate_provider_key", "Provider key already exists"
                 ) from exc
-            raise ProviderConflict(
-                "duplicate_provider_key", "Provider key already exists"
-            ) from exc
-        except (asyncpg.PostgresError, OSError) as exc:
+            raise ProviderUnavailable from exc
+        except OSError as exc:
             raise ProviderUnavailable from exc
         return await self.get_provider(owner_id, provider_id)
 
     async def delete_provider(self, owner_id: UUID, provider_id: UUID) -> None:
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                row = await conn.fetchrow(
-                    "DELETE FROM provider WHERE owner_id = $1 AND id = $2 RETURNING secret_ref_id",
-                    owner_id,
-                    provider_id,
-                )
+            async with self._connection() as session, session.begin():
+                row = (
+                    await session.execute(
+                        delete(provider)
+                        .where(
+                            provider.c.owner_id == owner_id,
+                            provider.c.id == provider_id,
+                        )
+                        .returning(provider.c.secret_ref_id)
+                    )
+                ).first()
                 if row is None:
                     raise ProviderNotFound("Provider not found")
-                if row["secret_ref_id"] is not None:
-                    await conn.execute(
-                        "DELETE FROM secret_ref WHERE id = $1", row["secret_ref_id"]
+                if row[0] is not None:
+                    await session.execute(
+                        delete(secret_ref).where(secret_ref.c.id == row[0])
                     )
         except ProviderNotFound:
             raise
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
 
     async def migrate_capability_settings(self) -> int:
@@ -1266,9 +1568,21 @@ class PostgresProviderStore:
         down migration is needed; old builds do not implement manual overrides.
         """
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                rows = await conn.fetch(
-                    "SELECT id, capability, capability_models FROM provider WHERE capability ? 'settings' FOR UPDATE"
+            async with self._connection() as session, session.begin():
+                rows = (
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                provider.c.capability,
+                                provider.c.capability_models,
+                            )
+                            .where(provider.c.capability.has_key("settings"))
+                            .with_for_update()
+                        )
+                    )
+                    .mappings()
+                    .all()
                 )
                 for row in rows:
                     capability = _stored_capability(
@@ -1277,24 +1591,38 @@ class PostgresProviderStore:
                     envelope = _pack_capability_settings(
                         row["capability_models"], capability.settings
                     )
-                    await conn.execute(
-                        "UPDATE provider SET capability = capability - 'settings', capability_models = $1::jsonb WHERE id = $2",
-                        envelope,
-                        row["id"],
+                    new_capability = dict(row["capability"])
+                    new_capability.pop("settings", None)
+                    await session.execute(
+                        update(provider)
+                        .where(provider.c.id == row["id"])
+                        .values(
+                            capability=new_capability,
+                            capability_models=envelope,
+                        )
                     )
                 return len(rows)
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
 
     async def update_capability(
         self, owner_id: UUID, provider_id: UUID, capability: ProviderCapabilityView
     ) -> ProviderView:
         try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                current = await conn.fetchrow(
-                    "SELECT capability, capability_models FROM provider WHERE owner_id = $1 AND id = $2 FOR UPDATE",
-                    owner_id,
-                    provider_id,
+            async with self._connection() as session, session.begin():
+                current = (
+                    (
+                        await session.execute(
+                            select(provider.c.capability, provider.c.capability_models)
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                            .with_for_update()
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
                 if current is None:
                     raise ProviderNotFound("Provider not found")
@@ -1304,37 +1632,50 @@ class PostgresProviderStore:
                 envelope = _pack_capability_settings(
                     current["capability_models"], settings
                 )
-                await conn.execute(
-                    """
-                    UPDATE provider
-                       SET capability = $1::jsonb, updated_at = $2,
-                           capability_models = $5::jsonb
-                     WHERE owner_id = $3 AND id = $4
-                    """,
-                    capability.model_dump_json(exclude={"settings"}),
-                    datetime.now(UTC),
-                    owner_id,
-                    provider_id,
-                    envelope,
+                await session.execute(
+                    update(provider)
+                    .where(
+                        provider.c.owner_id == owner_id,
+                        provider.c.id == provider_id,
+                    )
+                    .values(
+                        capability=capability.model_dump(
+                            mode="json", exclude={"settings"}
+                        ),
+                        updated_at=datetime.now(UTC),
+                        capability_models=envelope,
+                    )
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return await self.get_provider(owner_id, provider_id)
 
     async def read_secret(self, owner_id: UUID, provider_id: UUID) -> str | None:
         try:
-            async with self._pool.acquire() as conn:
-                row = await conn.fetchrow(
-                    """
-                    SELECT p.id, s.logical_ref, s.key_version, s.secret_cipher
-                      FROM provider p
-                      LEFT JOIN secret_ref s ON s.id = p.secret_ref_id
-                     WHERE p.owner_id = $1 AND p.id = $2
-                    """,
-                    owner_id,
-                    provider_id,
+            async with self._connection() as session:
+                row = (
+                    (
+                        await session.execute(
+                            select(
+                                provider.c.id,
+                                secret_ref.c.logical_ref,
+                                secret_ref.c.key_version,
+                                secret_ref.c.secret_cipher,
+                            )
+                            .select_from(provider)
+                            .outerjoin(
+                                secret_ref, secret_ref.c.id == provider.c.secret_ref_id
+                            )
+                            .where(
+                                provider.c.owner_id == owner_id,
+                                provider.c.id == provider_id,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         if row is None:
             raise ProviderNotFound("Provider not found")
@@ -1351,41 +1692,30 @@ class PostgresProviderStore:
     ) -> UsageLedgerEntry:
         entry_id = uuid4()
         try:
-            async with self._pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    INSERT INTO usage_ledger (
-                        id, owner_id, provider_id, provider_key, request_id, model,
-                        outcome, error_code, prompt_tokens, completion_tokens,
-                        total_tokens, measured, latency_ms, ttft_ms,
-                        estimated_cost, currency, soft_limit_warning, occurred_at
-                    ) VALUES (
-                        $1, $2, $3, $4, $5, $6,
-                        $7, $8, $9, $10,
-                        $11, $12, $13, $14,
-                        $15, $16, $17, $18
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    usage_ledger.insert().values(
+                        id=entry_id,
+                        owner_id=owner_id,
+                        provider_id=record.provider_id,
+                        provider_key=record.provider_key,
+                        request_id=record.request_id,
+                        model=record.model,
+                        outcome=record.outcome,
+                        error_code=record.error_code,
+                        prompt_tokens=record.prompt_tokens,
+                        completion_tokens=record.completion_tokens,
+                        total_tokens=record.total_tokens,
+                        measured=record.measured,
+                        latency_ms=record.latency_ms,
+                        ttft_ms=record.ttft_ms,
+                        estimated_cost=record.estimated_cost,
+                        currency=record.currency,
+                        soft_limit_warning=record.soft_limit_warning,
+                        occurred_at=record.occurred_at,
                     )
-                    """,
-                    entry_id,
-                    owner_id,
-                    record.provider_id,
-                    record.provider_key,
-                    record.request_id,
-                    record.model,
-                    record.outcome,
-                    record.error_code,
-                    record.prompt_tokens,
-                    record.completion_tokens,
-                    record.total_tokens,
-                    record.measured,
-                    record.latency_ms,
-                    record.ttft_ms,
-                    record.estimated_cost,
-                    record.currency,
-                    record.soft_limit_warning,
-                    record.occurred_at,
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return UsageLedgerEntry(
             id=entry_id,
@@ -1417,26 +1747,25 @@ class PostgresProviderStore:
     ) -> float:
         since = _window_start_utc(window)
         expr = {
-            "requests": "COUNT(*)::double precision",
-            "tokens": "COALESCE(SUM(total_tokens), 0)::double precision",
-            "cost": "COALESCE(SUM(COALESCE(estimated_cost, 0)), 0)::double precision",
+            "requests": func.count().cast(Float),
+            "tokens": func.coalesce(func.sum(usage_ledger.c.total_tokens), 0).cast(
+                Float
+            ),
+            "cost": func.coalesce(
+                func.sum(func.coalesce(usage_ledger.c.estimated_cost, 0)), 0
+            ).cast(Float),
         }[metric]
         try:
-            async with self._pool.acquire() as conn:
-                val = await conn.fetchval(
-                    f"""
-                    SELECT {expr}
-                      FROM usage_ledger
-                     WHERE owner_id = $1
-                       AND provider_id = $2
-                       AND occurred_at >= $3
-                       AND outcome <> 'quota_blocked'
-                    """,
-                    owner_id,
-                    provider_id,
-                    since,
+            async with self._connection() as session:
+                val: Any = await session.scalar(
+                    select(expr).where(
+                        usage_ledger.c.owner_id == owner_id,
+                        usage_ledger.c.provider_id == provider_id,
+                        usage_ledger.c.occurred_at >= since,
+                        usage_ledger.c.outcome != "quota_blocked",
+                    )
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return float(val or 0.0)
 
@@ -1448,50 +1777,96 @@ class PostgresProviderStore:
         before: datetime | None = None,
         limit: int = 50,
     ) -> UsageSummary:
+        provider_filter = (
+            usage_ledger.c.provider_id == provider_id
+            if provider_id is not None
+            else usage_ledger.c.provider_id.is_not(None)
+        )
         try:
-            async with self._pool.acquire() as conn:
-                agg = await conn.fetchrow(
-                    """
-                    SELECT COUNT(*) AS total_requests,
-                           COUNT(*) FILTER (WHERE outcome = 'succeeded') AS succeeded_count,
-                           COUNT(*) FILTER (WHERE outcome = 'rate_limited') AS rate_limited_count,
-                           COUNT(*) FILTER (WHERE outcome = 'timeout') AS timeout_count,
-                           COUNT(*) FILTER (WHERE outcome = 'quota_blocked') AS quota_blocked_count,
-                           COUNT(*) FILTER (
-                               WHERE outcome NOT IN (
-                                   'succeeded', 'cancelled', 'rate_limited', 'timeout', 'quota_blocked'
-                               )
-                           ) AS failed_count,
-                           COALESCE(SUM(total_tokens) FILTER (WHERE measured), 0) AS measured_tokens,
-                           COALESCE(SUM(total_tokens) FILTER (WHERE NOT measured), 0) AS estimated_tokens,
-                           COALESCE(SUM(COALESCE(estimated_cost, 0)), 0)::double precision AS estimated_cost,
-                           COALESCE(MAX(currency), 'USD') AS currency
-                      FROM usage_ledger
-                     WHERE owner_id = $1
-                       AND ($2::uuid IS NULL OR provider_id = $2)
-                    """,
-                    owner_id,
-                    provider_id,
+            async with self._connection() as session:
+                agg = (
+                    (
+                        await session.execute(
+                            select(
+                                func.count().label("total_requests"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "succeeded")
+                                .label("succeeded_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "rate_limited")
+                                .label("rate_limited_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "timeout")
+                                .label("timeout_count"),
+                                func.count()
+                                .filter(usage_ledger.c.outcome == "quota_blocked")
+                                .label("quota_blocked_count"),
+                                func.count()
+                                .filter(
+                                    usage_ledger.c.outcome.not_in(
+                                        (
+                                            "succeeded",
+                                            "cancelled",
+                                            "rate_limited",
+                                            "timeout",
+                                            "quota_blocked",
+                                        )
+                                    )
+                                )
+                                .label("failed_count"),
+                                func.coalesce(
+                                    func.sum(usage_ledger.c.total_tokens).filter(
+                                        usage_ledger.c.measured
+                                    ),
+                                    0,
+                                ).label("measured_tokens"),
+                                func.coalesce(
+                                    func.sum(usage_ledger.c.total_tokens).filter(
+                                        ~usage_ledger.c.measured
+                                    ),
+                                    0,
+                                ).label("estimated_tokens"),
+                                func.coalesce(
+                                    func.sum(
+                                        func.coalesce(usage_ledger.c.estimated_cost, 0)
+                                    ),
+                                    0,
+                                )
+                                .cast(Float)
+                                .label("estimated_cost"),
+                                func.coalesce(
+                                    func.max(usage_ledger.c.currency), "USD"
+                                ).label("currency"),
+                            ).where(
+                                usage_ledger.c.owner_id == owner_id,
+                                provider_filter,
+                            )
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
-                rows = await conn.fetch(
-                    """
-                    SELECT id, provider_id, provider_key, request_id, model,
-                           outcome, error_code, prompt_tokens, completion_tokens,
-                           total_tokens, measured, latency_ms, ttft_ms,
-                           estimated_cost, currency, soft_limit_warning, occurred_at
-                      FROM usage_ledger
-                     WHERE owner_id = $1
-                       AND ($2::uuid IS NULL OR provider_id = $2)
-                       AND ($3::timestamptz IS NULL OR occurred_at < $3)
-                     ORDER BY occurred_at DESC
-                     LIMIT $4
-                    """,
-                    owner_id,
-                    provider_id,
-                    before,
-                    limit + 1,
+                rows = (
+                    (
+                        await session.execute(
+                            select(usage_ledger)
+                            .where(
+                                usage_ledger.c.owner_id == owner_id,
+                                provider_filter,
+                                *(
+                                    (usage_ledger.c.occurred_at < before,)
+                                    if before is not None
+                                    else ()
+                                ),
+                            )
+                            .order_by(usage_ledger.c.occurred_at.desc())
+                            .limit(limit + 1)
+                        )
+                    )
+                    .mappings()
+                    .all()
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         entries = [
             UsageLedgerEntry(
@@ -1533,43 +1908,42 @@ class PostgresProviderStore:
 
     async def append_audit(self, owner_id: UUID, event: ProviderAuditEvent) -> None:
         try:
-            async with self._pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    INSERT INTO provider_audit (event_id, owner_id, provider_id, action, occurred_at, record)
-                    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-                    """,
-                    event.event_id,
-                    owner_id,
-                    event.provider_id,
-                    event.action,
-                    event.occurred_at,
-                    event.model_dump_json(),
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    provider_audit.insert().values(
+                        event_id=event.event_id,
+                        owner_id=owner_id,
+                        provider_id=event.provider_id,
+                        action=event.action,
+                        occurred_at=event.occurred_at,
+                        record=event.model_dump(mode="json"),
+                    )
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
 
     async def list_audit(
         self, owner_id: UUID, *, limit: int = 50
     ) -> list[ProviderAuditEvent]:
         try:
-            async with self._pool.acquire() as conn:
-                rows = await conn.fetch(
-                    """
-                    SELECT record
-                      FROM provider_audit
-                     WHERE owner_id = $1
-                     ORDER BY occurred_at DESC
-                     LIMIT $2
-                    """,
-                    owner_id,
-                    limit,
+            async with self._connection() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(provider_audit.c.record)
+                            .where(provider_audit.c.owner_id == owner_id)
+                            .order_by(provider_audit.c.occurred_at.desc())
+                            .limit(limit)
+                        )
+                    )
+                    .scalars()
+                    .all()
                 )
-        except (asyncpg.PostgresError, OSError) as exc:
+        except (SQLAlchemyError, OSError) as exc:
             raise ProviderUnavailable from exc
         return [
             ProviderAuditEvent.model_validate(
-                json.loads(r["record"]) if isinstance(r["record"], str) else r["record"]
+                json.loads(record) if isinstance(record, str) else record
             )
-            for r in rows
+            for record in rows
         ]

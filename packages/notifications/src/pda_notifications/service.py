@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,7 +17,20 @@ from pda_notifications.model import (
     PushSubscription,
     PushSubscriptionInput,
 )
-from pda_notifications.policy import NotificationPolicy, Severity, decide_routing
+from pda_notifications.observability import (
+    emit_ack_recorded,
+    emit_dedup_evaluated,
+    emit_dedup_suppressed,
+    emit_subscription_disabled,
+)
+from pda_notifications.policy import (
+    NotificationPolicy,
+    RoutingDecision,
+    Severity,
+    TimezoneSource,
+    _resolve_tz,
+    decide_routing,
+)
 from pda_notifications.store import NotificationMissing, NotificationStore
 
 # Push service status codes that mean the subscription is permanently gone.
@@ -59,10 +72,12 @@ class NotificationService:
         policy: NotificationPolicy | None = None,
         renotify_seconds: int | None = None,
         renotify_limit: int | None = None,
+        timezone: TimezoneSource = None,
     ) -> None:
         self._store = store
         self._now = now or (lambda: _utc(None))
         self._policy = policy or NotificationPolicy()
+        self._timezone = timezone
         self._renotify_seconds = (
             renotify_seconds
             if renotify_seconds is not None
@@ -78,14 +93,43 @@ class NotificationService:
     def policy(self) -> NotificationPolicy:
         return self._policy
 
+    @property
+    def timezone(self) -> tzinfo | None:
+        return _resolve_tz(self._timezone)
+
     def set_policy(self, policy: NotificationPolicy) -> None:
         self._policy = policy
 
-    def routing(self, severity: Severity, now: datetime | None = None):
-        return decide_routing(severity, self._policy, now=now or self._now())
+    def routing(
+        self, severity: Severity, now: datetime | None = None
+    ) -> RoutingDecision:
+        return decide_routing(
+            severity,
+            self._policy,
+            now=now or self._now(),
+            timezone=self._timezone,
+        )
 
-    async def create(self, owner_id: UUID, data: NotificationCreate) -> Notification:
-        notification, _created = await self._store.create(owner_id, data, self._now())
+    async def create(
+        self,
+        owner_id: UUID,
+        data: NotificationCreate,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        notification, created = await self._store.create(
+            owner_id, data, self._now(), trace_id=trace_id
+        )
+        emit_dedup_evaluated(
+            notification_id=notification.id,
+            severity=notification.severity,
+            created=created,
+        )
+        if not created:
+            emit_dedup_suppressed(
+                notification_id=notification.id,
+                severity=notification.severity,
+            )
         return notification
 
     async def get(self, owner_id: UUID, notification_id: UUID) -> Notification:
@@ -104,11 +148,39 @@ class NotificationService:
             owner_id, status=status, severity=severity, after=after, limit=limit
         )
 
-    async def mark_read(self, owner_id: UUID, notification_id: UUID) -> Notification:
-        return await self._store.mark_read(owner_id, notification_id, self._now())
+    async def mark_read(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        notification = await self._store.mark_read(
+            owner_id, notification_id, self._now(), trace_id=trace_id
+        )
+        emit_ack_recorded(
+            notification_id=notification.id,
+            action="read",
+            status=notification.status,
+        )
+        return notification
 
-    async def ack(self, owner_id: UUID, notification_id: UUID) -> Notification:
-        return await self._store.ack(owner_id, notification_id, self._now())
+    async def ack(
+        self,
+        owner_id: UUID,
+        notification_id: UUID,
+        *,
+        trace_id: UUID | None = None,
+    ) -> Notification:
+        notification = await self._store.ack(
+            owner_id, notification_id, self._now(), trace_id=trace_id
+        )
+        emit_ack_recorded(
+            notification_id=notification.id,
+            action="ack",
+            status=notification.status,
+        )
+        return notification
 
     async def due_renotifications(
         self, owner_id: UUID, *, now: datetime | None = None
@@ -195,7 +267,7 @@ class NotificationService:
         reason = _STATUS_TEXT.get(status_code or 0) if deactivate else error
         if deactivate and reason is None:
             reason = "gone"
-        return await self._store.update_subscription_failure(
+        updated = await self._store.update_subscription_failure(
             owner_id,
             subscription_id,
             status_code=status_code,
@@ -203,6 +275,13 @@ class NotificationService:
             deactivate=deactivate,
             now=self._now(),
         )
+        if deactivate:
+            emit_subscription_disabled(
+                subscription_id=updated.id,
+                reason=reason,
+                status_code=status_code,
+            )
+        return updated
 
     async def record_subscription_success(
         self, owner_id: UUID, subscription_id: UUID

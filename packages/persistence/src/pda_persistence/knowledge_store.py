@@ -3,11 +3,35 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID, uuid4
 
-import asyncpg
+from sqlalchemy import (
+    Float,
+    String,
+    Text,
+    and_,
+    any_,
+    bindparam,
+    case,
+    cast,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import (
+    ARRAY,
+    insert,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.types import UserDefinedType
 
 from pda_memory.knowledge import (
     CipherProtocol,
@@ -42,6 +66,24 @@ from pda_memory.model import (
     MemoryScope,
 )
 from pda_memory.tokenizer import TokenizedDocument, TokenizedQuery
+from pda_persistence.db import (
+    is_unique_violation,
+    session_scope,
+)
+from pda_persistence.schema import (
+    deletion_tombstone,
+    embedding_space,
+    knowledge_chunk,
+    knowledge_conflict_link,
+    knowledge_document,
+    knowledge_document_target,
+    knowledge_fts_index,
+    outbox,
+    owner,
+    search_vector,
+    target,
+    target_dependency,
+)
 from pda_providers.embedding import EmbeddingProviderError
 
 _DOCUMENT_COLUMNS = (
@@ -68,52 +110,91 @@ _DOCUMENT_COLUMNS = (
     "updated_at",
     "deleted_at",
 )
-_DOCUMENT = """d.*, ARRAY(
-    SELECT t.target_id FROM knowledge_document_target t
-    WHERE t.document_id = d.id AND t.owner_id = d.owner_id ORDER BY t.target_id
-) AS target_ids"""
-_CHUNK = """jsonb_build_object(
-    'id', c.id, 'document_id', c.document_id, 'ordinal', c.ordinal,
-    'chunk_hash', c.chunk_hash, 'token_estimate', c.token_estimate,
-    'index_version', c.index_version, 'key_version', c.key_version
-) AS chunk_metadata, c.chunk_ciphertext AS stored_chunk_ciphertext"""
-_ACTIVE = """status = 'active' AND deleted_at IS NULL
-    AND (expires_at IS NULL OR expires_at > $5)"""
-_SCOPE = f"""owner_id = $1 AND area = ANY($2::text[])
-    AND ((scope_kind = 'owner_shared' AND character_id IS NULL AND $3::text <> 'character_only')
-         OR (scope_kind = 'character' AND character_id = $4::uuid AND $3 <> 'shared_only'))
-    AND {_ACTIVE}"""
-_LIST_SCOPE = _SCOPE.replace(
-    "(expires_at IS NULL OR expires_at > $5)",
-    "($6::boolean OR expires_at IS NULL OR expires_at > $5)",
-)
-_CANDIDATE = """chunk_id, document_id, area, scope_kind, character_id, chunk_hash,
-    token_estimate, updated_at, expires_at, confidence, pinned"""
-_SPACE = """id, owner_id, provider_id, model, dimension AS dimensions, metric,
-    space_version, index_version, state, indexed_chunks, total_chunks, last_error,
-    created_at, activated_at, updated_at"""
 
 
-def _grant_args(
-    grant: ScopedSearchGrant,
-) -> tuple[UUID, list[MemoryArea], str, UUID | None, datetime]:
-    return (
-        grant.owner_id,
-        sorted(grant.allowed_areas),
-        grant.scope_mode,
-        grant.active_character_id,
-        grant.as_of,
+class _PgInternalChar(UserDefinedType):
+    """PostgreSQL internal single-byte ``"char"`` used by ts_filter weights."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kwargs: object) -> str:
+        return '"char"'
+
+
+def _ts_filter_weight(weight: str):
+    return cast(
+        literal([weight], type_=ARRAY(Text)),
+        ARRAY(_PgInternalChar()),
     )
 
 
-def _document(row: asyncpg.Record) -> StoredKnowledgeDocument:
+def _resource_predicate(document_id, grant: ScopedSearchGrant):
+    if grant.allowed_document_ids is None:
+        return literal(True)
+    return document_id.in_(sorted(grant.allowed_document_ids))
+
+
+def _scope_predicate(table, grant: ScopedSearchGrant):
+    """Owner/area/scope/active predicate matching the previous _SCOPE string."""
+    return and_(
+        _resource_predicate(
+            table.c.id if "id" in table.c else table.c.document_id, grant
+        ),
+        table.c.owner_id == grant.owner_id,
+        table.c.area
+        == any_(
+            bindparam(
+                "allowed_areas", value=sorted(grant.allowed_areas), type_=ARRAY(Text)
+            )
+        ),
+        or_(
+            and_(
+                table.c.scope_kind == "owner_shared",
+                table.c.character_id.is_(None),
+                bindparam("scope_mode", value=grant.scope_mode) != "character_only",
+            ),
+            and_(
+                table.c.scope_kind == "character",
+                table.c.character_id
+                == cast(
+                    bindparam("character_id", value=grant.active_character_id),
+                    PG_UUID(as_uuid=True),
+                ),
+                bindparam("scope_mode", value=grant.scope_mode) != "shared_only",
+            ),
+        ),
+        table.c.status == "active",
+        table.c.deleted_at.is_(None),
+        or_(
+            table.c.expires_at.is_(None),
+            table.c.expires_at > bindparam("as_of", value=grant.as_of),
+        ),
+    )
+
+
+def _target_ids_expr(alias=None):
+    doc = alias if alias is not None else knowledge_document
+    return func.array(
+        select(knowledge_document_target.c.target_id)
+        .where(
+            knowledge_document_target.c.document_id == doc.c.id,
+            knowledge_document_target.c.owner_id == doc.c.owner_id,
+        )
+        .order_by(knowledge_document_target.c.target_id)
+        .scalar_subquery()
+    ).label("target_ids")
+
+
+def _document(row) -> StoredKnowledgeDocument:
     return StoredKnowledgeDocument.model_validate(
         {key: row[key] for key in StoredKnowledgeDocument.model_fields}
     )
 
 
-def _chunk_pair(row: asyncpg.Record) -> _ScopedChunk:
-    metadata = json.loads(row["chunk_metadata"])
+def _chunk_pair(row) -> _ScopedChunk:
+    metadata = row["chunk_metadata"]
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
     metadata["chunk_ciphertext"] = row["stored_chunk_ciphertext"]
     return _document(row), StoredKnowledgeChunk.model_validate(metadata)
 
@@ -138,12 +219,51 @@ def _tsvector(terms: TokenizedDocument) -> str:
     return " ".join(f"'{word}':{','.join(positions)}" for word, positions in escaped)
 
 
-class PostgresKnowledgeStore:
-    """Use the application PostgreSQL pool for knowledge operations."""
+def _document_columns(alias=None):
+    table = alias if alias is not None else knowledge_document
+    return [table.c[name] for name in _DOCUMENT_COLUMNS]
 
-    def __init__(self, pool: asyncpg.Pool, cipher: CipherProtocol) -> None:
-        self._pool = pool
+
+def _chunk_metadata_expr(alias=None):
+    c = alias if alias is not None else knowledge_chunk.c
+    return func.jsonb_build_object(
+        "id",
+        c.id,
+        "document_id",
+        c.document_id,
+        "ordinal",
+        c.ordinal,
+        "chunk_hash",
+        c.chunk_hash,
+        "token_estimate",
+        c.token_estimate,
+        "index_version",
+        c.index_version,
+        "key_version",
+        c.key_version,
+    ).label("chunk_metadata")
+
+
+class PostgresKnowledgeStore:
+    """Use the application PostgreSQL session factory for knowledge operations."""
+
+    def __init__(self, session_factory, cipher: CipherProtocol) -> None:
+        self._sessions = session_factory
         self._cipher = cipher
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
+        async with session_scope(self._sessions) as session:
+            yield session
+
+    async def _scoped_search_rows(
+        self,
+        session: AsyncSession,
+        statement,
+        params: dict[str, object],
+    ):
+        result = await session.execute(statement, params)
+        return result.mappings().all()
 
     async def search_fts(
         self,
@@ -151,24 +271,98 @@ class PostgresKnowledgeStore:
         tokenized_query: TokenizedQuery,
         limit: int,
     ) -> tuple[FtsCandidate, ...]:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session:
             if (
                 limit <= 0
                 or not grant.allowed_areas
                 or not tokenized_query.tsquery_expr
             ):
                 return ()
-            rows = await connection.fetch(
-                f"""WITH scoped AS MATERIALIZED (
-                        SELECT {_CANDIDATE}, tsv FROM v_active_fts_candidates WHERE {_SCOPE}
-                    ) SELECT {_CANDIDATE}, tsvector_to_array(tsv) AS lexemes,
-                             ts_rank_cd(tsv, to_tsquery('simple', $6)) AS fts_score
-                      FROM scoped WHERE tsv @@ to_tsquery('simple', $6)
-                      ORDER BY fts_score DESC, document_id, chunk_id LIMIT $7""",
-                *_grant_args(grant),
-                tokenized_query.tsquery_expr,
-                limit,
+            from pda_persistence.schema import metadata as _metadata
+
+            view = _metadata.tables["v_active_fts_candidates"]
+            tsquery = func.to_tsquery("simple", tokenized_query.tsquery_expr)
+            scoped = (
+                select(
+                    view.c.chunk_id,
+                    view.c.document_id,
+                    view.c.area,
+                    view.c.scope_kind,
+                    view.c.character_id,
+                    view.c.chunk_hash,
+                    view.c.token_estimate,
+                    view.c.updated_at,
+                    view.c.expires_at,
+                    view.c.confidence,
+                    view.c.pinned,
+                    view.c.tsv,
+                )
+                .where(
+                    _resource_predicate(view.c.document_id, grant),
+                    view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
+                    view.c.area
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
+                    ),
+                    or_(
+                        and_(
+                            view.c.scope_kind == "owner_shared",
+                            view.c.character_id.is_(None),
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
+                            != "character_only",
+                        ),
+                        and_(
+                            view.c.scope_kind == "character",
+                            view.c.character_id
+                            == cast(
+                                bindparam(
+                                    "character_id",
+                                    value=grant.active_character_id,
+                                ),
+                                PG_UUID(as_uuid=True),
+                            ),
+                            bindparam("scope_mode_character", value=grant.scope_mode)
+                            != "shared_only",
+                        ),
+                    ),
+                    or_(
+                        view.c.expires_at.is_(None),
+                        view.c.expires_at > bindparam("as_of", value=grant.as_of),
+                    ),
+                )
+                .cte("scoped")
+                .prefix_with("MATERIALIZED")
             )
+            fts_score = func.ts_rank_cd(scoped.c.tsv, tsquery).label("fts_score")
+            statement = (
+                select(
+                    scoped.c.chunk_id,
+                    scoped.c.document_id,
+                    scoped.c.area,
+                    scoped.c.scope_kind,
+                    scoped.c.character_id,
+                    scoped.c.chunk_hash,
+                    scoped.c.token_estimate,
+                    scoped.c.updated_at,
+                    scoped.c.expires_at,
+                    scoped.c.confidence,
+                    scoped.c.pinned,
+                    func.tsvector_to_array(scoped.c.tsv).label("lexemes"),
+                    fts_score,
+                )
+                .where(scoped.c.tsv.op("@@")(tsquery))
+                .order_by(
+                    fts_score.desc(),
+                    scoped.c.document_id,
+                    scoped.c.chunk_id,
+                )
+                .limit(limit)
+            )
+            rows = (await session.execute(statement)).mappings().all()
             candidates = []
             for rank, row in enumerate(rows, 1):
                 fields = dict(row)
@@ -186,33 +380,118 @@ class PostgresKnowledgeStore:
         dimensions: int,
         limit: int,
     ) -> tuple[VectorCandidate, ...]:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session:
             if limit <= 0 or not grant.allowed_areas:
                 return ()
             if not _valid_vector(query_vector, dimensions) or dimensions <= 0:
                 raise KnowledgeValidationError(
                     "Query vector has invalid dimensions or values"
                 )
-            rows = await connection.fetch(
-                f"""WITH scoped AS MATERIALIZED (
-                        SELECT {_CANDIDATE}, metric, embedding, space_id
-                        FROM v_active_vector_candidates
-                        WHERE {_SCOPE} AND space_id = $6 AND dimension = $7
-                    ) SELECT {_CANDIDATE}, space_id,
-                        CASE metric
-                            WHEN 'cosine' THEN
-                                CASE WHEN vector_norm(embedding) = 0 OR vector_norm($8::text::vector) = 0
-                                     THEN 1.0 ELSE embedding <=> $8::text::vector END
-                            WHEN 'l2' THEN embedding <-> $8::text::vector
-                            WHEN 'ip' THEN embedding <#> $8::text::vector
-                        END AS distance
-                      FROM scoped ORDER BY distance, document_id, chunk_id LIMIT $9""",
-                *_grant_args(grant),
-                space_id,
-                dimensions,
-                json.dumps(query_vector),
-                limit,
+            from pda_persistence.schema import metadata as _metadata
+
+            view = _metadata.tables["v_active_vector_candidates"]
+            scoped = (
+                select(
+                    view.c.chunk_id,
+                    view.c.document_id,
+                    view.c.area,
+                    view.c.scope_kind,
+                    view.c.character_id,
+                    view.c.chunk_hash,
+                    view.c.token_estimate,
+                    view.c.updated_at,
+                    view.c.expires_at,
+                    view.c.confidence,
+                    view.c.pinned,
+                    view.c.metric,
+                    view.c.embedding,
+                    view.c.space_id,
+                )
+                .where(
+                    _resource_predicate(view.c.document_id, grant),
+                    view.c.owner_id == bindparam("owner_id", value=grant.owner_id),
+                    view.c.area
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
+                    ),
+                    or_(
+                        and_(
+                            view.c.scope_kind == "owner_shared",
+                            view.c.character_id.is_(None),
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
+                            != "character_only",
+                        ),
+                        and_(
+                            view.c.scope_kind == "character",
+                            view.c.character_id
+                            == cast(
+                                bindparam(
+                                    "character_id",
+                                    value=grant.active_character_id,
+                                ),
+                                PG_UUID(as_uuid=True),
+                            ),
+                            bindparam("scope_mode_character", value=grant.scope_mode)
+                            != "shared_only",
+                        ),
+                    ),
+                    or_(
+                        view.c.expires_at.is_(None),
+                        view.c.expires_at > bindparam("as_of", value=grant.as_of),
+                    ),
+                    view.c.space_id == bindparam("space_id", value=space_id),
+                    view.c.dimension == bindparam("dimensions", value=dimensions),
+                )
+                .cte("scoped")
+                .prefix_with("MATERIALIZED")
             )
+            query_vec = cast(
+                bindparam("query_vector", value=json.dumps(query_vector)),
+                search_vector.c.embedding.type,
+            )
+            cosine = case(
+                (
+                    (func.vector_norm(scoped.c.embedding) == 0)
+                    | (func.vector_norm(query_vec) == 0),
+                    1.0,
+                ),
+                else_=scoped.c.embedding.op("<=>", return_type=Float)(query_vec),
+            )
+            l2 = scoped.c.embedding.op("<->", return_type=Float)(query_vec)
+            ip = scoped.c.embedding.op("<#>", return_type=Float)(query_vec)
+            distance = case(
+                (scoped.c.metric == "cosine", cosine),
+                (scoped.c.metric == "l2", l2),
+                (scoped.c.metric == "ip", ip),
+            ).label("distance")
+            statement = (
+                select(
+                    scoped.c.chunk_id,
+                    scoped.c.document_id,
+                    scoped.c.area,
+                    scoped.c.scope_kind,
+                    scoped.c.character_id,
+                    scoped.c.chunk_hash,
+                    scoped.c.token_estimate,
+                    scoped.c.updated_at,
+                    scoped.c.expires_at,
+                    scoped.c.confidence,
+                    scoped.c.pinned,
+                    scoped.c.space_id,
+                    distance,
+                )
+                .order_by(
+                    distance,
+                    scoped.c.document_id,
+                    scoped.c.chunk_id,
+                )
+                .limit(limit)
+            )
+            rows = (await session.execute(statement)).mappings().all()
             return tuple(
                 VectorCandidate(**dict(row), vector_rank=rank)
                 for rank, row in enumerate(rows, 1)
@@ -223,8 +502,8 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         document_id: UUID,
     ) -> StoredKnowledgeDocument:
-        async with self._pool.acquire() as connection:
-            return await _get_document(connection, owner_id, document_id)
+        async with self._connection() as session:
+            return await _get_document(session, owner_id, document_id)
 
     async def list_documents(
         self,
@@ -232,27 +511,82 @@ class PostgresKnowledgeStore:
         *,
         include_expired: bool = False,
     ) -> tuple[StoredKnowledgeDocument, ...]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                f"SELECT {_DOCUMENT} FROM knowledge_document d WHERE {_LIST_SCOPE} ORDER BY d.id",
-                *_grant_args(grant),
-                include_expired,
+        async with self._connection() as session:
+            conditions = [_scope_predicate(knowledge_document, grant)]
+            if include_expired:
+                conditions = [
+                    _resource_predicate(knowledge_document.c.id, grant),
+                    knowledge_document.c.owner_id
+                    == bindparam("owner_id", value=grant.owner_id),
+                    knowledge_document.c.area
+                    == any_(
+                        bindparam(
+                            "allowed_areas",
+                            value=sorted(grant.allowed_areas),
+                            type_=ARRAY(Text),
+                        )
+                    ),
+                    or_(
+                        and_(
+                            knowledge_document.c.scope_kind == "owner_shared",
+                            knowledge_document.c.character_id.is_(None),
+                            bindparam("scope_mode_shared", value=grant.scope_mode)
+                            != "character_only",
+                        ),
+                        and_(
+                            knowledge_document.c.scope_kind == "character",
+                            knowledge_document.c.character_id
+                            == cast(
+                                bindparam(
+                                    "character_id",
+                                    value=grant.active_character_id,
+                                ),
+                                PG_UUID(as_uuid=True),
+                            ),
+                            bindparam("scope_mode_character", value=grant.scope_mode)
+                            != "shared_only",
+                        ),
+                    ),
+                    knowledge_document.c.status == "active",
+                    knowledge_document.c.deleted_at.is_(None),
+                ]
+            statement = (
+                select(knowledge_document, _target_ids_expr())
+                .where(*conditions)
+                .order_by(knowledge_document.c.id)
             )
-            return tuple(map(_document, rows))
+            rows = (await session.execute(statement)).mappings().all()
+            return tuple(_document(row) for row in rows)
 
     async def list_chunks(
         self,
         owner_id: UUID,
         document_id: UUID,
     ) -> tuple[StoredKnowledgeChunk, ...]:
-        async with self._pool.acquire() as connection:
-            await _get_document(connection, owner_id, document_id)
-            rows = await connection.fetch(
-                """SELECT id, document_id, ordinal, chunk_hash, token_estimate, index_version,
-                          chunk_ciphertext, key_version
-                   FROM knowledge_chunk WHERE owner_id = $1 AND document_id = $2 ORDER BY ordinal""",
-                owner_id,
-                document_id,
+        async with self._connection() as session:
+            await _get_document(session, owner_id, document_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            knowledge_chunk.c.id,
+                            knowledge_chunk.c.document_id,
+                            knowledge_chunk.c.ordinal,
+                            knowledge_chunk.c.chunk_hash,
+                            knowledge_chunk.c.token_estimate,
+                            knowledge_chunk.c.index_version,
+                            knowledge_chunk.c.chunk_ciphertext,
+                            knowledge_chunk.c.key_version,
+                        )
+                        .where(
+                            knowledge_chunk.c.owner_id == owner_id,
+                            knowledge_chunk.c.document_id == document_id,
+                        )
+                        .order_by(knowledge_chunk.c.ordinal)
+                    )
+                )
+                .mappings()
+                .all()
             )
             return tuple(StoredKnowledgeChunk.model_validate(dict(row)) for row in rows)
 
@@ -261,15 +595,35 @@ class PostgresKnowledgeStore:
         grant: ScopedSearchGrant,
         chunk_id: UUID,
     ) -> _ScopedChunk | None:
-        async with self._pool.acquire() as connection:
-            row = await connection.fetchrow(
-                f"""SELECT {_DOCUMENT}, {_CHUNK}
-                    FROM (SELECT * FROM knowledge_document WHERE {_SCOPE}) d
-                    JOIN knowledge_chunk c ON c.document_id = d.id
-                    WHERE c.id = $6""",
-                *_grant_args(grant),
-                chunk_id,
+        async with self._connection() as session:
+            scoped = (
+                select(knowledge_document)
+                .where(_scope_predicate(knowledge_document, grant))
+                .cte("d")
             )
+            target_ids = func.array(
+                select(knowledge_document_target.c.target_id)
+                .where(
+                    knowledge_document_target.c.document_id == scoped.c.id,
+                    knowledge_document_target.c.owner_id == scoped.c.owner_id,
+                )
+                .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
+            ).label("target_ids")
+            statement = (
+                select(
+                    scoped,
+                    target_ids,
+                    _chunk_metadata_expr(),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
+                )
+                .join(
+                    knowledge_chunk,
+                    knowledge_chunk.c.document_id == scoped.c.id,
+                )
+                .where(knowledge_chunk.c.id == chunk_id)
+            )
+            row = (await session.execute(statement)).mappings().first()
             return _chunk_pair(row) if row else None
 
     async def get_scoped_terms(
@@ -277,15 +631,25 @@ class PostgresKnowledgeStore:
         grant: ScopedSearchGrant,
         chunk_id: UUID,
     ) -> TokenizedDocument | None:
-        async with self._pool.acquire() as connection:
-            row = await connection.fetchrow(
-                f"""SELECT tsvector_to_array(ts_filter(tsv, '{{A}}')) AS title,
-                           tsvector_to_array(ts_filter(tsv, '{{B}}')) AS tags,
-                           tsvector_to_array(ts_filter(tsv, '{{C}}')) AS body
-                    FROM v_active_fts_candidates WHERE {_SCOPE} AND chunk_id = $6""",
-                *_grant_args(grant),
-                chunk_id,
+        async with self._connection() as session:
+            from pda_persistence.schema import metadata as _metadata
+
+            view = _metadata.tables["v_active_fts_candidates"]
+            statement = select(
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("A"))
+                ).label("title"),
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("B"))
+                ).label("tags"),
+                func.tsvector_to_array(
+                    func.ts_filter(view.c.tsv, _ts_filter_weight("C"))
+                ).label("body"),
+            ).where(
+                _scope_predicate(view, grant),
+                view.c.chunk_id == chunk_id,
             )
+            row = (await session.execute(statement)).mappings().first()
             if row is None:
                 return None
             return TokenizedDocument(
@@ -305,17 +669,44 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         as_of: datetime,
     ) -> tuple[_ScopedChunk, ...]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                f"""SELECT {_DOCUMENT}, {_CHUNK}
-                    FROM knowledge_document d JOIN knowledge_chunk c ON c.document_id = d.id
-                    WHERE d.owner_id = $1 AND d.status = 'active' AND d.deleted_at IS NULL
-                        AND (d.expires_at IS NULL OR d.expires_at > $2)
-                    ORDER BY d.id, c.ordinal""",
-                owner_id,
-                as_of,
+        async with self._connection() as session:
+            target_ids = func.array(
+                select(knowledge_document_target.c.target_id)
+                .where(
+                    knowledge_document_target.c.document_id == knowledge_document.c.id,
+                    knowledge_document_target.c.owner_id
+                    == knowledge_document.c.owner_id,
+                )
+                .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
+            ).label("target_ids")
+            statement = (
+                select(
+                    knowledge_document,
+                    target_ids,
+                    _chunk_metadata_expr(),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
+                )
+                .join(
+                    knowledge_chunk,
+                    knowledge_chunk.c.document_id == knowledge_document.c.id,
+                )
+                .where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_document.c.status == "active",
+                    knowledge_document.c.deleted_at.is_(None),
+                    or_(
+                        knowledge_document.c.expires_at.is_(None),
+                        knowledge_document.c.expires_at > as_of,
+                    ),
+                )
+                .order_by(
+                    knowledge_document.c.id,
+                    knowledge_chunk.c.ordinal,
+                )
             )
-            return tuple(map(_chunk_pair, rows))
+            rows = (await session.execute(statement)).mappings().all()
+            return tuple(_chunk_pair(row) for row in rows)
 
     async def get_active_chunk(
         self,
@@ -323,16 +714,40 @@ class PostgresKnowledgeStore:
         chunk_id: UUID,
         as_of: datetime,
     ) -> _ScopedChunk | None:
-        async with self._pool.acquire() as connection:
-            row = await connection.fetchrow(
-                f"""SELECT {_DOCUMENT}, {_CHUNK}
-                    FROM knowledge_document d JOIN knowledge_chunk c ON c.document_id = d.id
-                    WHERE d.owner_id = $1 AND c.id = $2 AND d.status = 'active'
-                        AND d.deleted_at IS NULL AND (d.expires_at IS NULL OR d.expires_at > $3)""",
-                owner_id,
-                chunk_id,
-                as_of,
+        async with self._connection() as session:
+            target_ids = func.array(
+                select(knowledge_document_target.c.target_id)
+                .where(
+                    knowledge_document_target.c.document_id == knowledge_document.c.id,
+                    knowledge_document_target.c.owner_id
+                    == knowledge_document.c.owner_id,
+                )
+                .order_by(knowledge_document_target.c.target_id)
+                .scalar_subquery()
+            ).label("target_ids")
+            statement = (
+                select(
+                    knowledge_document,
+                    target_ids,
+                    _chunk_metadata_expr(),
+                    knowledge_chunk.c.chunk_ciphertext.label("stored_chunk_ciphertext"),
+                )
+                .join(
+                    knowledge_chunk,
+                    knowledge_chunk.c.document_id == knowledge_document.c.id,
+                )
+                .where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_chunk.c.id == chunk_id,
+                    knowledge_document.c.status == "active",
+                    knowledge_document.c.deleted_at.is_(None),
+                    or_(
+                        knowledge_document.c.expires_at.is_(None),
+                        knowledge_document.c.expires_at > as_of,
+                    ),
+                )
             )
+            row = (await session.execute(statement)).mappings().first()
             return _chunk_pair(row) if row else None
 
     async def save_document(
@@ -342,16 +757,26 @@ class PostgresKnowledgeStore:
         active_space_id: UUID | None,
         index: _IndexRows | None,
     ) -> None:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, document.owner_id)
-            old = await connection.fetchrow(
-                """SELECT owner_id, version, deleted_at, area, scope_kind, character_id,
-                          content_hash
-                   FROM knowledge_document WHERE id = $1 FOR UPDATE""",
-                document.id,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, document.owner_id)
+            old = (
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.owner_id,
+                            knowledge_document.c.version,
+                            knowledge_document.c.deleted_at,
+                            knowledge_document.c.area,
+                            knowledge_document.c.scope_kind,
+                            knowledge_document.c.character_id,
+                            knowledge_document.c.content_hash,
+                        )
+                        .where(knowledge_document.c.id == document.id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             if (old is None and expected_version is not None) or (
                 old is not None
@@ -366,130 +791,179 @@ class PostgresKnowledgeStore:
                 )
             ):
                 raise KnowledgeConflict("Document changed while indexing")
-            targets = await connection.fetch(
-                """SELECT id FROM target WHERE owner_id = $1 AND id = ANY($2::uuid[])
-                   AND status = 'active'""",
-                document.owner_id,
-                document.target_ids,
-            )
-            _validate_document(document, {row["id"] for row in targets})
-            space = await _active_space(connection, document.owner_id)
+            if document.target_ids:
+                targets = (
+                    (
+                        await session.execute(
+                            select(target.c.id).where(
+                                target.c.owner_id == document.owner_id,
+                                target.c.id.in_(list(document.target_ids)),
+                                target.c.status == "active",
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            else:
+                targets = []
+            _validate_document(document, set(targets))
+            space = await _active_space(session, document.owner_id)
             if index is not None and (space.id if space else None) != active_space_id:
                 raise KnowledgeConflict("Active embedding space changed while indexing")
 
-            placeholders = ", ".join(
-                f"${n}" for n in range(1, len(_DOCUMENT_COLUMNS) + 1)
-            )
-            assignments = ", ".join(
-                f"{column} = EXCLUDED.{column}" for column in _DOCUMENT_COLUMNS[2:]
-            )
             values = document.model_dump()
-            result = await connection.execute(
-                f"""INSERT INTO knowledge_document ({", ".join(_DOCUMENT_COLUMNS)})
-                    VALUES ({placeholders}) ON CONFLICT (id) DO UPDATE SET {assignments}
-                    WHERE knowledge_document.owner_id = EXCLUDED.owner_id
-                      AND knowledge_document.version = ${len(_DOCUMENT_COLUMNS) + 1}::bigint
-                      AND knowledge_document.deleted_at IS NULL""",
-                *(values[column] for column in _DOCUMENT_COLUMNS),
-                expected_version,
+            statement = insert(knowledge_document).values(
+                **{column: values[column] for column in _DOCUMENT_COLUMNS}
             )
-            if result != "INSERT 0 1":
+            excluded = statement.excluded
+            update_set = {column: excluded[column] for column in _DOCUMENT_COLUMNS[2:]}
+            statement = statement.on_conflict_do_update(
+                index_elements=["id"],
+                set_=update_set,
+                where=and_(
+                    knowledge_document.c.owner_id == excluded.owner_id,
+                    knowledge_document.c.version == expected_version,
+                    knowledge_document.c.deleted_at.is_(None),
+                ),
+            ).returning(knowledge_document.c.id)
+            result = await session.execute(statement)
+            if result.first() is None:
                 raise KnowledgeConflict("Document changed while indexing")
-            await connection.execute(
-                "DELETE FROM knowledge_document_target WHERE document_id = $1 AND owner_id = $2",
-                document.id,
-                document.owner_id,
+            await session.execute(
+                delete(knowledge_document_target).where(
+                    knowledge_document_target.c.document_id == document.id,
+                    knowledge_document_target.c.owner_id == document.owner_id,
+                )
             )
-            await connection.executemany(
-                """INSERT INTO knowledge_document_target (document_id, owner_id, target_id)
-                   VALUES ($1, $2, $3)""",
-                [
-                    (document.id, document.owner_id, target_id)
-                    for target_id in set(document.target_ids)
-                ],
-            )
+            target_ids = set(document.target_ids)
+            if target_ids:
+                await session.execute(
+                    knowledge_document_target.insert(),
+                    [
+                        {
+                            "document_id": document.id,
+                            "owner_id": document.owner_id,
+                            "target_id": target_id,
+                        }
+                        for target_id in target_ids
+                    ],
+                )
             if index is not None:
-                await _replace_index(connection, document, space, index)
+                await _replace_index(session, document, space, index)
 
     async def get_active_space(
         self,
         owner_id: UUID,
     ) -> EmbeddingSpace | None:
-        async with self._pool.acquire() as connection:
-            return await _active_space(connection, owner_id)
+        async with self._connection() as session:
+            return await _active_space(session, owner_id)
 
     async def create_embedding_space(
         self,
         space: EmbeddingSpace,
     ) -> EmbeddingSpace:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session, session.begin():
             if space.state != "building":
                 raise KnowledgeConflict(
                     "An embedding space must start in the building state"
                 )
-            async with connection.transaction():
-                await _lock_owner(connection, space.owner_id)
-                try:
-                    row = await connection.fetchrow(
-                        f"""INSERT INTO embedding_space
-                            (id, owner_id, provider_id, model, dimension, metric, space_version,
-                             index_version, state, indexed_chunks, total_chunks, created_at, updated_at)
-                            SELECT $1, $2, $3, $4, $5, $6, next_version, next_version,
-                                   'building', $7, $8, $9, $10
-                            FROM (SELECT coalesce(max(space_version), 0) + 1 AS next_version
-                                  FROM embedding_space WHERE owner_id = $2) versions
-                            RETURNING {_SPACE}""",
-                        space.id,
-                        space.owner_id,
-                        space.provider_id,
-                        space.model,
-                        space.dimensions,
-                        space.metric,
-                        space.indexed_chunks,
-                        space.total_chunks,
-                        space.created_at,
-                        space.updated_at,
-                    )
-                except asyncpg.UniqueViolationError as error:
+            await _lock_owner(session, space.owner_id)
+            versions = (
+                select(
+                    (
+                        func.coalesce(func.max(embedding_space.c.space_version), 0) + 1
+                    ).label("next_version")
+                )
+                .where(embedding_space.c.owner_id == space.owner_id)
+                .cte("versions")
+            )
+            statement = (
+                insert(embedding_space)
+                .from_select(
+                    [
+                        "id",
+                        "owner_id",
+                        "provider_id",
+                        "model",
+                        "dimension",
+                        "metric",
+                        "space_version",
+                        "index_version",
+                        "state",
+                        "indexed_chunks",
+                        "total_chunks",
+                        "created_at",
+                        "updated_at",
+                    ],
+                    select(
+                        literal(space.id, type_=PG_UUID(as_uuid=True)),
+                        literal(space.owner_id, type_=PG_UUID(as_uuid=True)),
+                        literal(space.provider_id),
+                        literal(space.model),
+                        literal(space.dimensions),
+                        literal(space.metric),
+                        versions.c.next_version,
+                        versions.c.next_version,
+                        literal("building"),
+                        literal(space.indexed_chunks),
+                        literal(space.total_chunks),
+                        literal(space.created_at),
+                        literal(space.updated_at),
+                    ).select_from(versions),
+                )
+                .returning(embedding_space)
+            )
+            try:
+                row = (await session.execute(statement)).mappings().first()
+            except SQLAlchemyError as exc:
+                if is_unique_violation(exc):
                     raise KnowledgeConflict(
                         "An embedding build is already in progress or invalid"
-                    ) from error
-                return EmbeddingSpace.model_validate(dict(row))
+                    ) from exc
+                raise
+            return _space_from_row(row)
 
     async def update_embedding_space(
         self,
         space: EmbeddingSpace,
     ) -> EmbeddingSpace:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session, session.begin():
             if space.state not in ("building", "failed"):
                 raise EmbeddingSpaceSwitchError("Embedding space transition is invalid")
-            async with connection.transaction():
-                await _lock_owner(connection, space.owner_id)
-                row = await connection.fetchrow(
-                    f"""UPDATE embedding_space
-                        SET state = $3, indexed_chunks = $4, total_chunks = $5,
-                            last_error = $6, updated_at = $7
-                        WHERE owner_id = $1 AND id = $2 AND state = 'building'
-                        RETURNING {_SPACE}""",
-                    space.owner_id,
-                    space.id,
-                    space.state,
-                    space.indexed_chunks,
-                    space.total_chunks,
-                    space.last_error,
-                    space.updated_at,
+            await _lock_owner(session, space.owner_id)
+            row = (
+                (
+                    await session.execute(
+                        update(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == space.owner_id,
+                            embedding_space.c.id == space.id,
+                            embedding_space.c.state == "building",
+                        )
+                        .values(
+                            state=space.state,
+                            indexed_chunks=space.indexed_chunks,
+                            total_chunks=space.total_chunks,
+                            last_error=space.last_error,
+                            updated_at=space.updated_at,
+                        )
+                        .returning(embedding_space)
+                    )
                 )
-                if row is None:
-                    raise EmbeddingSpaceSwitchError(
-                        "Embedding space transition is invalid"
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise EmbeddingSpaceSwitchError("Embedding space transition is invalid")
+            if space.state == "failed":
+                await session.execute(
+                    delete(search_vector).where(
+                        search_vector.c.owner_id == space.owner_id,
+                        search_vector.c.space_id == space.id,
                     )
-                if space.state == "failed":
-                    await connection.execute(
-                        "DELETE FROM search_vector WHERE owner_id = $1 AND space_id = $2",
-                        space.owner_id,
-                        space.id,
-                    )
-                return EmbeddingSpace.model_validate(dict(row))
+                )
+            return _space_from_row(row)
 
     async def switch_active_space_atomic(
         self,
@@ -497,16 +971,24 @@ class PostgresKnowledgeStore:
         space_id: UUID,
         as_of: datetime,
     ) -> EmbeddingSpace:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, owner_id)
-            spaces = await connection.fetch(
-                """SELECT id, state FROM embedding_space
-                   WHERE owner_id = $1 AND (id = $2 OR state = 'active') FOR UPDATE""",
-                owner_id,
-                space_id,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, owner_id)
+            spaces = (
+                (
+                    await session.execute(
+                        select(embedding_space.c.id, embedding_space.c.state)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            or_(
+                                embedding_space.c.id == space_id,
+                                embedding_space.c.state == "active",
+                            ),
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .all()
             )
             if not any(
                 row["id"] == space_id and row["state"] == "building" for row in spaces
@@ -514,33 +996,73 @@ class PostgresKnowledgeStore:
                 raise EmbeddingSpaceSwitchError(
                     "Embedding space is not eligible for activation"
                 )
-            counts = await connection.fetchrow(
-                """SELECT count(*) AS total, count(v.chunk_id) AS indexed
-                   FROM knowledge_document d JOIN knowledge_chunk c ON c.document_id = d.id
-                   LEFT JOIN search_vector v ON (v.area, v.chunk_id, v.space_id) = (c.area, c.id, $2)
-                   WHERE d.owner_id = $1 AND d.status = 'active' AND d.deleted_at IS NULL
-                     AND (d.expires_at IS NULL OR d.expires_at > $3)""",
-                owner_id,
-                space_id,
-                as_of,
+            counts = (
+                (
+                    await session.execute(
+                        select(
+                            func.count().label("total"),
+                            func.count(search_vector.c.chunk_id).label("indexed"),
+                        )
+                        .select_from(knowledge_document)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == knowledge_document.c.id,
+                        )
+                        .outerjoin(
+                            search_vector,
+                            and_(
+                                search_vector.c.area == knowledge_chunk.c.area,
+                                search_vector.c.chunk_id == knowledge_chunk.c.id,
+                                search_vector.c.space_id == space_id,
+                            ),
+                        )
+                        .where(
+                            knowledge_document.c.owner_id == owner_id,
+                            knowledge_document.c.status == "active",
+                            knowledge_document.c.deleted_at.is_(None),
+                            or_(
+                                knowledge_document.c.expires_at.is_(None),
+                                knowledge_document.c.expires_at > as_of,
+                            ),
+                        )
+                    )
+                )
+                .mappings()
+                .first()
             )
+            assert counts is not None
             if counts["total"] != counts["indexed"]:
                 raise EmbeddingSpacePendingChunks("Embedding space has pending chunks")
-            await connection.execute(
-                "UPDATE embedding_space SET state = 'retired', updated_at = $2 WHERE owner_id = $1 AND state = 'active'",
-                owner_id,
-                as_of,
+            await session.execute(
+                update(embedding_space)
+                .where(
+                    embedding_space.c.owner_id == owner_id,
+                    embedding_space.c.state == "active",
+                )
+                .values(state="retired", updated_at=as_of)
             )
-            row = await connection.fetchrow(
-                f"""UPDATE embedding_space SET state = 'active', activated_at = $3, updated_at = $3,
-                                              total_chunks = $4, indexed_chunks = $4
-                    WHERE owner_id = $1 AND id = $2 RETURNING {_SPACE}""",
-                owner_id,
-                space_id,
-                as_of,
-                counts["total"],
+            row = (
+                (
+                    await session.execute(
+                        update(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            embedding_space.c.id == space_id,
+                        )
+                        .values(
+                            state="active",
+                            activated_at=as_of,
+                            updated_at=as_of,
+                            total_chunks=counts["total"],
+                            indexed_chunks=counts["total"],
+                        )
+                        .returning(embedding_space)
+                    )
+                )
+                .mappings()
+                .first()
             )
-            return EmbeddingSpace.model_validate(dict(row))
+            return _space_from_row(row)
 
     async def get_vector(
         self,
@@ -548,14 +1070,16 @@ class PostgresKnowledgeStore:
         space_id: UUID,
         chunk_id: UUID,
     ) -> Vector | None:
-        async with self._pool.acquire() as connection:
-            vector = await connection.fetchval(
-                "SELECT embedding::text FROM search_vector WHERE area = $1 AND space_id = $2 AND chunk_id = $3",
-                area,
-                space_id,
-                chunk_id,
+        async with self._connection() as session:
+            raw = await session.execute(
+                select(cast(search_vector.c.embedding, Text)).where(
+                    search_vector.c.area == area,
+                    search_vector.c.space_id == space_id,
+                    search_vector.c.chunk_id == chunk_id,
+                )
             )
-            return tuple(json.loads(vector)) if vector is not None else None
+            vector = raw.scalar_one_or_none()
+            return tuple(json.loads(str(vector))) if vector is not None else None
 
     async def upsert_vectors(
         self,
@@ -563,35 +1087,65 @@ class PostgresKnowledgeStore:
         space_id: UUID,
         vectors: dict[UUID, Vector],
     ) -> None:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, owner_id)
-            row = await connection.fetchrow(
-                f"SELECT {_SPACE} FROM embedding_space WHERE owner_id = $1 AND id = $2 AND state = 'building' FOR UPDATE",
-                owner_id,
-                space_id,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, owner_id)
+            row = (
+                (
+                    await session.execute(
+                        select(embedding_space)
+                        .where(
+                            embedding_space.c.owner_id == owner_id,
+                            embedding_space.c.id == space_id,
+                            embedding_space.c.state == "building",
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             if row is None:
                 raise EmbeddingSpaceSwitchError("Embedding space is not building")
-            space = EmbeddingSpace.model_validate(dict(row))
-            await _write_vectors(connection, space, vectors)
+            space = _space_from_row(row)
+            await _write_vectors(session, space, vectors)
 
     async def get_index_lag(
         self,
         grant: ScopedSearchGrant,
         space_id: UUID | None,
     ) -> IndexLagStatus:
-        async with self._pool.acquire() as connection:
-            row = await connection.fetchrow(
-                f"""SELECT count(*) AS total, count(v.chunk_id) AS indexed
-                    FROM (SELECT * FROM knowledge_document WHERE {_SCOPE}) d
-                    JOIN knowledge_chunk c ON c.document_id = d.id
-                    LEFT JOIN search_vector v ON (v.area, v.chunk_id, v.space_id) = (c.area, c.id, $6)""",
-                *_grant_args(grant),
-                space_id,
+        async with self._connection() as session:
+            scoped = (
+                select(knowledge_document)
+                .where(_scope_predicate(knowledge_document, grant))
+                .cte("d")
             )
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            func.count().label("total"),
+                            func.count(search_vector.c.chunk_id).label("indexed"),
+                        )
+                        .select_from(scoped)
+                        .join(
+                            knowledge_chunk,
+                            knowledge_chunk.c.document_id == scoped.c.id,
+                        )
+                        .outerjoin(
+                            search_vector,
+                            and_(
+                                search_vector.c.area == knowledge_chunk.c.area,
+                                search_vector.c.chunk_id == knowledge_chunk.c.id,
+                                search_vector.c.space_id == space_id,
+                            ),
+                        )
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            assert row is not None
             return IndexLagStatus(
                 space_id=space_id,
                 indexed_chunks=row["indexed"],
@@ -604,16 +1158,29 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         document_id: UUID,
         expected_version: int | None = None,
+        *,
+        trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, owner_id)
-            row = await connection.fetchrow(
-                "SELECT version, scope_kind, character_id, deleted_at FROM knowledge_document WHERE owner_id = $1 AND id = $2 FOR UPDATE",
-                owner_id,
-                document_id,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, owner_id)
+            row = (
+                (
+                    await session.execute(
+                        select(
+                            knowledge_document.c.version,
+                            knowledge_document.c.scope_kind,
+                            knowledge_document.c.character_id,
+                            knowledge_document.c.deleted_at,
+                        )
+                        .where(
+                            knowledge_document.c.owner_id == owner_id,
+                            knowledge_document.c.id == document_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             if row is None:
                 raise KnowledgeMissing("Knowledge document not found")
@@ -622,49 +1189,73 @@ class PostgresKnowledgeStore:
                 raise KnowledgeConflict("Document version changed")
             if row["deleted_at"] is not None:
                 return await _get_tombstone(
-                    connection, owner_id, "knowledge_document", document_id
+                    session, owner_id, "knowledge_document", document_id
                 )
-            deleted_at = await connection.fetchval("SELECT now()")
+            deleted_at = await session.scalar(select(func.now()))
+            assert deleted_at is not None
             version = row["version"] + 1
-            chunks = await connection.fetch(
-                "DELETE FROM knowledge_chunk WHERE owner_id = $1 AND document_id = $2 RETURNING id",
-                owner_id,
-                document_id,
+            chunks = (
+                (
+                    await session.execute(
+                        delete(knowledge_chunk)
+                        .where(
+                            knowledge_chunk.c.owner_id == owner_id,
+                            knowledge_chunk.c.document_id == document_id,
+                        )
+                        .returning(knowledge_chunk.c.id)
+                    )
+                )
+                .scalars()
+                .all()
             )
-            for chunk in chunks:
+            for chunk_id in chunks:
                 await _record_deletion(
-                    connection,
+                    session,
                     owner_id,
                     "knowledge_chunk",
-                    chunk["id"],
+                    chunk_id,
                     row["scope_kind"],
                     row["character_id"],
                     version,
                     deleted_at,
+                    trace_id=trace_id,
                 )
-            await connection.execute(
-                "DELETE FROM knowledge_conflict_link WHERE owner_id = $1 AND $2 IN (from_document_id, to_document_id)",
-                owner_id,
-                document_id,
+            await session.execute(
+                delete(knowledge_conflict_link).where(
+                    knowledge_conflict_link.c.owner_id == owner_id,
+                    or_(
+                        knowledge_conflict_link.c.from_document_id == document_id,
+                        knowledge_conflict_link.c.to_document_id == document_id,
+                    ),
+                )
             )
-            await connection.execute(
-                "DELETE FROM knowledge_document_target WHERE owner_id = $1 AND document_id = $2",
-                owner_id,
-                document_id,
+            await session.execute(
+                delete(knowledge_document_target).where(
+                    knowledge_document_target.c.owner_id == owner_id,
+                    knowledge_document_target.c.document_id == document_id,
+                )
             )
-            await connection.execute(
-                """UPDATE knowledge_document
-                   SET title_ciphertext = ''::bytea, body_ciphertext = ''::bytea,
-                       citation_ciphertext = ''::bytea, content_hash = '', fts_indexed_hash = NULL,
-                       origin_ref = '{}', status = 'deleted', deleted_at = now(),
-                       updated_at = now(), version = $3
-                   WHERE owner_id = $1 AND id = $2""",
-                owner_id,
-                document_id,
-                version,
+            await session.execute(
+                update(knowledge_document)
+                .where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_document.c.id == document_id,
+                )
+                .values(
+                    title_ciphertext=b"",
+                    body_ciphertext=b"",
+                    citation_ciphertext=b"",
+                    content_hash="",
+                    fts_indexed_hash=None,
+                    origin_ref=[],
+                    status="deleted",
+                    deleted_at=func.now(),
+                    updated_at=func.now(),
+                    version=version,
+                )
             )
             return await _record_deletion(
-                connection,
+                session,
                 owner_id,
                 "knowledge_document",
                 document_id,
@@ -672,6 +1263,7 @@ class PostgresKnowledgeStore:
                 row["character_id"],
                 version,
                 deleted_at,
+                trace_id=trace_id,
             )
 
     async def create_target(
@@ -679,30 +1271,40 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         data: TargetInput,
     ) -> TargetRecord:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session, session.begin():
             target_id = uuid4()
             ciphertext, key_version = self._cipher.encrypt(
                 data.description,
                 _infrastructure_aad("target.notes", owner_id, target_id),
             )
             try:
-                row = await connection.fetchrow(
-                    """INSERT INTO target (id, owner_id, slug, kind, notes_ciphertext, key_version)
-                       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *""",
-                    target_id,
-                    owner_id,
-                    data.name,
-                    data.kind,
-                    ciphertext,
-                    key_version,
+                row = (
+                    (
+                        await session.execute(
+                            target.insert()
+                            .values(
+                                id=target_id,
+                                owner_id=owner_id,
+                                slug=data.name,
+                                kind=data.kind,
+                                notes_ciphertext=ciphertext,
+                                key_version=key_version,
+                            )
+                            .returning(target)
+                        )
+                    )
+                    .mappings()
+                    .first()
                 )
-            except asyncpg.UniqueViolationError as error:
-                raise KnowledgeConflict(
-                    "An active target already has this name"
-                ) from error
+            except SQLAlchemyError as exc:
+                if is_unique_violation(exc):
+                    raise KnowledgeConflict(
+                        "An active target already has this name"
+                    ) from exc
+                raise
             return self._target(row)
 
-    def _target(self, row: asyncpg.Record) -> TargetRecord:
+    def _target(self, row) -> TargetRecord:
         return TargetRecord(
             id=row["id"],
             owner_id=row["owner_id"],
@@ -720,56 +1322,97 @@ class PostgresKnowledgeStore:
         self,
         owner_id: UUID,
     ) -> tuple[TargetRecord, ...]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                "SELECT * FROM target WHERE owner_id = $1 AND status = 'active' ORDER BY created_at, id",
-                owner_id,
+        async with self._connection() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(target)
+                        .where(
+                            target.c.owner_id == owner_id,
+                            target.c.status == "active",
+                        )
+                        .order_by(target.c.created_at, target.c.id)
+                    )
+                )
+                .mappings()
+                .all()
             )
-            return tuple(map(self._target, rows))
+            return tuple(self._target(row) for row in rows)
 
     async def delete_target(
         self,
         owner_id: UUID,
         target_id: UUID,
+        *,
+        trace_id: UUID | None = None,
     ) -> KnowledgeTombstone:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, owner_id)
-            row = await connection.fetchrow(
-                "SELECT version, deleted_at FROM target WHERE owner_id = $1 AND id = $2 FOR UPDATE",
-                owner_id,
-                target_id,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, owner_id)
+            row = (
+                (
+                    await session.execute(
+                        select(target.c.version, target.c.deleted_at)
+                        .where(
+                            target.c.owner_id == owner_id,
+                            target.c.id == target_id,
+                        )
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             if row is None:
                 raise KnowledgeMissing("Infrastructure target not found")
             if row["deleted_at"] is not None:
-                return await _get_tombstone(connection, owner_id, "target", target_id)
-            deleted_at = await connection.fetchval(
-                """UPDATE target SET status = 'deleted', deleted_at = now(), notes_ciphertext = NULL,
-                          key_version = NULL, slug = id::text
-                   WHERE owner_id = $1 AND id = $2 RETURNING deleted_at""",
-                owner_id,
-                target_id,
+                return await _get_tombstone(session, owner_id, "target", target_id)
+            deleted_at = await session.scalar(
+                update(target)
+                .where(
+                    target.c.owner_id == owner_id,
+                    target.c.id == target_id,
+                )
+                .values(
+                    status="deleted",
+                    deleted_at=func.now(),
+                    notes_ciphertext=None,
+                    key_version=None,
+                    slug=cast(target.c.id, String),
+                )
+                .returning(target.c.deleted_at)
             )
-            await connection.execute(
-                "DELETE FROM target_dependency WHERE owner_id = $1 AND $2 IN (from_target_id, to_target_id)",
-                owner_id,
-                target_id,
+            assert deleted_at is not None
+            await session.execute(
+                delete(target_dependency).where(
+                    target_dependency.c.owner_id == owner_id,
+                    or_(
+                        target_dependency.c.from_target_id == target_id,
+                        target_dependency.c.to_target_id == target_id,
+                    ),
+                )
             )
-            await connection.execute(
-                """WITH removed AS (
-                       DELETE FROM knowledge_document_target WHERE owner_id = $1 AND target_id = $2
-                       RETURNING document_id
-                   )
-                   UPDATE knowledge_document SET version = version + 1, updated_at = now()
-                   WHERE owner_id = $1 AND id IN (SELECT document_id FROM removed)""",
-                owner_id,
-                target_id,
+            removed = (
+                delete(knowledge_document_target)
+                .where(
+                    knowledge_document_target.c.owner_id == owner_id,
+                    knowledge_document_target.c.target_id == target_id,
+                )
+                .returning(knowledge_document_target.c.document_id)
+                .cte("removed")
+            )
+            await session.execute(
+                update(knowledge_document)
+                .where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_document.c.id.in_(select(removed.c.document_id)),
+                )
+                .values(
+                    version=knowledge_document.c.version + 1,
+                    updated_at=func.now(),
+                )
             )
             return await _record_deletion(
-                connection,
+                session,
                 owner_id,
                 "target",
                 target_id,
@@ -777,6 +1420,7 @@ class PostgresKnowledgeStore:
                 None,
                 row["version"],
                 deleted_at,
+                trace_id=trace_id,
             )
 
     async def create_target_dependency(
@@ -784,27 +1428,60 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         data: TargetDependencyInput,
     ) -> TargetDependency:
-        async with (
-            self._pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await _lock_owner(connection, owner_id)
-            row = await connection.fetchrow(
-                """INSERT INTO target_dependency
-                       (id, owner_id, from_target_id, to_target_id, dependency_kind)
-                   SELECT $1, $2, $3, $4, $5
-                   WHERE (SELECT count(*) FROM target WHERE owner_id = $2
-                          AND id IN ($3, $4) AND status = 'active') = 2
-                   ON CONFLICT (owner_id, from_target_id, to_target_id, dependency_kind)
-                   DO UPDATE SET dependency_kind = EXCLUDED.dependency_kind
-                   RETURNING id, owner_id, from_target_id, to_target_id,
-                             dependency_kind AS kind, created_at""",
-                uuid4(),
-                owner_id,
-                data.from_target_id,
-                data.to_target_id,
-                data.kind,
+        async with self._connection() as session, session.begin():
+            await _lock_owner(session, owner_id)
+            active_count = (
+                select(func.count())
+                .select_from(target)
+                .where(
+                    target.c.owner_id == owner_id,
+                    target.c.id.in_([data.from_target_id, data.to_target_id]),
+                    target.c.status == "active",
+                )
+                .scalar_subquery()
             )
+            guard = (
+                select(
+                    literal(uuid4(), type_=PG_UUID(as_uuid=True)),
+                    literal(owner_id, type_=PG_UUID(as_uuid=True)),
+                    literal(data.from_target_id, type_=PG_UUID(as_uuid=True)),
+                    literal(data.to_target_id, type_=PG_UUID(as_uuid=True)),
+                    literal(data.kind),
+                )
+                .where(active_count == 2)
+                .cte("guard")
+            )
+            statement = (
+                insert(target_dependency)
+                .from_select(
+                    [
+                        "id",
+                        "owner_id",
+                        "from_target_id",
+                        "to_target_id",
+                        "dependency_kind",
+                    ],
+                    select(guard),
+                )
+                .on_conflict_do_update(
+                    index_elements=[
+                        "owner_id",
+                        "from_target_id",
+                        "to_target_id",
+                        "dependency_kind",
+                    ],
+                    set_={"dependency_kind": target_dependency.c.dependency_kind},
+                )
+                .returning(
+                    target_dependency.c.id,
+                    target_dependency.c.owner_id,
+                    target_dependency.c.from_target_id,
+                    target_dependency.c.to_target_id,
+                    target_dependency.c.dependency_kind.label("kind"),
+                    target_dependency.c.created_at,
+                )
+            )
+            row = (await session.execute(statement)).mappings().first()
             if row is None:
                 raise KnowledgeMissing("Infrastructure target not found")
             return TargetDependency.model_validate(dict(row))
@@ -814,14 +1491,34 @@ class PostgresKnowledgeStore:
         owner_id: UUID,
         target_ids: Iterable[UUID],
     ) -> tuple[TargetDependency, ...]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                """SELECT id, owner_id, from_target_id, to_target_id, dependency_kind AS kind, created_at
-                   FROM target_dependency WHERE owner_id = $1
-                     AND (from_target_id = ANY($2::uuid[]) OR to_target_id = ANY($2::uuid[]))
-                   ORDER BY created_at, id""",
-                owner_id,
-                list(target_ids),
+        async with self._connection() as session:
+            ids = list(target_ids)
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            target_dependency.c.id,
+                            target_dependency.c.owner_id,
+                            target_dependency.c.from_target_id,
+                            target_dependency.c.to_target_id,
+                            target_dependency.c.dependency_kind.label("kind"),
+                            target_dependency.c.created_at,
+                        )
+                        .where(
+                            target_dependency.c.owner_id == owner_id,
+                            or_(
+                                target_dependency.c.from_target_id.in_(ids),
+                                target_dependency.c.to_target_id.in_(ids),
+                            ),
+                        )
+                        .order_by(
+                            target_dependency.c.created_at,
+                            target_dependency.c.id,
+                        )
+                    )
+                )
+                .mappings()
+                .all()
             )
             return tuple(TargetDependency.model_validate(dict(row)) for row in rows)
 
@@ -830,16 +1527,43 @@ class PostgresKnowledgeStore:
         grant: ScopedSearchGrant,
         document_ids: Iterable[UUID],
     ) -> dict[UUID, tuple[TargetRecord, ...]]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                f"""SELECT d.id AS document_id, t.*
-                    FROM (SELECT id FROM knowledge_document WHERE {_SCOPE} AND area = 'infrastructure'
-                          AND id = ANY($6::uuid[])) d
-                    LEFT JOIN knowledge_document_target l ON l.document_id = d.id
-                    LEFT JOIN target t ON t.id = l.target_id AND t.owner_id = l.owner_id AND t.status = 'active'
-                    ORDER BY d.id, t.id""",
-                *_grant_args(grant),
-                list(document_ids),
+        async with self._connection() as session:
+            ids = list(document_ids)
+            scoped = (
+                select(knowledge_document.c.id)
+                .where(
+                    _scope_predicate(knowledge_document, grant),
+                    knowledge_document.c.area == "infrastructure",
+                    knowledge_document.c.id.in_(ids),
+                )
+                .cte("d")
+            )
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            scoped.c.id.label("document_id"),
+                            target,
+                        )
+                        .select_from(scoped)
+                        .outerjoin(
+                            knowledge_document_target,
+                            knowledge_document_target.c.document_id == scoped.c.id,
+                        )
+                        .outerjoin(
+                            target,
+                            and_(
+                                target.c.id == knowledge_document_target.c.target_id,
+                                target.c.owner_id
+                                == knowledge_document_target.c.owner_id,
+                                target.c.status == "active",
+                            ),
+                        )
+                        .order_by(scoped.c.id, target.c.id)
+                    )
+                )
+                .mappings()
+                .all()
             )
             targets: dict[UUID, list[TargetRecord]] = {}
             for row in rows:
@@ -852,38 +1576,42 @@ class PostgresKnowledgeStore:
         self,
         link: KnowledgeConflictLink,
     ) -> KnowledgeConflictLink:
-        async with self._pool.acquire() as connection:
+        async with self._connection() as session, session.begin():
             if link.from_document_id == link.to_document_id:
                 raise KnowledgeValidationError("A conflict requires distinct documents")
             ciphertext, key_version = self._cipher.encrypt(
                 link.note, _conflict_aad(link.owner_id, link.id)
             )
-            async with connection.transaction():
-                await _lock_owner(connection, link.owner_id)
-                await _get_document(connection, link.owner_id, link.from_document_id)
-                await _get_document(connection, link.owner_id, link.to_document_id)
-                result = await connection.execute(
-                    """INSERT INTO knowledge_conflict_link
-                           (id, owner_id, from_document_id, to_document_id, kind, resolution_state,
-                            note_ciphertext, key_version, created_at)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                       ON CONFLICT (id) DO UPDATE SET from_document_id = EXCLUDED.from_document_id,
-                           to_document_id = EXCLUDED.to_document_id, kind = EXCLUDED.kind,
-                           resolution_state = EXCLUDED.resolution_state, note_ciphertext = EXCLUDED.note_ciphertext,
-                           key_version = EXCLUDED.key_version, created_at = EXCLUDED.created_at
-                       WHERE knowledge_conflict_link.owner_id = EXCLUDED.owner_id""",
-                    link.id,
-                    link.owner_id,
-                    link.from_document_id,
-                    link.to_document_id,
-                    link.kind,
-                    link.resolution_state,
-                    ciphertext,
-                    key_version,
-                    link.created_at,
-                )
-                if result != "INSERT 0 1":
-                    raise KnowledgeMissing("Knowledge conflict not found")
+            await _lock_owner(session, link.owner_id)
+            await _get_document(session, link.owner_id, link.from_document_id)
+            await _get_document(session, link.owner_id, link.to_document_id)
+            statement = insert(knowledge_conflict_link).values(
+                id=link.id,
+                owner_id=link.owner_id,
+                from_document_id=link.from_document_id,
+                to_document_id=link.to_document_id,
+                kind=link.kind,
+                resolution_state=link.resolution_state,
+                note_ciphertext=ciphertext,
+                key_version=key_version,
+                created_at=link.created_at,
+            )
+            excluded = statement.excluded
+            statement = statement.on_conflict_do_update(
+                index_elements=["id"],
+                set_={
+                    "from_document_id": excluded.from_document_id,
+                    "to_document_id": excluded.to_document_id,
+                    "kind": excluded.kind,
+                    "resolution_state": excluded.resolution_state,
+                    "note_ciphertext": excluded.note_ciphertext,
+                    "key_version": excluded.key_version,
+                    "created_at": excluded.created_at,
+                },
+                where=knowledge_conflict_link.c.owner_id == excluded.owner_id,
+            ).returning(knowledge_conflict_link.c.id)
+            if (await session.execute(statement)).first() is None:
+                raise KnowledgeMissing("Knowledge conflict not found")
             return link
 
     async def list_conflicts_for_documents(
@@ -891,17 +1619,46 @@ class PostgresKnowledgeStore:
         grant: ScopedSearchGrant,
         document_ids: Iterable[UUID],
     ) -> tuple[KnowledgeConflictLink, ...]:
-        async with self._pool.acquire() as connection:
-            rows = await connection.fetch(
-                f"""WITH scoped AS (SELECT id FROM knowledge_document WHERE {_SCOPE})
-                    SELECT l.* FROM knowledge_conflict_link l
-                    JOIN scoped a ON a.id = l.from_document_id
-                    JOIN scoped b ON b.id = l.to_document_id
-                    WHERE l.owner_id = $1 AND (l.from_document_id = ANY($6::uuid[])
-                                               OR l.to_document_id = ANY($6::uuid[]))
-                    ORDER BY l.created_at, l.id""",
-                *_grant_args(grant),
-                list(document_ids),
+        async with self._connection() as session:
+            ids = list(document_ids)
+            scoped = (
+                select(knowledge_document.c.id)
+                .where(_scope_predicate(knowledge_document, grant))
+                .cte("scoped")
+            )
+            scoped_a = scoped.alias("a")
+            scoped_b = scoped.alias("b")
+            link = knowledge_conflict_link
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            link.c.id,
+                            link.c.owner_id,
+                            link.c.from_document_id,
+                            link.c.to_document_id,
+                            link.c.kind,
+                            link.c.resolution_state,
+                            link.c.note_ciphertext,
+                            link.c.key_version,
+                            link.c.created_at,
+                        )
+                        .select_from(link)
+                        .join(scoped_a, scoped_a.c.id == link.c.from_document_id)
+                        .join(scoped_b, scoped_b.c.id == link.c.to_document_id)
+                        .where(
+                            link.c.owner_id
+                            == bindparam("link_owner_id", value=grant.owner_id),
+                            or_(
+                                link.c.from_document_id.in_(ids),
+                                link.c.to_document_id.in_(ids),
+                            ),
+                        )
+                        .order_by(link.c.created_at, link.c.id)
+                    )
+                )
+                .mappings()
+                .all()
             )
             links = []
             for row in rows:
@@ -909,137 +1666,187 @@ class PostgresKnowledgeStore:
                 ciphertext = values.pop("note_ciphertext")
                 key_version = values.pop("key_version")
                 values["note"] = self._cipher.decrypt(
-                    ciphertext, key_version, _conflict_aad(row["owner_id"], row["id"])
+                    ciphertext,
+                    key_version,
+                    _conflict_aad(row["owner_id"], row["id"]),
                 )
                 links.append(KnowledgeConflictLink.model_validate(values))
             return tuple(links)
 
 
-async def _lock_owner(connection: asyncpg.Connection, owner_id: UUID) -> None:
+async def _lock_owner(session: AsyncSession, owner_id: UUID) -> None:
     # Serialize same-owner corpus mutations and activation coverage checks across processes.
-    if (
-        await connection.fetchval(
-            "SELECT id FROM owner WHERE id = $1 FOR UPDATE", owner_id
-        )
-        is None
-    ):
+    found = await session.scalar(
+        select(owner.c.id).where(owner.c.id == owner_id).with_for_update()
+    )
+    if found is None:
         raise KnowledgeMissing("Knowledge owner not found")
 
 
 async def _get_document(
-    connection: asyncpg.Connection,
+    session: AsyncSession,
     owner_id: UUID,
     document_id: UUID,
 ) -> StoredKnowledgeDocument:
-    row = await connection.fetchrow(
-        f"""SELECT {_DOCUMENT} FROM knowledge_document d
-            WHERE d.owner_id = $1 AND d.id = $2 AND d.deleted_at IS NULL""",
-        owner_id,
-        document_id,
+    row = (
+        (
+            await session.execute(
+                select(knowledge_document, _target_ids_expr()).where(
+                    knowledge_document.c.owner_id == owner_id,
+                    knowledge_document.c.id == document_id,
+                    knowledge_document.c.deleted_at.is_(None),
+                )
+            )
+        )
+        .mappings()
+        .first()
     )
     if row is None:
         raise KnowledgeMissing("Knowledge document not found")
     return _document(row)
 
 
-async def _active_space(
-    connection: asyncpg.Connection, owner_id: UUID
-) -> EmbeddingSpace | None:
-    row = await connection.fetchrow(
-        f"SELECT {_SPACE} FROM embedding_space WHERE owner_id = $1 AND state = 'active'",
-        owner_id,
+def _space_from_row(row) -> EmbeddingSpace:
+    data = dict(row)
+    data["dimensions"] = data.pop("dimension")
+    return EmbeddingSpace.model_validate(data)
+
+
+async def _active_space(session: AsyncSession, owner_id: UUID) -> EmbeddingSpace | None:
+    row = (
+        (
+            await session.execute(
+                select(embedding_space).where(
+                    embedding_space.c.owner_id == owner_id,
+                    embedding_space.c.state == "active",
+                )
+            )
+        )
+        .mappings()
+        .first()
     )
-    return EmbeddingSpace.model_validate(dict(row)) if row else None
+    return _space_from_row(row) if row else None
 
 
 async def _replace_index(
-    connection: asyncpg.Connection,
+    session: AsyncSession,
     document: StoredKnowledgeDocument,
     space: EmbeddingSpace | None,
     index: _IndexRows,
 ) -> None:
-    await connection.execute(
-        """DELETE FROM knowledge_chunk WHERE owner_id = $1 AND document_id = $2
-           AND NOT (id = ANY($3::uuid[]))""",
-        document.owner_id,
-        document.id,
-        [chunk.id for chunk, _, _ in index],
+    keep_ids = [chunk.id for chunk, _, _ in index]
+    delete_stmt = delete(knowledge_chunk).where(
+        knowledge_chunk.c.owner_id == document.owner_id,
+        knowledge_chunk.c.document_id == document.id,
     )
+    if keep_ids:
+        delete_stmt = delete_stmt.where(~knowledge_chunk.c.id.in_(keep_ids))
+    await session.execute(delete_stmt)
     for chunk, terms, _ in index:
         if chunk.document_id != document.id:
             raise KnowledgeValidationError("Chunk does not belong to the document")
-        result = await connection.execute(
-            """INSERT INTO knowledge_chunk
-                   (id, owner_id, area, document_id, ordinal, chunk_ciphertext, key_version,
-                    chunk_hash, token_estimate, index_version)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-               ON CONFLICT (id) DO UPDATE SET ordinal = EXCLUDED.ordinal
-               WHERE knowledge_chunk.document_id = EXCLUDED.document_id
-                 AND knowledge_chunk.chunk_hash = EXCLUDED.chunk_hash""",
-            chunk.id,
-            document.owner_id,
-            document.area,
-            document.id,
-            chunk.ordinal,
-            chunk.chunk_ciphertext,
-            chunk.key_version,
-            chunk.chunk_hash,
-            chunk.token_estimate,
-            chunk.index_version,
+        statement = insert(knowledge_chunk).values(
+            id=chunk.id,
+            owner_id=document.owner_id,
+            area=document.area,
+            document_id=document.id,
+            ordinal=chunk.ordinal,
+            chunk_ciphertext=chunk.chunk_ciphertext,
+            key_version=chunk.key_version,
+            chunk_hash=chunk.chunk_hash,
+            token_estimate=chunk.token_estimate,
+            index_version=chunk.index_version,
         )
-        if result != "INSERT 0 1":
+        statement = statement.on_conflict_do_update(
+            index_elements=["id"],
+            set_={"ordinal": statement.excluded.ordinal},
+            where=and_(
+                knowledge_chunk.c.document_id == statement.excluded.document_id,
+                knowledge_chunk.c.chunk_hash == statement.excluded.chunk_hash,
+            ),
+        ).returning(knowledge_chunk.c.id)
+        if (await session.execute(statement)).first() is None:
             raise KnowledgeConflict("Chunk identity changed while indexing")
-        await connection.execute(
-            """INSERT INTO knowledge_fts_index (area, chunk_id, owner_id, document_id, scope_kind, character_id, tsv)
-               VALUES ($1, $2, $3, $4, $5, $6, $7::text::tsvector)
-               ON CONFLICT (area, chunk_id) DO UPDATE SET tsv = EXCLUDED.tsv""",
-            document.area,
-            chunk.id,
-            document.owner_id,
-            document.id,
-            document.scope_kind,
-            document.character_id,
-            _tsvector(terms),
+        fts = insert(knowledge_fts_index).values(
+            area=document.area,
+            chunk_id=chunk.id,
+            owner_id=document.owner_id,
+            document_id=document.id,
+            scope_kind=document.scope_kind,
+            character_id=document.character_id,
+            tsv=cast(
+                bindparam("tsv", value=_tsvector(terms)),
+                knowledge_fts_index.c.tsv.type,
+            ),
         )
+        fts = fts.on_conflict_do_update(
+            index_elements=["area", "chunk_id"],
+            set_={"tsv": fts.excluded.tsv},
+        )
+        await session.execute(fts)
     if space is not None:
         await _write_vectors(
-            connection,
+            session,
             space,
             {chunk.id: vector for chunk, _, vector in index if vector is not None},
         )
-    await connection.execute(
-        """UPDATE knowledge_document SET fts_indexed_hash = content_hash, index_version = $3
-           WHERE owner_id = $1 AND id = $2""",
-        document.owner_id,
-        document.id,
-        space.index_version if space else 1,
+    await session.execute(
+        update(knowledge_document)
+        .where(
+            knowledge_document.c.owner_id == document.owner_id,
+            knowledge_document.c.id == document.id,
+        )
+        .values(
+            fts_indexed_hash=knowledge_document.c.content_hash,
+            index_version=space.index_version if space else 1,
+        )
     )
 
 
 async def _write_vectors(
-    connection: asyncpg.Connection,
+    session: AsyncSession,
     space: EmbeddingSpace,
     vectors: dict[UUID, Vector],
 ) -> None:
     if any(not _valid_vector(vector, space.dimensions) for vector in vectors.values()):
         raise EmbeddingProviderError("Embedding batch shape is invalid")
-    await connection.executemany(
-        """INSERT INTO search_vector (area, chunk_id, owner_id, document_id, space_id, dimension, metric, embedding)
-           SELECT area, id, owner_id, document_id, $3, $4, $5, $6::text::vector
-           FROM knowledge_chunk WHERE owner_id = $1 AND id = $2
-           ON CONFLICT (area, space_id, chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding""",
-        [
-            (
-                space.owner_id,
-                chunk_id,
-                space.id,
-                space.dimensions,
-                space.metric,
-                json.dumps(vector),
+    for chunk_id, vector in vectors.items():
+        statement = (
+            insert(search_vector)
+            .from_select(
+                [
+                    "area",
+                    "chunk_id",
+                    "owner_id",
+                    "document_id",
+                    "space_id",
+                    "dimension",
+                    "metric",
+                    "embedding",
+                ],
+                select(
+                    knowledge_chunk.c.area,
+                    knowledge_chunk.c.id,
+                    knowledge_chunk.c.owner_id,
+                    knowledge_chunk.c.document_id,
+                    literal(space.id, type_=PG_UUID(as_uuid=True)),
+                    literal(space.dimensions),
+                    literal(space.metric),
+                    cast(
+                        bindparam("vector", value=json.dumps(vector)),
+                        search_vector.c.embedding.type,
+                    ),
+                ).where(
+                    knowledge_chunk.c.owner_id == space.owner_id,
+                    knowledge_chunk.c.id == chunk_id,
+                ),
             )
-            for chunk_id, vector in vectors.items()
-        ],
-    )
+            .on_conflict_do_update(
+                index_elements=["area", "space_id", "chunk_id"],
+                set_={"embedding": search_vector.c.embedding},
+            )
+        )
+        await session.execute(statement)
 
 
 def _infrastructure_aad(field: str, owner_id: UUID, entity_id: UUID) -> bytes:
@@ -1055,22 +1862,37 @@ def _conflict_aad(owner_id: UUID, conflict_id: UUID) -> bytes:
 
 
 async def _get_tombstone(
-    connection: asyncpg.Connection,
+    session: AsyncSession,
     owner_id: UUID,
     entity_type: KnowledgeEntity,
     entity_id: UUID,
 ) -> KnowledgeTombstone:
-    row = await connection.fetchrow(
-        """SELECT entity_type, entity_id, deleted_at, scope_kind AS scope, version, propagation_state
-           FROM deletion_tombstone WHERE entity_type = $1 AND entity_id = $2""",
-        entity_type,
-        entity_id,
+    row = (
+        (
+            await session.execute(
+                select(
+                    deletion_tombstone.c.entity_type,
+                    deletion_tombstone.c.entity_id,
+                    deletion_tombstone.c.deleted_at,
+                    deletion_tombstone.c.scope_kind.label("scope"),
+                    deletion_tombstone.c.version,
+                    deletion_tombstone.c.propagation_state,
+                ).where(
+                    deletion_tombstone.c.entity_type == entity_type,
+                    deletion_tombstone.c.entity_id == entity_id,
+                )
+            )
+        )
+        .mappings()
+        .first()
     )
+    if row is None:
+        raise KnowledgeMissing("Knowledge tombstone not found")
     return KnowledgeTombstone.model_validate({**dict(row), "owner_id": owner_id})
 
 
 async def _record_deletion(
-    connection: asyncpg.Connection,
+    session: AsyncSession,
     owner_id: UUID,
     entity_type: KnowledgeEntity,
     entity_id: UUID,
@@ -1078,35 +1900,41 @@ async def _record_deletion(
     character_id: UUID | None,
     version: int,
     deleted_at: datetime,
+    *,
+    trace_id: UUID | None = None,
 ) -> KnowledgeTombstone:
-    await connection.execute(
-        """INSERT INTO deletion_tombstone (entity_type, entity_id, deleted_at, scope_kind, version)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (entity_type, entity_id) DO UPDATE
-           SET deleted_at = EXCLUDED.deleted_at, scope_kind = EXCLUDED.scope_kind,
-               version = EXCLUDED.version, propagation_state = 'pending'""",
-        entity_type,
-        entity_id,
-        deleted_at,
-        scope,
-        version,
+    tombstone = insert(deletion_tombstone).values(
+        entity_type=entity_type,
+        entity_id=entity_id,
+        deleted_at=deleted_at,
+        scope_kind=scope,
+        version=version,
     )
-    await connection.execute(
-        """INSERT INTO outbox (event_id, owner_id, topic, entity_type, entity_id, payload, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)""",
-        uuid4(),
-        owner_id,
-        "target.deleted" if entity_type == "target" else "knowledge.deleted",
-        entity_type,
-        entity_id,
-        json.dumps(
-            {
+    tombstone = tombstone.on_conflict_do_update(
+        index_elements=["entity_type", "entity_id"],
+        set_={
+            "deleted_at": tombstone.excluded.deleted_at,
+            "scope_kind": tombstone.excluded.scope_kind,
+            "version": tombstone.excluded.version,
+            "propagation_state": "pending",
+        },
+    )
+    await session.execute(tombstone)
+    await session.execute(
+        outbox.insert().values(
+            event_id=uuid4(),
+            owner_id=owner_id,
+            topic="target.deleted" if entity_type == "target" else "knowledge.deleted",
+            entity_type=entity_type,
+            entity_id=entity_id,
+            payload={
                 "version": version,
                 "scope_kind": scope,
                 "character_id": str(character_id) if character_id else None,
-            }
-        ),
-        deleted_at,
+            },
+            created_at=deleted_at,
+            trace_id=trace_id or uuid4(),
+        )
     )
     return KnowledgeTombstone(
         entity_type=entity_type,

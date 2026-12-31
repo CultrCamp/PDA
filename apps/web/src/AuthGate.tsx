@@ -1,73 +1,187 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { AutomationSettings } from "./AutomationSettings";
 import { CharacterSettings } from "./CharacterSettings";
-import { AUTH_DENIED_EVENT, navigateTo } from "./navigation";
+import { DiagnosticsSettings } from "./DiagnosticsSettings";
+import { IntegrationsSettings } from "./IntegrationsSettings";
+import { NotificationSettings } from "./NotificationSettings.tsx";
 import { ProviderSettings } from "./ProviderSettings";
+import { SecuritySettings } from "./SecuritySettings";
+import { ServerSettings } from "./ServerSettings";
+import { ServerTimezoneProvider } from "./ServerTimezoneContext";
+import { SettingsFrame } from "./SettingsFrame";
+import { SettingsHub } from "./SettingsHub";
+import { SetupWizard } from "./SetupWizard";
+import type { SetupStatus } from "./setupApi";
+import {
+  authenticatedFetch,
+  command,
+  deviceTrustKindMessage,
+  onDeviceAuthIssue,
+  passkey,
+  reissueExpiredSession,
+  startPeriodicSessionRotation,
+  subscribeAuthSessionChannel,
+} from "./authApi";
+import type { DeviceTrustErrorKind } from "./authApi";
+import { getDeviceKeyState, setActiveDeviceBinding } from "./deviceKey.ts";
+import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
+import {
+  isSettingsPath,
+  linkClickHandler,
+  navigateTo,
+  settingsPageTitle,
+} from "./navigation";
+import { safeReturnPath } from "./notificationPolicy";
+import { useAppearance } from "./useAppearance";
+import { useCommandAction } from "./useCommandAction";
+import {
+  AuthSteps,
+  ConnectionErrorCard,
+  LoginCard,
+  OwnerSetupCard,
+  RecoverCard,
+  RecoveryPasskeyCard,
+} from "./AuthScreens";
+import { AuthLayout, MobileTopBar, ReadySoonView } from "./ui/shell";
+import { Button } from "./ui/primitives";
 
-type Status = { mode: "enforce" | "disabled"; authenticated: boolean; setup_pending: boolean; recovery_pending?: boolean; warning?: string };
-type Item = { id: string; label?: string; current?: boolean };
+export type DeviceKeyState = "none" | "active" | "retired" | "revoked" | "missing";
 
-export function csrfToken(): string {
-  return document.cookie.split("; ").find((cookie) => cookie.startsWith("__Host-pda-csrf="))?.split("=")[1] ?? "";
-}
+export type Status = {
+  mode: "enforce" | "disabled";
+  authenticated: boolean;
+  setup_pending: boolean;
+  recovery_pending?: boolean;
+  warning?: string;
+  device_trusted?: boolean;
+  assurance_level?: number;
+  step_up_required?: boolean;
+  device_key_state?: DeviceKeyState;
+  device_id?: string | null;
+  session_id?: string | null;
+};
 
-async function command<T>(action: string, body: unknown = {}): Promise<T> {
-  const response = await fetch(`/api/v1/auth/${action}`, {
-    method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error(response.status === 401 ? "인증을 다시 확인해 주세요." : response.status === 429 ? "잠시 기다린 뒤 다시 시도해 주세요." : "요청을 처리할 수 없습니다.");
-  return response.json() as Promise<T>;
-}
-
-function bytes(value: string): ArrayBuffer {
-  const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-  return Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer;
-}
-
-async function passkey(action: string, body: unknown = {}): Promise<void> {
-  if (!window.PublicKeyCredential) throw new Error("이 브라우저에서는 Passkey를 사용할 수 없습니다. 지원 브라우저 또는 복구 코드를 이용해 주세요.");
-  const register = action === "setup-options" || action === "register-options";
-  const options = await command<{ publicKey: Record<string, unknown> }>(action, body);
-  const publicKey = { ...options.publicKey, challenge: bytes(options.publicKey.challenge as string) };
-  const decodeCredentials = (items: unknown) => (items as { id: string; type: string }[] | undefined)?.map((item) => ({ ...item, id: bytes(item.id) }));
-  let credential: PublicKeyCredential | null;
-  if (register) {
-    const user = options.publicKey.user as { id: string; name: string; displayName: string };
-    credential = await navigator.credentials.create({ publicKey: {
-      ...publicKey, user: { ...user, id: bytes(user.id) },
-      excludeCredentials: decodeCredentials(options.publicKey.excludeCredentials),
-    } as PublicKeyCredentialCreationOptions }) as PublicKeyCredential | null;
-  } else {
-    credential = await navigator.credentials.get({ publicKey: {
-      ...publicKey, allowCredentials: decodeCredentials(options.publicKey.allowCredentials),
-    } as PublicKeyCredentialRequestOptions }) as PublicKeyCredential | null;
+/**
+ * Mirror the server-reported session assurance into the in-memory Device
+ * binding. Level 0, unauthenticated, revoked and logout states clear it; a
+ * Level 0 login is never promoted automatically.
+ */
+export function syncDeviceBindingFromStatus(
+  status: Partial<Status> | null | undefined,
+): void {
+  if (
+    status?.authenticated === true &&
+    typeof status.assurance_level === "number" &&
+    status.assurance_level >= 1 &&
+    typeof status.device_id === "string" &&
+    status.device_id !== "" &&
+    typeof status.session_id === "string" &&
+    status.session_id !== "" &&
+    status.device_key_state !== "revoked"
+  ) {
+    setActiveDeviceBinding({
+      deviceId: status.device_id,
+      sessionId: status.session_id,
+    });
+    return;
   }
-  if (!credential) throw new Error("Passkey 인증이 취소되었습니다.");
-  await command("complete", { credential: credential.toJSON() });
+  setActiveDeviceBinding(null);
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  useAppearance();
   const [status, setStatus] = useState<Status>();
   const [unavailable, setUnavailable] = useState(false);
   const [legacy, setLegacy] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [token, setToken] = useState("");
+  const [passkeyName, setPasskeyName] = useState("");
   const [code, setCode] = useState("");
-  const [codes, setCodes] = useState<string[]>([]);
-  const [sessions, setSessions] = useState<Item[]>([]);
-  const [devices, setDevices] = useState<Item[]>([]);
   const [page, setPage] = useState(location.pathname);
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null | undefined>(undefined);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [deviceIssue, setDeviceIssue] = useState<DeviceTrustErrorKind | null>(null);
+  const [online, setOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const deviceIssueRef = useRef<DeviceTrustErrorKind | null>(null);
+  const reissueAttemptedRef = useRef(false);
+  const { busy, error, setError, run } = useCommandAction(() => refreshRef.current());
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
-      const response = await fetch("/api/v1/auth/status", { cache: "no-store" });
+      const response = await authenticatedFetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
-      if (response.status === 404) { setLegacy(true); return; }
+      if (response.status === 404) { setLegacy(true); setActiveDeviceBinding(null); return; }
       if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
-      setStatus(await response.json() as Status);
+      let next = await response.json() as Status;
+      if (
+        !next.authenticated &&
+        next.mode === "enforce" &&
+        !next.setup_pending &&
+        !next.recovery_pending &&
+        deviceIssueRef.current === null &&
+        !reissueAttemptedRef.current
+      ) {
+        // Browser/PWA restart or long idle: try to resume the expired session
+        // once per page lifecycle using the stored device key, then re-read
+        // the status so the user never sees a login screen unnecessarily.
+        try {
+          const keyState = await getDeviceKeyState();
+          if (keyState.status === "ready") {
+            reissueAttemptedRef.current = true;
+            const reissued = await reissueExpiredSession();
+            if (reissued) {
+              const retry = await authenticatedFetch("/api/v1/auth/status", {
+                cache: "no-store",
+              });
+              if (retry.ok && retry.status !== 404) {
+                next = await retry.json() as Status;
+              }
+            }
+          }
+        } catch {
+          // Resume is best-effort; fall through to the normal login flow.
+        }
+      }
+      setStatus(next);
+      if (deviceIssueRef.current === null) {
+        syncDeviceBindingFromStatus(next);
+      } else {
+        // A device recovery is pending; never restore a broken Level 1 binding
+        // until the user completes a fresh login.
+        setActiveDeviceBinding(null);
+      }
       setUnavailable(false);
+      const signedIn = next.authenticated || (next.mode === "disabled" && !next.setup_pending);
+      if (signedIn) {
+        try {
+          const setupResponse = await authenticatedFetch("/api/v1/setup/status", { cache: "no-store" });
+          if (isSessionExpiredStatus(setupResponse.status)) {
+            expireSession();
+            return;
+          }
+          setSetupStatus(setupResponse.ok ? await setupResponse.json() as SetupStatus : null);
+        } catch {
+          setSetupStatus(null);
+        }
+      } else {
+        setSetupStatus(undefined);
+      }
     } catch (failure) {
       setUnavailable(true);
       const isNetworkFailure = !navigator.onLine || failure instanceof TypeError;
@@ -79,138 +193,293 @@ export function AuthGate({ children }: { children: ReactNode }) {
             : "인증 상태를 확인할 수 없습니다.",
       );
     }
-  }, []);
+  }, [setError]);
+  refreshRef.current = refresh;
+
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
+    return onDeviceAuthIssue((kind) => {
+      const previous = deviceIssueRef.current;
+      deviceIssueRef.current = kind;
+      setDeviceIssue(kind);
+      const message = deviceTrustKindMessage(kind);
+      if (message) setError(message);
+      if (previous !== kind) void refreshRef.current();
+    });
+  }, [setError]);
+  useEffect(() => {
     const syncPath = () => setPage(location.pathname);
-    const handleDenied = () => { void refresh(); };
-    window.addEventListener("popstate", syncPath);
+    const syncHistory = () => {
+      syncPath();
+      void refresh();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      // A bfcache restore must not show the expired app view.
+      if (event.persisted) void refresh();
+    };
+    window.addEventListener("popstate", syncHistory);
     window.addEventListener("pda:navigate", syncPath);
-    window.addEventListener(AUTH_DENIED_EVENT, handleDenied);
+    window.addEventListener("pageshow", onPageShow);
     return () => {
-      window.removeEventListener("popstate", syncPath);
+      window.removeEventListener("popstate", syncHistory);
       window.removeEventListener("pda:navigate", syncPath);
-      window.removeEventListener(AUTH_DENIED_EVENT, handleDenied);
+      window.removeEventListener("pageshow", onPageShow);
     };
   }, [refresh]);
+
+  const levelOneAuthenticated =
+    status?.authenticated === true && (status.assurance_level ?? 0) >= 1;
   useEffect(() => {
-    if (status && !status.authenticated) { setCodes([]); setSessions([]); setDevices([]); }
-  }, [status?.authenticated]);
+    const unsubscribeSession = subscribeAuthSessionChannel();
+    const stopRotation = levelOneAuthenticated
+      ? startPeriodicSessionRotation()
+      : () => {};
+    return () => {
+      stopRotation();
+      unsubscribeSession();
+    };
+  }, [levelOneAuthenticated]);
 
-  async function run(work: () => Promise<unknown>) {
-    setBusy(true); setError("");
-    try { await work(); await refresh(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "요청을 처리할 수 없습니다."); }
-    finally { await refresh(); setBusy(false); }
+  function navigate(path: string) {
+    navigateTo(path, { replace: true });
+    setPage(path.split(/[?#]/, 1)[0] || "/app");
+    setPasskeyName("");
   }
-  function navigate(path: string) { navigateTo(path, { replace: true }); setPage(path); setCodes([]); }
-  async function inspect() {
-    const [sessionList, deviceList] = await Promise.all([
-      command<{ items: Item[] }>("sessions"), command<{ items: Item[] }>("credentials"),
-    ]);
-    setSessions(sessionList.items); setDevices(deviceList.items);
+  function toggleSidebar() {
+    setSidebarCollapsed((previous) => {
+      const next = !previous;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  }
+  function passkeyLabel(): string | undefined {
+    const value = passkeyName.trim();
+    return value === "" ? undefined : value;
   }
 
-  const character = page === "/settings/character";
-  if (legacy) {
-    if (character) {
-      return <main className="auth-page">
-        <section className="auth-card" aria-label="캐릭터 설정">
-          <h1>캐릭터 설정</h1>
-          <CharacterSettings />
-          <button type="button" onClick={() => navigate("/app")}>대화로 돌아가기</button>
-        </section>
-      </main>;
-    }
-    return <div className="app-shell">
-      {children}
-      <button type="button" className="settings-overlay" onClick={() => navigate("/settings/character")}>설정</button>
-    </div>;
-  }
-  const loggedIn = status?.authenticated || (status?.mode === "disabled" && !status.setup_pending);
+  const settingsPath = isSettingsPath(page);
   const security = page === "/settings/security";
+  const server = page === "/settings/server";
   const providers = page === "/settings/providers";
-  const inSettings = security || providers || character;
-  if (loggedIn && !inSettings && !unavailable) return <div className="app-shell">
-    {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
-    {children}
-    <button type="button" className="settings-overlay" onClick={() => { navigate("/settings/security"); void run(inspect); }}>설정</button>
-  </div>;
-  return <main className="auth-page">
-    <section
-      className={`auth-card${providers ? " auth-card-wide" : ""}`}
-      aria-label={providers && loggedIn ? "Provider 설정" : character && loggedIn ? "캐릭터 설정" : "소유자 인증"}
-    >
-      <h1>{providers && loggedIn ? "Provider 설정" : character && loggedIn ? "캐릭터 설정" : security && loggedIn ? "보안 설정" : status?.setup_pending ? "최초 소유자 등록" : page === "/recover" ? "접근 복구" : "Passkey 로그인"}</h1>
-      {inSettings && loggedIn && !unavailable && (
-        <nav className="settings-tabs" aria-label="설정 메뉴">
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={security}
-            onClick={() => { navigate("/settings/security"); void run(inspect); }}
-          >
-            보안 설정
-          </button>
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={providers}
-            onClick={() => navigate("/settings/providers")}
-          >
-            Provider 설정
-          </button>
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={character}
-            onClick={() => navigate("/settings/character")}
-          >
-            캐릭터 설정
-          </button>
-        </nav>
+  const integrations = page === "/settings/integrations";
+  const notifications = page === "/settings/notifications";
+  const diagnostics = page === "/settings/diagnostics";
+  const character = page === "/settings/character" || page.startsWith("/settings/character/");
+  const appearance = page === "/settings/appearance";
+  const automation = page === "/settings/automation";
+  const setup = page === "/setup";
+  const licenses = page === "/licenses";
+
+  if (legacy) {
+    if (settingsPath) {
+      return (
+        <ServerTimezoneProvider mode="unavailable">
+          <AuthLayout label={settingsPageTitle(page)} wide>
+            <h1>{settingsPageTitle(page)}</h1>
+            {appearance ? (
+              <AppearanceSettings />
+            ) : character ? (
+              <CharacterSettings />
+            ) : notifications ? (
+              <NotificationSettings />
+            ) : (
+              <ReadySoonView title={settingsPageTitle(page)} />
+            )}
+            <Button onClick={() => navigate("/app")}>돌아가기</Button>
+          </AuthLayout>
+        </ServerTimezoneProvider>
+      );
+    }
+    return (
+      <ServerTimezoneProvider mode="unavailable">
+        <div className="app-shell">{children}</div>
+      </ServerTimezoneProvider>
+    );
+  }
+
+  const loggedIn = !deviceIssue && (status?.authenticated || (status?.mode === "disabled" && !status.setup_pending));
+
+  if (loggedIn && !settingsPath && !setup && !licenses && !unavailable) {
+    return (
+      <ServerTimezoneProvider mode="authenticated">
+        {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
+        {children}
+      </ServerTimezoneProvider>
+    );
+  }
+
+  const connection = { label: online ? "온라인" : "오프라인", connected: online };
+  const authMode = status?.mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중";
+
+  if (loggedIn && settingsPath) {
+    const title = settingsPageTitle(page);
+    const isHub = page === "/settings";
+    const meta: Partial<Record<string, string>> = { "/settings/security": authMode };
+    return (
+      <ServerTimezoneProvider mode="authenticated">
+        <SettingsFrame
+          page={page}
+          title={title}
+          meta={meta}
+          connection={connection}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          mobileTopBar={
+            isHub ? (
+              <MobileTopBar title="설정" badge={authMode} />
+            ) : (
+              <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
+            )
+          }
+        >
+          {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
+          {error && <p role="alert">{error}</p>}
+          {isHub ? (
+            <SettingsHub
+              authMode={authMode}
+              authDisabled={status?.mode === "disabled"}
+              online={online}
+            />
+          ) : character ? (
+            <CharacterSettings />
+          ) : appearance ? (
+            <AppearanceSettings />
+          ) : providers ? (
+            <ProviderSettings />
+          ) : integrations ? (
+            <IntegrationsSettings />
+          ) : notifications ? (
+            <NotificationSettings />
+          ) : server ? (
+            <ServerSettings status={setupStatus} onRefresh={refresh} />
+          ) : security ? (
+            <SecuritySettings
+              onChanged={refresh}
+              deviceStatus={{
+                deviceTrusted: status?.device_trusted,
+                assuranceLevel: status?.assurance_level,
+                stepUpRequired: status?.step_up_required,
+                deviceKeyState: status?.device_key_state,
+                deviceId: status?.device_id,
+                sessionId: status?.session_id,
+              }}
+            />
+          ) : diagnostics ? (
+            <DiagnosticsSettings />
+          ) : automation ? (
+            <AutomationSettings />
+          ) : (
+            <ReadySoonView title={title} />
+          )}
+          {busy && <p role="status">인증 요청 처리 중</p>}
+        </SettingsFrame>
+      </ServerTimezoneProvider>
+    );
+  }
+
+  if (loggedIn && licenses) {
+    return (
+      <main className="licenses-page">
+        <header className="licenses-top-bar">
+          <a href="/app" className="mobile-back-link" onClick={linkClickHandler("/app")}>
+            <span aria-hidden="true">‹</span>
+            <span>돌아가기</span>
+          </a>
+          <h1>라이선스 · 출처 고지</h1>
+          <span className="licenses-meta">출처 및 라이선스</span>
+        </header>
+        <div className="licenses-body">
+          <ReadySoonView title="라이선스 · 출처 고지" />
+        </div>
+      </main>
+    );
+  }
+
+  if (setup && loggedIn) {
+    return (
+      <AuthLayout label="초기 설정" wide>
+        <AuthSteps current={2} />
+        <h1>초기 설정</h1>
+        <SetupWizard status={setupStatus} onRefresh={refresh} />
+      </AuthLayout>
+    );
+  }
+
+  const returnPath = safeReturnPath(page, location.search, location.hash);
+
+  return (
+    <AuthLayout label={loggedIn ? settingsPageTitle(page) : "소유자 인증"}>
+      {unavailable ? (
+        <ConnectionErrorCard error={error} busy={busy} onRetry={() => void run(refresh)} />
+      ) : !status ? (
+        <p role="status">인증 상태 확인 중</p>
+      ) : page === "/recover" ? (
+        <RecoverCard
+          busy={busy}
+          code={code}
+          passkeyName={passkeyName}
+          onCodeChange={setCode}
+          onPasskeyNameChange={setPasskeyName}
+          onBack={() => navigate("/login")}
+          onSubmit={() =>
+            void run(async () => {
+              await command("recover", { code });
+              setCode("");
+              await passkey("register-options", {}, passkeyLabel());
+              deviceIssueRef.current = null;
+              setDeviceIssue(null);
+              navigate("/settings/security");
+            })
+          }
+        />
+      ) : status.setup_pending ? (
+        <OwnerSetupCard
+          busy={busy}
+          token={token}
+          passkeyName={passkeyName}
+          onTokenChange={setToken}
+          onPasskeyNameChange={setPasskeyName}
+          onSubmit={() =>
+            void run(async () => {
+              await passkey("setup-options", { token }, passkeyLabel());
+              setToken("");
+              setPasskeyName("");
+              navigate("/setup");
+            })
+          }
+        />
+      ) : status.recovery_pending ? (
+        <RecoveryPasskeyCard
+          busy={busy}
+          passkeyName={passkeyName}
+          onPasskeyNameChange={setPasskeyName}
+          onSubmit={() =>
+            void run(async () => {
+              await passkey("register-options", {}, passkeyLabel());
+              navigate("/settings/security");
+            })
+          }
+        />
+      ) : (
+        <LoginCard
+          mode={status.mode}
+          warning={status.warning}
+          error={error}
+          busy={busy}
+          returnPath={returnPath}
+          onLogin={() =>
+            void run(async () => {
+              await passkey("login-options");
+              deviceIssueRef.current = null;
+              setDeviceIssue(null);
+              navigate(returnPath);
+            })
+          }
+          onRecover={() => navigate("/recover")}
+          onNavigate={navigate}
+        />
       )}
-      {status?.warning && <p role="alert">{status.warning}</p>}
-      {error && <p role="alert">{error}</p>}
-      {unavailable ? <button onClick={() => void run(refresh)} disabled={busy}>다시 연결</button> : !status ? <p role="status">인증 상태 확인 중</p> : providers && loggedIn ? <>
-        <ProviderSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
-      </> : character && loggedIn ? <>
-        <CharacterSettings />
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
-      </> : security && loggedIn ? <>
-        <p>인증수단 변경과 세션 철회 전 Passkey로 재인증해 주세요.</p>
-        <button disabled={busy} onClick={() => void run(() => passkey("reauth-options"))}>Passkey 재인증</button>
-        <button disabled={busy} onClick={() => void run(async () => { await passkey("register-options"); await inspect(); })}>기기 Passkey 추가</button>
-        <button disabled={busy} onClick={() => void run(inspect)}>기기·세션 새로고침</button>
-        <h2>등록 기기</h2>
-        <ul>{devices.map((item) => <li key={item.id}>{item.label}<button disabled={busy || devices.length < 2} onClick={() => void run(async () => { await command("revoke-credential", { id: item.id }); await inspect(); })}>기기 철회</button></li>)}</ul>
-        <h2>세션</h2>
-        <ul>{sessions.map((item) => <li key={item.id}>{item.current ? "현재 세션" : "다른 세션"}<button disabled={busy} onClick={() => void run(async () => { await command("revoke-session", { id: item.id }); await inspect(); })}>세션 철회</button></li>)}</ul>
-        <button disabled={busy} onClick={() => void run(() => command("revoke-all"))}>모든 세션 폐기</button>
-        <button disabled={busy} onClick={() => void run(async () => { setCodes((await command<{ codes: string[] }>("recovery-codes")).codes); })}>복구 코드 새로 발행</button>
-        {codes.length > 0 && <div><p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p><ul>{codes.map((value) => <li key={value}><code>{value}</code></li>)}</ul><button onClick={() => setCodes([])}>코드 숨기기</button></div>}
-        <button onClick={() => navigate("/app")}>대화로 돌아가기</button>
-        <button disabled={busy} onClick={() => void run(() => command("logout"))}>로그아웃</button>
-      </> : status.setup_pending ? <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await passkey("setup-options", { token }); setToken(""); navigate("/settings/security"); await inspect(); }); }}>
-        <p>운영자가 안전하게 전달한 일회용 Setup Token을 입력하세요.</p>
-        <label htmlFor="setup-token">Setup Token</label>
-        <input id="setup-token" type="password" autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} required maxLength={128} />
-        <button disabled={busy}>소유자 Passkey 등록</button>
-      </form> : status.recovery_pending ? <>
-        <p>복구 코드는 사용되었습니다. 새 Passkey 등록을 완료해 주세요.</p>
-        <button disabled={busy} onClick={() => void run(async () => { await passkey("register-options"); navigate("/settings/security"); await inspect(); })}>복구 Passkey 등록 계속</button>
-      </> : page === "/recover" ? <form onSubmit={(event) => { event.preventDefault(); void run(async () => { await command("recover", { code }); setCode(""); await passkey("register-options"); navigate("/settings/security"); await inspect(); }); }}>
-        <p>코드는 한 번만 사용할 수 있습니다. 기존 세션을 폐기하고 새 Passkey를 등록합니다.</p>
-        <label htmlFor="recovery-code">복구 코드</label>
-        <input id="recovery-code" type="password" autoComplete="off" value={code} onChange={(event) => setCode(event.target.value)} maxLength={128} required />
-        <button disabled={busy}>접근 복구 후 Passkey 등록</button>
-        <button type="button" onClick={() => navigate("/login")}>로그인으로 돌아가기</button>
-      </form> : <>
-        <button disabled={busy} onClick={() => void run(async () => { await passkey("login-options"); navigate("/app"); })}>Passkey로 로그인</button>
-        <button disabled={busy} onClick={() => navigate("/recover")}>복구 코드 사용</button>
-      </>}
       {busy && <p role="status">인증 요청 처리 중</p>}
-    </section>
-  </main>;
+    </AuthLayout>
+  );
 }

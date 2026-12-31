@@ -6,9 +6,7 @@ x-smoke-app: &smoke-app
     context: ..
     dockerfile: deploy/chat-smoke.Dockerfile
   environment:
-    PDA_SMOKE_CONFIG: /run/smoke/chat.json
-    PDA_SMOKE_OWNER_REF: /run/smoke/owner-password
-    PDA_SMOKE_ORIGIN: http://localhost:8080
+    PDA_CONFIG_FILE: /run/smoke/chat.json
   volumes:
     - ./.smoke-secrets:/run/smoke:ro
     - worker-state:/state
@@ -27,7 +25,6 @@ services:
     secrets: [postgres]
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ../migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: [CMD, pg_isready, "-h", "127.0.0.1", "-U", smoke, "-d", smoke]
       interval: 1s

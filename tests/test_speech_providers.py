@@ -83,6 +83,7 @@ from pda_providers.openai_speech import (
     OpenAICompatibleTTSProvider,
 )
 from pda_providers.speech import AudioSource, SpeechProviderError
+from pda_request_queue import QueueConfig, RequestQueue
 
 
 def speech_provider(
@@ -231,6 +232,86 @@ def test_closing_synthesis_immediately_closes_http_stream():
         assert await anext(generator) == b"\x01\x02"
         await generator.aclose()
         assert closed == [True]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("end", ["exhaust", "close", "cancel"])
+def test_tts_holds_shared_queue_until_the_http_stream_closes(end):
+    from contextlib import aclosing
+
+    async def run():
+        first_chunk = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"\x01\x02"
+                yield b"\x03\x04"
+
+            async def aclose(self):
+                calls.append("closed")
+
+        def respond(request):
+            if request.url.path.endswith("/audio/speech"):
+                calls.append("speech")
+                return httpx2.Response(200, stream=Stream())
+            assert request.url.path.endswith("/audio/transcriptions")
+            calls.append("transcription")
+            return httpx2.Response(200, json={"text": "hello"})
+
+        config = OpenAICompatibleConfig("https://example.com/v1")
+        transport = httpx2.MockTransport(respond)
+        queue = RequestQueue(QueueConfig(buffer_size=1))
+        tts = OpenAICompatibleTTSProvider(
+            config,
+            "tts",
+            api_key_supplier=lambda: None,
+            transport=transport,
+            request_queue=queue,
+        )
+        stt = OpenAICompatibleSTTProvider(
+            config,
+            "stt",
+            api_key_supplier=lambda: None,
+            transport=transport,
+            request_queue=queue,
+        )
+        audio = AudioSource(uuid4(), b"RIFF0000WAVE")
+
+        async def consume():
+            async with aclosing(
+                tts.synthesize(SpeechRequest(uuid4(), "hello"))
+            ) as chunks:
+                assert await anext(chunks) == b"\x01\x02"
+                first_chunk.set()
+                await finish.wait()
+                if end == "exhaust":
+                    assert [chunk async for chunk in chunks] == [b"\x03\x04"]
+
+        speech = asyncio.create_task(consume())
+        await asyncio.wait_for(first_chunk.wait(), timeout=1)
+        transcription = asyncio.create_task(stt.transcribe(audio))
+        await asyncio.sleep(0)
+        assert calls == ["speech"]
+
+        with pytest.raises(SpeechProviderError, match="REQUEST_QUEUE_FULL"):
+            await asyncio.wait_for(collect(tts), timeout=1)
+        with pytest.raises(SpeechProviderError, match="REQUEST_QUEUE_FULL"):
+            await asyncio.wait_for(stt.transcribe(audio), timeout=1)
+        assert calls == ["speech"]
+
+        if end == "cancel":
+            speech.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await speech
+        else:
+            finish.set()
+            await asyncio.wait_for(speech, timeout=1)
+
+        assert await asyncio.wait_for(transcription, timeout=1) == "hello"
+        assert calls == ["speech", "closed", "transcription"]
 
     asyncio.run(run())
 

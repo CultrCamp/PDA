@@ -4,10 +4,12 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-import asyncpg
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
+from pda_persistence.alembic_runner import MigrationError, require_head
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.postgres import PostgresChat
 from pda_persistence.settings import ChatCipher, ChatSettings
 
@@ -47,25 +49,24 @@ async def open_chat(
     settings: ChatSettings,
 ) -> AsyncGenerator[tuple[PostgresChat, Wakeup]]:
     cipher = ChatCipher.read(settings.chat_keys_ref, settings.active_key_version)
+    dsn = settings.postgres_ref.read_text().strip()
     redis = Redis.from_url(
         settings.redis_ref.read_text().strip(),
         socket_connect_timeout=1,
         socket_timeout=2,
     )
-    async with (
-        redis,
-        asyncpg.create_pool(
-            dsn=settings.postgres_ref.read_text().strip(),
-            min_size=1,
-            max_size=8,
-            timeout=3,
-            command_timeout=3,
-            server_settings={"timezone": "UTC"},
-        ) as pool,
-    ):
-        versions = await pool.fetch(
-            "SELECT version FROM schema_version ORDER BY version"
-        )
-        if [row["version"] for row in versions] != list(range(1, 19)):
-            raise RuntimeError("Unsupported primary chat schema")
-        yield PostgresChat(pool, cipher), Wakeup(redis, settings.owner_id)
+    engine = create_engine(dsn, pool_size=8, pool_timeout=3, command_timeout=3)
+    try:
+        try:
+            await require_head(dsn)
+        except MigrationError as error:
+            raise RuntimeError(str(error)) from error
+        except SQLAlchemyError, OSError, TimeoutError:
+            raise RuntimeError("Unsupported primary chat schema") from None
+        async with redis:
+            yield (
+                PostgresChat(create_sessionmaker(engine), cipher),
+                Wakeup(redis, settings.owner_id),
+            )
+    finally:
+        await engine.dispose()

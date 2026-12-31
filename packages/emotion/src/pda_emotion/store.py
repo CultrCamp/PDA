@@ -10,6 +10,7 @@ from pda_emotion.engine import (
     DEFAULT_EXPRESSION_INTENSITY,
     apply_emotion,
     build_snapshot,
+    clamp_expression_intensity,
     default_stored,
 )
 from pda_emotion.model import (
@@ -36,6 +37,7 @@ class EmotionStore(Protocol):
         limits: EmotionLimits,
         instance_id: UUID,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome: ...
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot: ...
@@ -113,7 +115,9 @@ class InMemoryEmotionStore:
         limits: EmotionLimits,
         instance_id: UUID,
         now: datetime,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome:
+        del trace_id  # process-local store publishes no durable owner events
         async with self._lock:
             stored = self._stored(persona_id, now)
             if temporary:
@@ -130,7 +134,11 @@ class InMemoryEmotionStore:
             lease_until = self._owner_lease_until.get(persona_id)
             epoch = self._owner_epochs.get(persona_id, 0)
             lease_expired = lease_until is None or now >= lease_until
-            if current_instance is not None and current_instance != instance_id and not lease_expired:
+            if (
+                current_instance is not None
+                and current_instance != instance_id
+                and not lease_expired
+            ):
                 return ApplyOutcome(
                     applied=False,
                     reason="not_owner",
@@ -169,9 +177,7 @@ class InMemoryEmotionStore:
             return ApplyOutcome(
                 applied=True,
                 reason="applied",
-                snapshot=build_snapshot(
-                    persona_id, transition.stored, limits, now=now
-                ),
+                snapshot=build_snapshot(persona_id, transition.stored, limits, now=now),
             )
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
@@ -197,6 +203,6 @@ class InMemoryEmotionStore:
         return self._intensity.get(owner_id, self._default_intensity)
 
     async def set_expression_intensity(self, owner_id: UUID, value: float) -> float:
-        clamped = max(0.0, min(1.0, float(value)))
+        clamped = clamp_expression_intensity(value)
         self._intensity[owner_id] = clamped
         return clamped

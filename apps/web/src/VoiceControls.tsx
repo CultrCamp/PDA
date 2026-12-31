@@ -1,8 +1,14 @@
 import captureUrl from './voice-worklet.ts?worker&url';
 import { useEffect, useRef, useState } from 'react';
-import { speechOutputLabel } from './speechOutput';
-import { speechChunkAudio, VoiceSession, voiceFailedMessage } from './voice';
+import { authenticatedFetch } from './authApi.ts';
+import { MicIcon } from './ui/icons';
+import { VoiceSession, voiceFallbackHint } from './voice';
 import { VoicePlayer } from './voicePlayer';
+import { SpeechPerformance } from './speechPerformance';
+import { subscribeCharacterChanged } from './activeCharacter';
+import { toServerChatMode } from './devicePrefs';
+import type { ChatMode } from './devicePrefs';
+import { expireSession, isSessionExpiredStatus } from './sessionExpiry';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -13,6 +19,8 @@ type ActiveVoice = {
   socket: WebSocket;
   context: AudioContext;
   player: VoicePlayer;
+  performance: SpeechPerformance;
+  generationId?: string;
   stream?: MediaStream;
   node?: AudioWorkletNode;
   sink?: GainNode;
@@ -24,14 +32,14 @@ export function VoiceControls({
   disabled,
   cancelSignal = 0,
   speechEnabled,
-  onSpeechEnabledChange,
+  mode = 'normal',
   status,
   onStatus: setStatus,
 }: {
   disabled: boolean;
   cancelSignal?: number;
   speechEnabled: boolean;
-  onSpeechEnabledChange: (enabled: boolean) => void;
+  mode?: ChatMode;
   status: string;
   onStatus: (status: string) => void;
 }) {
@@ -47,6 +55,10 @@ export function VoiceControls({
   const mute = useRef(false);
   const speechEnabledRef = useRef(speechEnabled);
   speechEnabledRef.current = speechEnabled;
+  const characterGenerationRef = useRef<{ id: string | null; epoch: number | null }>({
+    id: null,
+    epoch: null,
+  });
 
   function stop() {
     attempt.current++;
@@ -60,7 +72,7 @@ export function VoiceControls({
       active.sink?.disconnect();
       if (active.node) active.node.port.onmessage = null;
       clearTimeout(active.timer);
-      active.player.stop();
+      active.performance.abort('stopped');
       void active.context.close();
     }
     mute.current = false;
@@ -71,8 +83,12 @@ export function VoiceControls({
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
-      .then(response => { if (!response.ok) throw new Error('Unavailable'); return response.json(); })
+    void authenticatedFetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
+      .then(response => {
+        if (isSessionExpiredStatus(response.status)) expireSession();
+        if (!response.ok) throw new Error('Unavailable');
+        return response.json();
+      })
       .then((value: Capabilities) => {
         if (!Array.isArray(value.tts?.voices) || typeof value.tts?.available !== 'boolean'
           || typeof value.stt?.available !== 'boolean') return;
@@ -83,13 +99,22 @@ export function VoiceControls({
   }, []);
   useEffect(() => { if (disabled) stop(); }, [disabled]);
   useEffect(() => { stop(); }, [cancelSignal]);
+  useEffect(() => subscribeCharacterChanged(payload => {
+    characterGenerationRef.current = { id: payload.generation_id, epoch: payload.epoch };
+    stop();
+  }), []);
   useEffect(() => {
     const active = current.current;
     if (!active) return;
     active.session.setSpeech(speechEnabled);
     if (!speechEnabled) {
-      const hadPlayback = active.player.stop();
+      const hadPlayback = active.performance.suppress('speech_disabled');
       if (hadPlayback) setStatus('음성 재생 중지됨');
+    } else if (active.generationId) {
+      active.performance.resume();
+      active.performance.beginGeneration(active.generationId);
+    } else {
+      active.performance.resume();
     }
   }, [speechEnabled]);
   useEffect(() => {
@@ -137,7 +162,7 @@ export function VoiceControls({
     const token = attempt.current;
     let context: AudioContext | undefined;
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
-      setStatus('음성을 지원하지 않습니다. 텍스트를 사용하세요.');
+      setStatus(`음성을 지원하지 않습니다. ${voiceFallbackHint(mode)}`);
       return;
     }
     setStatus('마이크 권한 요청 중');
@@ -147,24 +172,33 @@ export function VoiceControls({
       if (token !== attempt.current) { await context.close(); return; }
       const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/voice/ws`);
       let active: ActiveVoice;
+      let generationId: string | undefined;
       const player = new VoicePlayer(statusText => {
         if (current.current === active) setStatus(statusText);
       }, context);
+      const performance = new SpeechPerformance({
+        player,
+        owner: 'voice',
+        failureMode: mode,
+        onStatus: statusText => {
+          if (current.current === active) setStatus(statusText);
+        },
+      });
+      const characterGeneration = characterGenerationRef.current;
+      if (characterGeneration.id !== null || characterGeneration.epoch !== null) {
+        performance.setCharacterGeneration(
+          characterGeneration.id,
+          characterGeneration.epoch,
+        );
+        player.begin();
+      }
       const session = new VoiceSession(frame => {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       }, () => { setStatus("마이크 중지됨 · 응답 준비 중"); }, (type, payload) => {
         if (current.current !== active) return;
-        if (type === 'voice.failed' || type === 'speech.stopped') {
-          active.player.stop();
-          setStatus(type === 'voice.failed' ? voiceFailedMessage(payload) : '음성 재생 중지됨');
-        } else if (type === 'speech.chunk') {
-          const chunk = speechChunkAudio(payload);
-          if (chunk !== null) active.player.play(chunk.audio, chunk.sampleRate);
-        } else if (type === 'speech.completed') {
-          if (payload.skipped !== true && !active.player.isStopped) active.player.complete();
-        }
+        performance.handleEvent({ type, payload, generationId });
       });
-      active = { session, socket, context, player, bytes: 0 };
+      active = { session, socket, context, player, performance, bytes: 0 };
       current.current = active;
       const opened = new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => reject(new Error('Voice connection timeout')), 10000);
@@ -174,7 +208,7 @@ export function VoiceControls({
       });
       // Capture a rejection even while the permission prompt remains pending.
       void opened.catch(() => {});
-      socket.onclose = () => { if (current.current === active) { stop(); setStatus('음성 연결이 끊겼습니다. 텍스트를 사용하세요.'); } };
+      socket.onclose = () => { if (current.current === active) { stop(); setStatus(`음성 연결이 끊겼습니다. ${voiceFallbackHint(mode)}`); } };
       socket.onmessage = event => {
         if (current.current === active && typeof event.data === 'string') session.receive(event.data);
       };
@@ -182,12 +216,18 @@ export function VoiceControls({
       if (current.current !== active) { stream.getTracks().forEach(track => track.stop()); return; }
       active.stream = stream;
       stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
-        if (current.current === active) { stop(); setStatus("마이크 권한 또는 장치 연결이 종료되었습니다. 텍스트를 사용하세요."); }
+        if (current.current === active) { stop(); setStatus(`마이크 권한 또는 장치 연결이 종료되었습니다. ${voiceFallbackHint(mode)}`); }
       }, { once: true }));
       await context.audioWorklet.addModule(captureUrl);
       await opened;
       if (current.current !== active) return;
-      session.start({ sample_rate: 24000, speech: speechEnabledRef.current });
+      generationId = session.start({
+        sample_rate: 24000,
+        speech: speechEnabledRef.current,
+        mode: toServerChatMode(mode),
+      });
+      active.generationId = generationId;
+      performance.beginGeneration(generationId);
       const node = new AudioWorkletNode(context, 'voice-capture');
       active.node = node;
       node.port.onmessage = event => {
@@ -212,17 +252,32 @@ export function VoiceControls({
       if (token === attempt.current) {
         stop();
         if (context && context.state !== 'closed') void context.close();
-        setStatus('마이크 거부됨 또는 음성 연결 불가. 텍스트를 사용하세요.');
+        setStatus(`마이크 거부됨 또는 음성 연결 불가. ${voiceFallbackHint(mode)}`);
       }
     }
   }
 
   return <section className="voice-dock" aria-label="음성 대화">
-    {capabilities && !capabilities.tts.available && <span className="voice-feedback" role="alert">TTS가 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.</span>}
-    {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
-    <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
-    <button type="button" className={recording ? 'voice-recording' : ''} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>{recording ? '■' : '🎙'}</button>
-    {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
-    <button type="button" className="voice-output" aria-pressed={speechEnabled} title={speechEnabled ? '보이스 재생 켜짐 · 클릭하면 보이스 생성을 중지합니다' : '보이스 생성하지 않음 · 클릭하면 보이스를 다시 재생합니다'} onClick={() => onSpeechEnabledChange(!speechEnabled)}>{speechOutputLabel(speechEnabled)}</button>
+    {mode === 'voice' && capabilities && !capabilities.stt.available && (
+      <span className="voice-feedback" role="alert">
+        음성 인식을 사용할 수 없습니다. Normal 모드에서 텍스트를 사용하세요.
+      </span>
+    )}
+    {capabilities && !capabilities.tts.available && (
+      <span className="voice-feedback" role="alert">
+        {mode === 'voice'
+          ? '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 응답 텍스트는 대화 영역에서 확인할 수 있습니다.'
+          : '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.'}
+      </span>
+    )}
+    <span className={`voice-float${recording ? ' voice-float-active' : ''}`}>
+      {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
+      <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
+      {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
+    </span>
+    <button type="button" className={`ui-button ui-button-ghost ui-button-sm voice-start${recording ? ' voice-recording' : ''}`} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>
+      <MicIcon />
+      <span className="voice-start-label">{recording ? '■' : '음성'}</span>
+    </button>
   </section>;
 }

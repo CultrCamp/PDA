@@ -56,6 +56,86 @@ def _client(*, neutral_output: str | None = None):
     )
 
 
+def test_personality_store_isolates_owners_sharing_same_character() -> None:
+    owner_a = uuid4()
+    owner_b = uuid4()
+    character_id = uuid4()
+    persona_id = uuid4()
+    current_owner = [owner_a]
+
+    async def authorize(_request: Request) -> UUID:
+        return current_owner[0]
+
+    store = InMemoryPersonalityStore(
+        persona_id=persona_id,
+        base_tone="concise and kind",
+        base_system_prompt="initial base",
+    )
+    app = create_app(authorize=authorize, origin=ORIGIN)
+    app.state.personality = PersonalityEngine(store)
+    app.state.emotion = EmotionEngine(InMemoryEmotionStore(persona_id=persona_id))
+    headers = {"Origin": ORIGIN}
+    traits = {
+        "tone_tags": ["warm"],
+        "tastes": ["재즈"],
+        "habits": ["아침 산책"],
+        "relationship": {"warmth": 0.7, "playfulness": 0.4, "formality": 0.3},
+    }
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        edited = client.patch(
+            f"/api/v1/characters/{character_id}/personality/traits",
+            headers=headers,
+            json={"expected_version": 1, "traits": traits, "reason": "owner a edit"},
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["version"] == 2
+
+        current_owner[0] = owner_b
+        owner_b_state = client.get(
+            f"/api/v1/characters/{character_id}/personality/traits"
+        )
+        assert owner_b_state.status_code == 200
+        assert owner_b_state.json()["version"] == 1
+        assert owner_b_state.json()["traits"]["tone_tags"] == []
+
+        # Owner B cannot mutate owner A's v2 state by targeting its version.
+        stale = client.patch(
+            f"/api/v1/characters/{character_id}/personality/traits",
+            headers=headers,
+            json={
+                "expected_version": 2,
+                "traits": PersonalityTraits().model_dump(),
+            },
+        )
+        assert stale.status_code == 409
+
+        owner_b_edit = client.patch(
+            f"/api/v1/characters/{character_id}/personality/traits",
+            headers=headers,
+            json={
+                "expected_version": 1,
+                "traits": {"tone_tags": ["calm"]},
+            },
+        )
+        assert owner_b_edit.status_code == 200, owner_b_edit.text
+        assert owner_b_edit.json()["version"] == 2
+        assert owner_b_edit.json()["traits"]["tone_tags"] == ["calm"]
+
+        current_owner[0] = owner_a
+        owner_a_state = client.get(
+            f"/api/v1/characters/{character_id}/personality/traits"
+        )
+        assert owner_a_state.status_code == 200
+        assert owner_a_state.json()["version"] == 2
+        assert owner_a_state.json()["traits"] == traits
+        history_a = client.get(
+            f"/api/v1/characters/{character_id}/personality/traits/history"
+        )
+        assert history_a.status_code == 200
+        assert [item["version"] for item in history_a.json()["items"]] == [2, 1]
+
+
 def test_personality_endpoints_require_authentication() -> None:
     with TestClient(create_app()) as client:
         assert (
@@ -150,8 +230,7 @@ def test_neutral_calibration_apply_idempotency_failure_and_base_restore() -> Non
         assert record["input_system_prompt"] == "A librarian from the moon."
         assert record["proposed_tone"] == "warm and concise"
         assert (
-            record["proposed_system_prompt"]
-            == "A calm archivist who collects stories."
+            record["proposed_system_prompt"] == "A calm archivist who collects stories."
         )
         assert record["applied_character_version"] == 2
         assert record["applied_base_version"] == 2

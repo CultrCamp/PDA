@@ -166,6 +166,20 @@ class MemoryLimits:
             raise ValueError("invalid memory list limits")
 
 
+@dataclass(frozen=True)
+class MemoryAccessScope:
+    character_id: UUID | None
+    scope_kind: MemoryScope | None = None
+
+    def allows(self, record: MemoryRecord) -> bool:
+        if record.scope_kind == "owner_shared":
+            return self.scope_kind != "character"
+        return (
+            self.scope_kind != "owner_shared"
+            and record.character_id == self.character_id
+        )
+
+
 class MemoryRecord(_Model):
     id: UUID
     owner_id: UUID

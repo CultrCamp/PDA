@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from pda_logging.timing import MonotonicTimer
 from pda_memory.model import (
     ConflictResolutionState,
     DependencyKind,
@@ -35,6 +36,11 @@ from pda_memory.model import (
     TargetKind,
     TemporaryConversationForbidden,
     _Model,
+)
+from pda_memory.observability import (
+    emit_index_updated,
+    emit_reindex_finished,
+    emit_state_updated,
 )
 from pda_memory.tokenizer import KoreanAwareTokenizer, TokenizedDocument, TokenizedQuery
 from pda_providers.embedding import (
@@ -256,11 +262,17 @@ type _ScopedChunk = tuple[StoredKnowledgeDocument, StoredKnowledgeChunk]
 
 @dataclass(frozen=True)
 class ScopedSearchGrant:
+    """Server-authorized scope; document IDs narrow access, never grant it.
+
+    None permits all documents within the remaining gates; an empty set permits none.
+    """
+
     owner_id: UUID
     allowed_areas: frozenset[MemoryArea]
     scope_mode: ScopeMode
     active_character_id: UUID | None
     as_of: datetime
+    allowed_document_ids: frozenset[UUID] | None = None
 
     def __post_init__(self) -> None:
         if self.scope_mode not in ("active_context", "shared_only", "character_only"):
@@ -275,6 +287,10 @@ class ScopedSearchGrant:
         if self.active_character_id is None or self.scope_mode == "shared_only":
             areas = areas.difference(("self",))
         object.__setattr__(self, "allowed_areas", areas)
+        if self.allowed_document_ids is not None:
+            object.__setattr__(
+                self, "allowed_document_ids", frozenset(self.allowed_document_ids)
+            )
 
     @classmethod
     def for_context(
@@ -284,9 +300,17 @@ class ScopedSearchGrant:
         areas: Iterable[MemoryArea] | None = None,
         scope_mode: ScopeMode = "active_context",
         as_of: datetime | None = None,
+        allowed_document_ids: Iterable[UUID] | None = None,
     ) -> Self:
         allowed = frozenset(get_args(MemoryArea) if areas is None else areas)
-        return cls(owner_id, allowed, scope_mode, active_character_id, as_of or _now())
+        return cls(
+            owner_id,
+            allowed,
+            scope_mode,
+            active_character_id,
+            as_of or _now(),
+            None if allowed_document_ids is None else frozenset(allowed_document_ids),
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -333,6 +357,11 @@ def _visible(
     include_expired: bool = False,
 ) -> bool:
     if doc.owner_id != grant.owner_id or doc.area not in grant.allowed_areas:
+        return False
+    if (
+        grant.allowed_document_ids is not None
+        and doc.id not in grant.allowed_document_ids
+    ):
         return False
     if doc.scope_kind == "owner_shared":
         permitted = doc.character_id is None and grant.scope_mode != "character_only"
@@ -1159,6 +1188,20 @@ async def _embed(
     return tuple(vectors)
 
 
+def _reindex_failure_reason(error: BaseException) -> str:
+    if isinstance(error, EmbeddingDimensionMismatchError):
+        return "dimension_mismatch"
+    if isinstance(error, EmbeddingProviderError):
+        return "embedding_provider_error"
+    if isinstance(error, EmbeddingSpacePendingChunks):
+        return "pending_chunks"
+    if isinstance(error, EmbeddingSpaceSwitchError):
+        return "space_switch_error"
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    return "index_build_failed"
+
+
 class KnowledgeIndexingService:
     def __init__(
         self,
@@ -1388,6 +1431,7 @@ class KnowledgeIndexingService:
         *,
         raise_dimension_mismatch: bool = False,
     ) -> EmbeddingSpace:
+        timer = MonotonicTimer()
         now = self.clock()
         chunks = list(await self.store.list_active_chunks(owner_id, now))
         space = await self.store.create_embedding_space(
@@ -1402,6 +1446,14 @@ class KnowledgeIndexingService:
                 created_at=now,
                 updated_at=now,
             )
+        )
+        emit_state_updated(
+            stage="create_space",
+            item_count=len(chunks),
+            outcome="ok",
+            reason="space_created",
+            duration_ms=timer.elapsed_ms(),
+            index_version=space.index_version,
         )
         try:
             batch_size = embedding_provider.capabilities().max_batch_size
@@ -1471,6 +1523,22 @@ class KnowledgeIndexingService:
                     catch_up_passes += 1
                     continue
                 self._switched_providers[owner_id] = (active.id, embedding_provider)
+                emit_index_updated(
+                    stage="switch",
+                    item_count=active.indexed_chunks,
+                    outcome="ok",
+                    reason="space_switched",
+                    duration_ms=timer.elapsed_ms(),
+                    index_version=active.index_version,
+                )
+                emit_reindex_finished(
+                    stage="reindex",
+                    item_count=active.indexed_chunks,
+                    outcome="ok",
+                    reason="reindexed",
+                    duration_ms=timer.stop(),
+                    index_version=active.index_version,
+                )
                 return active
         except (Exception, asyncio.CancelledError) as error:
             failed = await self.store.update_embedding_space(
@@ -1481,6 +1549,23 @@ class KnowledgeIndexingService:
                         "updated_at": self.clock(),
                     }
                 )
+            )
+            failure_reason = _reindex_failure_reason(error)
+            emit_state_updated(
+                stage="mark_failed",
+                item_count=failed.indexed_chunks,
+                outcome="failed",
+                reason=failure_reason,
+                duration_ms=timer.elapsed_ms(),
+                index_version=failed.index_version,
+            )
+            emit_reindex_finished(
+                stage="reindex",
+                item_count=failed.indexed_chunks,
+                outcome="failed",
+                reason=failure_reason,
+                duration_ms=timer.stop(),
+                index_version=failed.index_version,
             )
             if raise_dimension_mismatch and isinstance(
                 error, EmbeddingDimensionMismatchError

@@ -89,8 +89,15 @@ export interface AvatarControllerState {
 
 export type AvatarParams = Record<string, number>;
 
+export interface AvatarViewport {
+  readonly zoom?: number;
+  readonly panX?: number;
+  readonly panY?: number;
+}
+
 export interface AvatarRenderFrameOptions {
   readonly timeSec?: number;
+  readonly viewport?: AvatarViewport;
 }
 
 export interface AvatarLoadedPart {
@@ -128,6 +135,8 @@ export interface Live2DAvatarControllerOptions {
   readonly autoPlay?: boolean;
   readonly fetch?: typeof globalThis.fetch;
   readonly rendererFactory?: (canvas: HTMLCanvasElement | null) => AvatarRendererPort;
+  /** Host-supplied framing for the current stage dimensions. */
+  readonly resolveViewport?: (canvas: HTMLCanvasElement | null) => AvatarViewport | undefined;
 }
 
 export interface Live2DAvatarController {

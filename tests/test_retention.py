@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -11,14 +12,13 @@ from pda_persistence.retention import (
     DEFAULT_RETENTION_DAYS,
     InMemoryRetentionStore,
     RetentionConflict,
+    RetentionService,
 )
 
 ORIGIN = "http://testserver"
 
 
 def test_in_memory_retention_defaults_versioning_and_conflict() -> None:
-    import asyncio
-
     owner_id = uuid4()
     now = datetime(2026, 12, 22, tzinfo=UTC)
     store = InMemoryRetentionStore()
@@ -109,6 +109,100 @@ def _client():
     app.state.chat = chat
     app.state.retention = InMemoryRetentionStore()
     return TestClient(app, base_url=ORIGIN), owner_id, chat
+
+
+def test_retention_service_updates_and_delegates_recalculation() -> None:
+    owner_id = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+
+    async def run() -> None:
+        chat = _RetentionChat()
+        service = RetentionService(InMemoryRetentionStore(), chat)
+        assert (await service.get_policy(owner_id)).version == 0
+        updated = await service.update_policy(
+            owner_id,
+            retention_days=14,
+            archive_days=30,
+            expected_version=0,
+            now=now,
+        )
+        assert updated.version == 1
+        assert updated.retention_days == 14
+        assert chat.recalculated == [14]
+
+        class _AtomicStore(InMemoryRetentionStore):
+            recalculates_expiry = True
+
+        atomic_chat = _RetentionChat()
+        atomic = RetentionService(_AtomicStore(), atomic_chat)
+        await atomic.update_policy(
+            owner_id,
+            retention_days=9,
+            archive_days=None,
+            expected_version=0,
+            now=now,
+        )
+        assert atomic_chat.recalculated == []
+
+    asyncio.run(run())
+
+
+def test_retention_service_rolls_back_in_memory_policy_when_recalculation_fails() -> (
+    None
+):
+    owner_id = uuid4()
+    other_owner = uuid4()
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+
+    class _FailingRetentionChat(_RetentionChat):
+        async def recalculate_expiry(
+            self, owner_id: UUID, retention_days: int, now: datetime
+        ) -> int:
+            del owner_id, retention_days, now
+            raise RuntimeError("recalculation failed")
+
+    async def run() -> None:
+        store = InMemoryRetentionStore()
+        service = RetentionService(store, _FailingRetentionChat())
+        initial = await store.set(
+            owner_id,
+            retention_days=7,
+            archive_days=14,
+            expected_version=0,
+            now=now,
+        )
+        assert initial.version == 1
+
+        with pytest.raises(RuntimeError, match="recalculation failed"):
+            await service.update_policy(
+                owner_id,
+                retention_days=21,
+                archive_days=None,
+                expected_version=1,
+                now=now,
+            )
+
+        policy = await service.get_policy(owner_id)
+        assert policy.version == 1
+        assert policy.retention_days == 7
+        assert policy.archive_days == 14
+        assert policy.updated_at == now
+
+        with pytest.raises(RuntimeError, match="recalculation failed"):
+            await service.update_policy(
+                other_owner,
+                retention_days=21,
+                archive_days=None,
+                expected_version=0,
+                now=now,
+            )
+        default = await service.get_policy(other_owner)
+        assert default.version == 0
+        assert default.retention_days == DEFAULT_RETENTION_DAYS
+        assert default.archive_days is None
+        assert default.updated_at is None
+
+    asyncio.run(run())
 
 
 def test_retention_setting_endpoint_reports_scope_notes_and_recalculates_expiry() -> (

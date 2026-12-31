@@ -155,10 +155,6 @@ class EmotionRole:
         delta = EmotionDelta(
             **{name: _bounded(value, name) for name, value in raw.items()}
         )
-        expression = (
-            ExpressionHint(**hint)
-            if hint
-            else None
-        )
+        expression = ExpressionHint(**hint) if hint else None
         reason = ",".join(reasons) if reasons else "neutral"
         return EmotionProposal(delta=delta, expression=expression, reason=reason)

@@ -1,6 +1,11 @@
-import { csrfToken } from "./AuthGate";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
+import { isChatEvent, isOwnerEvent } from "./events.ts";
+import type { ChatEvent, OwnerEvent } from "./events.ts";
+
+export type { ChatEvent, ChatEventEnvelope, OwnerEvent } from "./events.ts";
 
 export type TurnState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
@@ -22,6 +27,57 @@ export type Conversation = {
   ephemeral?: boolean;
 };
 
+export type TextPart = {
+  type: "text";
+  text: string;
+};
+
+export type WidgetPart = {
+  type: "widget";
+  widget_id?: string | null;
+  mode: "template" | "guideline" | "generated";
+  html: string;
+  template_hash: string;
+  widget_version: number;
+};
+
+export type MessagePart = TextPart | WidgetPart;
+
+export type AttachmentKind = "image" | "pdf" | "text" | "office";
+
+export type AttachmentStatus = "uploaded" | "attached" | "expired" | "deleted";
+
+export type Attachment = {
+  id: string;
+  conversation_id?: string | null;
+  message_id?: string | null;
+  filename?: string | null;
+  kind: AttachmentKind;
+  mime: string;
+  size: number;
+  content_hash: string;
+  consent: boolean;
+  persistence: boolean;
+  status: AttachmentStatus;
+  expires_at?: string | null;
+  expired?: boolean;
+  created_at: string;
+  has_derived?: boolean;
+};
+
+export type AttachmentFormat = {
+  kind: AttachmentKind;
+  mime: string;
+  extensions: string[];
+};
+
+export type AttachmentLimits = {
+  max_bytes: number;
+  max_per_message: number;
+  upload_ttl_seconds: number;
+  allowed: AttachmentFormat[];
+};
+
 export type Message = {
   id: string;
   conversation_id?: string | null;
@@ -35,6 +91,16 @@ export type Message = {
   version?: number;
   expires_at?: string | null;
   expired?: boolean;
+  parts?: MessagePart[];
+  attachments?: Attachment[];
+};
+
+export type MessageFilters = {
+  q?: string;
+  from?: string;
+  to?: string;
+  from_date?: string;
+  to_date?: string;
 };
 
 export type EphemeralStatus = {
@@ -56,32 +122,22 @@ export type RetentionSetting = {
   backup_delay_note: string;
 };
 
-export type ChatEventEnvelope = {
-  event_id: string;
-  schema_version: 1;
-  occurred_at: string;
-  trace_id: string;
-  stream_id: string;
-  seq: number;
-};
-
-export type ChatEvent = ChatEventEnvelope &
-  (
-    | { type: "chat.delta" | "chat.voice"; payload: { text: string } }
-    | { type: "chat.failed"; payload: { code: string } }
-    | {
-        type: "chat.queued" | "chat.started" | "chat.completed" | "chat.cancelled";
-        payload: Record<string, never>;
-      }
-  );
-
 export class ChatRequestError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+  public readonly reason: string | null;
+
   constructor(
-    public readonly status: number,
+    status: number,
     message: string,
-    public readonly code: string = "request_error",
+    code: string = "request_error",
+    reason: string | null = null,
   ) {
     super(message);
+    this.name = "ChatRequestError";
+    this.status = status;
+    this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -90,13 +146,25 @@ export async function chatRequest<T>(path: string, options?: RequestInit, timeou
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const headers = new Headers(options?.headers);
   headers.set("X-CSRF-Token", csrfToken());
-  const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
+  const url = `/api/v1${path}`;
+  const response = await authenticatedFetch(url, {
+    cache: "no-store",
+    ...options,
+    headers,
+    signal,
+  });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
-    const error = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
+    const error = (await response.json().catch(() => ({}))) as {
+      code?: string;
+      message?: string;
+      reason?: string;
+    };
     throw new ChatRequestError(
       response.status,
       error.message ?? "대화 서비스에 연결할 수 없습니다.",
       error.code ?? "request_error",
+      typeof error.reason === "string" ? error.reason : null,
     );
   }
   return response.json() as Promise<T>;
@@ -133,7 +201,7 @@ export async function readConversation(
 export async function readConversationMessages(
   conversationId: string,
   signal: AbortSignal,
-  filters?: { q?: string; from?: string; to?: string },
+  filters?: MessageFilters,
 ): Promise<Message[]> {
   const messages: Message[] = [];
   let cursor: number | null = 0;
@@ -142,6 +210,8 @@ export async function readConversationMessages(
     if (filters?.q?.trim()) params.set("q", filters.q.trim());
     if (filters?.from) params.set("from", filters.from);
     if (filters?.to) params.set("to", filters.to);
+    if (filters?.from_date) params.set("from_date", filters.from_date);
+    if (filters?.to_date) params.set("to_date", filters.to_date);
     const page: { items: Message[]; next_cursor: number | null } = await chatRequest(
       `/conversations/${encodeURIComponent(conversationId)}/messages?${params.toString()}`,
       { signal },
@@ -153,7 +223,7 @@ export async function readConversationMessages(
 }
 
 export async function searchHistoryMessages(
-  filters: { q?: string; from?: string; to?: string; conversationId?: string },
+  filters: MessageFilters & { conversationId?: string },
   signal: AbortSignal,
 ): Promise<Message[]> {
   const params = new URLSearchParams({ limit: "100" });
@@ -165,6 +235,8 @@ export async function searchHistoryMessages(
   if (filters.q?.trim()) params.set("q", filters.q.trim());
   if (filters.from) params.set("from", filters.from);
   if (filters.to) params.set("to", filters.to);
+  if (filters.from_date) params.set("from_date", filters.from_date);
+  if (filters.to_date) params.set("to_date", filters.to_date);
   const page = await chatRequest<{ items: Message[]; next_cursor: number | null }>(
     `/messages?${params.toString()}`,
     { signal },
@@ -172,18 +244,61 @@ export async function searchHistoryMessages(
   return page.items;
 }
 
-export async function readEventsSince(after: number, signal: AbortSignal): Promise<ChatEvent[]> {
-  const events: ChatEvent[] = [];
-  let cursor: number | null = after;
-  while (cursor !== null) {
-    const page: { items: ChatEvent[]; next_cursor: number | null } = await chatRequest(
-      `/events?after=${cursor}&limit=100`,
-      { signal },
-    );
-    events.push(...page.items);
-    cursor = page.next_cursor;
+export type EventsBatch = {
+  readonly chat: ChatEvent[];
+  readonly owner: OwnerEvent[];
+};
+
+const MAX_EVENT_PAGES = 100;
+
+function normalizeCursor(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
+function nextCursor(value: unknown, current: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value > current ? value : null;
+}
+
+export async function readEventsPage(
+  after: number,
+  ownerAfter: number,
+  signal: AbortSignal,
+): Promise<EventsBatch> {
+  const chat: ChatEvent[] = [];
+  const owner: OwnerEvent[] = [];
+  let chatCursor = normalizeCursor(after);
+  let ownerCursor = normalizeCursor(ownerAfter);
+  let pages = 0;
+  while (pages < MAX_EVENT_PAGES) {
+    const query = `after=${chatCursor}&limit=100${
+      ownerCursor > 0 ? `&owner_after=${ownerCursor}` : ""
+    }`;
+    const page = await chatRequest<{
+      items?: unknown[];
+      next_cursor?: number | null;
+      next_owner_cursor?: number | null;
+    }>(`/events?${query}`, { signal });
+    pages += 1;
+    if (Array.isArray(page.items)) {
+      for (const item of page.items) {
+        if (isChatEvent(item)) chat.push(item);
+        else if (isOwnerEvent(item)) owner.push(item);
+      }
+    }
+    const advancedChat = nextCursor(page.next_cursor, chatCursor);
+    const advancedOwner = nextCursor(page.next_owner_cursor, ownerCursor);
+    if (advancedChat === null && advancedOwner === null) break;
+    if (advancedChat !== null) chatCursor = advancedChat;
+    if (advancedOwner !== null) ownerCursor = advancedOwner;
   }
-  return events;
+  return { chat, owner };
+}
+
+export async function readEventsSince(after: number, signal: AbortSignal): Promise<ChatEvent[]> {
+  const batch = await readEventsPage(after, 0, signal);
+  return batch.chat;
 }
 
 export async function readEphemeralStatus(signal: AbortSignal): Promise<EphemeralStatus> {
@@ -242,9 +357,31 @@ export async function readDiagnostics(signal: AbortSignal): Promise<OpsDiagnosti
   try {
     return await chatRequest<OpsDiagnostics>("/ops/diagnostics", { signal });
   } catch (error) {
-    if (error instanceof ChatRequestError && (error.status === 404 || error.status === 503)) {
+    if (error instanceof ChatRequestError && error.status === 404) {
       return null;
     }
     throw error;
   }
+}
+
+export async function readAttachmentLimits(signal?: AbortSignal): Promise<AttachmentLimits> {
+  return chatRequest<AttachmentLimits>("/attachments/limits", { signal });
+}
+
+export async function uploadAttachment(file: File): Promise<Attachment> {
+  const form = new FormData();
+  form.set("file", file);
+  // 파일 선택 자체가 첨부·분석·전송 동의다. 서버의 동의 기록 계약은 유지한다.
+  form.set("consent", "true");
+  return chatRequest<Attachment>("/attachments", { method: "POST", body: form }, 60000);
+}
+
+export async function deleteAttachment(attachmentId: string): Promise<Attachment> {
+  return chatRequest<Attachment>(`/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function attachmentContentPath(attachmentId: string): string {
+  return `/api/v1/attachments/${encodeURIComponent(attachmentId)}/content`;
 }

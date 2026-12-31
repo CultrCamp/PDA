@@ -4,11 +4,17 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pda_request_queue import RequestQueueFull
+
 EmbeddingMetric = Literal["cosine", "l2", "ip"]
 
 
 class EmbeddingProviderError(Exception):
     pass
+
+
+class EmbeddingQueueFullError(EmbeddingProviderError):
+    code = RequestQueueFull.code
 
 
 class EmbeddingTimeoutError(EmbeddingProviderError):

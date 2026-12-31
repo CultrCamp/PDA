@@ -9,9 +9,14 @@ import {
   setEphemeralRecall,
 } from "./chat";
 import type { EphemeralStatus, RetentionSetting } from "./chat";
+import { useKnowledgeCharacter } from "./KnowledgeView";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
+import { Button } from "./ui/primitives";
 
 type MemorySource = {
   source_kind: string;
+  source_character_id?: string | null;
   conversation_id?: string | null;
   turn_id?: string | null;
   source_time?: string | null;
@@ -115,7 +120,8 @@ function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConf
  * - `character`: memories owned by the given character (character info modal).
  * - legacy (no scope prop): current behavior (shared + active character).
  */
-export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
+function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
+  const timeZone = useDisplayTimezone();
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [query, setQuery] = useState("");
   const [layer, setLayer] = useState("");
@@ -134,6 +140,10 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
   const [busy, setBusy] = useState(false);
 
   const config = memoryScopeConfig(scope);
+  function scopedPath(path: string, extra: Record<string, string> = {}) {
+    const params = new URLSearchParams({ ...config.params, ...extra });
+    return params.size ? `${path}?${params}` : path;
+  }
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ limit: "50", ...memoryScopeConfig(scope).params });
@@ -174,8 +184,8 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     setFeedback("");
     try {
       const [revisions, linked] = await Promise.all([
-        chatRequest<{ items: MemoryRevision[] }>(`/memories/${item.id}/history`),
-        chatRequest<{ items: MemoryLink[] }>(`/memories/${item.id}/links`),
+        chatRequest<{ items: MemoryRevision[] }>(scopedPath(`/memories/${item.id}/history`)),
+        chatRequest<{ items: MemoryLink[] }>(scopedPath(`/memories/${item.id}/links`)),
       ]);
       setHistory(revisions.items);
       setLinks(linked.items);
@@ -191,7 +201,7 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     setError("");
     setFeedback("");
     try {
-      const updated = await chatRequest<MemoryRecord>(`/memories/${selected.id}`, {
+      const updated = await chatRequest<MemoryRecord>(scopedPath(`/memories/${selected.id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -223,7 +233,7 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     setError("");
     setFeedback("");
     try {
-      const updated = await chatRequest<MemoryRecord>(`/memories/${selected.id}/pin`, {
+      const updated = await chatRequest<MemoryRecord>(scopedPath(`/memories/${selected.id}/pin`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -248,14 +258,14 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     setFeedback("");
     try {
       await chatRequest<MemoryRecord>(
-        `/memories/${selected.id}?expected_version=${selected.version}`,
+        scopedPath(`/memories/${selected.id}`, { expected_version: String(selected.version) }),
         { method: "DELETE" },
       );
       setSelected(undefined);
       setHistory([]);
       setLinks([]);
       await load();
-      setFeedback("기억을 삭제했습니다. tombstone이 전파됩니다.");
+      setFeedback("기억을 삭제했습니다.");
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -267,7 +277,7 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
     setBusy(true);
     setError("");
     try {
-      const data = await chatRequest<MemoryExport>("/memories/export");
+      const data = await chatRequest<MemoryExport>(scopedPath("/memories/export"));
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -296,15 +306,22 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
         <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <button disabled={busy}>{busy ? "조회 중…" : "검색"}</button>
-        <button type="button" disabled={busy} onClick={() => void exportAll()}>JSON 내보내기</button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>{busy ? "조회 중…" : "검색"}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void exportAll()}>이 범위 JSON 내보내기</Button>
       </form>
       <ul className="memory-list">
         {items.map((item) => (
           <li key={item.id}>
-            <button type="button" disabled={busy} onClick={() => void select(item)}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="memory-item-button"
+              disabled={busy}
+              onClick={() => void select(item)}
+            >
               {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
-            </button>
+            </Button>
           </li>
         ))}
         {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
@@ -318,7 +335,19 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
             <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
             <dt>중요도·신뢰도</dt><dd>{selected.importance} · {selected.confidence}</dd>
             <dt>상태</dt><dd>{selected.status}{selected.pinned ? " · 고정" : ""} · v{selected.version}</dd>
-            <dt>출처</dt><dd>{selected.sources.map((source) => `${source.source_kind}${source.turn_id ? ` turn:${source.turn_id}` : ""}`).join(", ") || "없음"}</dd>
+            <dt>출처</dt><dd><ul aria-label="기억 출처">
+              {selected.sources.map((source, index) => (
+                <li key={index}>
+                  {source.source_kind}
+                  {source.source_character_id && ` · 캐릭터 ${source.source_character_id}`}
+                  {source.source_time && <> · <time dateTime={source.source_time}>{formatDateTimeInZone(source.source_time, timeZone)}</time></>}
+                  {source.source_deleted ? " · 원문 삭제됨" :
+                    source.source_kind === "conversation" && !source.conversation_id ? " · 원문 접근 제한" :
+                    source.citation_label ? ` · ${source.citation_label}` : ""}
+                </li>
+              ))}
+              {selected.sources.length === 0 && <li>없음</li>}
+            </ul></dd>
           </dl>
           <form className="character-create-form" onSubmit={(event) => void save(event)}>
             <label>내용<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
@@ -327,15 +356,15 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
             <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
             <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
             <div className="character-motion-row">
-              <button disabled={busy}>기억 저장</button>
-              <button type="button" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</button>
-              <button type="button" disabled={busy} onClick={() => void remove()}>삭제</button>
+              <Button type="submit" variant="primary" size="sm" disabled={busy}>기억 저장</Button>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>삭제</Button>
             </div>
           </form>
           <h4>수정 이력</h4>
           <ul>
             {history.map((revision) => (
-              <li key={revision.id}>{revision.created_at} · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
+              <li key={revision.id}><time dateTime={revision.created_at}>{formatDateTimeInZone(revision.created_at, timeZone)}</time> · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
             ))}
           </ul>
           <h4>링크</h4>
@@ -349,6 +378,11 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
       )}
     </div>
   );
+}
+
+export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
+  const key = scope?.kind === "character" ? `character:${scope.characterId}` : scope?.kind ?? "active";
+  return <MemoryPanelContent key={key} scope={scope} />;
 }
 
 export function RetentionSettings() {
@@ -448,7 +482,7 @@ export function RetentionSettings() {
                 onChange={(event) => setArchiveDays(event.target.value)}
               />
             </label>
-            <button disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</button>
+            <Button type="submit" variant="primary" size="sm" hug disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</Button>
             <p>
               제어 가능한 삭제 범위: {retention.controllable_deletion_scope.join(", ")} (v{retention.version})
             </p>
@@ -483,12 +517,15 @@ export function RetentionSettings() {
 }
 
 export function MemoryView() {
+  const context = useKnowledgeCharacter(true);
   return (
     <div className="memory-view">
       <RetentionSettings />
       <section className="provider-section" aria-label="기억 검색">
         <h2>기억</h2>
-        <MemoryPanel />
+        {!context ? <p role="status">활성 캐릭터를 확인하는 중입니다.</p> :
+          context.error ? <p role="alert">{context.error.message}</p> :
+          <MemoryPanel key={context.id ?? "shared"} />}
       </section>
     </div>
   );

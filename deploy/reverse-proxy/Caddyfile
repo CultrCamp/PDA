@@ -1,0 +1,23 @@
+example.com {
+    request_body {
+        max_size 100MB
+    }
+
+    reverse_proxy https://localhost:9444 {
+        header_up Host example.com
+        header_up X-Forwarded-Host example.com
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Port 443
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Real-IP {remote_host}
+        header_up -Forwarded
+
+        # WebSocket and SSE forwarding are supported automatically.
+        transport http {
+            tls_server_name localhost
+            tls_insecure_skip_verify
+            dial_timeout 10s
+            compression off
+        }
+    }
+}

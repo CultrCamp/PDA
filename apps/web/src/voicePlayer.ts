@@ -11,10 +11,37 @@ const MAX_HOLD_BYTES = MAX_HOLD_SECONDS * VOICE_SAMPLE_RATE * 2;
 const HOLD_LIMIT_STATUS =
   "응답이 매우 길어 음성 재생을 여기서 종료합니다. 텍스트 응답을 확인하세요.";
 
+export type VoiceChunkMeta = {
+  generationId?: string;
+  utteranceId?: string;
+  segmentId?: string;
+  segmentIndex?: number;
+  timingSource?: "native" | "estimated";
+};
+
+export type ScheduledChunk = {
+  meta: VoiceChunkMeta | null;
+  startAt: number;
+  endAt: number;
+  sampleRate: number;
+};
+
+/** Minimal AudioContext surface used by VoicePlayer (tests can inject a fake). */
+export interface AudioContextLike {
+  readonly state: AudioContextState;
+  readonly currentTime: number;
+  readonly destination: AudioDestinationNode;
+  resume(): Promise<void>;
+  createAnalyser?(): AnalyserNode;
+  createBuffer(numberOfChannels: number, length: number, sampleRate: number): AudioBuffer;
+  createBufferSource(): AudioBufferSourceNode;
+}
+
 type HeldChunk = {
   readonly bytes: Uint8Array;
   readonly sampleRate: number;
   readonly duration: number;
+  readonly meta: VoiceChunkMeta | null;
 };
 
 /**
@@ -24,23 +51,31 @@ type HeldChunk = {
  * s16le PCM and drained in FIFO order when scheduled time becomes available.
  */
 export class VoicePlayer {
-  private context: AudioContext | null;
+  private context: AudioContextLike | null;
   private readonly sources = new Set<AudioBufferSourceNode>();
   private readonly held: HeldChunk[] = [];
   private heldBytes = 0;
   private end = 0;
   private played = false;
+  private hadAudio = false;
   private stopped = false;
   private completed = false;
+  private finished = false;
   private analyser: AnalyserNode | null = null;
   private lipSamples: Float32Array<ArrayBuffer> | null = null;
   private lipTimer: ReturnType<typeof setInterval> | null = null;
   private lipOpen = 0;
   private readonly onStatus: (status: string) => void;
+  private onSchedule: ((info: ScheduledChunk) => void) | undefined;
 
-  constructor(onStatus: (status: string) => void = () => {}, context: AudioContext | null = null) {
+  constructor(
+    onStatus: (status: string) => void = () => {},
+    context: AudioContextLike | null = null,
+    onSchedule?: (info: ScheduledChunk) => void,
+  ) {
     this.onStatus = onStatus;
     this.context = context;
+    this.onSchedule = onSchedule;
   }
 
   get isStopped(): boolean {
@@ -51,6 +86,21 @@ export class VoicePlayer {
     return this.played;
   }
 
+  /** Current playback clock of the underlying AudioContext. */
+  get currentTime(): number {
+    return this.context?.currentTime ?? 0;
+  }
+
+  /** Scheduled end time (AudioContext clock) of all queued chunks. */
+  get scheduledEnd(): number {
+    return this.end;
+  }
+
+  /** Replaces the schedule listener (used by SpeechPerformance). */
+  setOnSchedule(listener?: ((info: ScheduledChunk) => void) | null): void {
+    this.onSchedule = listener ?? undefined;
+  }
+
   /** Stops any in-flight audio and prepares the player for a new turn. */
   begin(): void {
     this.stopSources();
@@ -58,8 +108,10 @@ export class VoicePlayer {
     this.stopLipSync();
     this.end = 0;
     this.played = false;
+    this.hadAudio = false;
     this.stopped = false;
     this.completed = false;
+    this.finished = false;
   }
 
   /** Resets the player for a new turn, clearing scheduled and held audio. */
@@ -122,7 +174,7 @@ export class VoicePlayer {
     publishLipSync(null);
   }
 
-  play(audio: string, sampleRate = VOICE_SAMPLE_RATE): void {
+  play(audio: string, sampleRate = VOICE_SAMPLE_RATE, meta?: VoiceChunkMeta): void {
     if (this.stopped || !this.context) return;
     let raw: string;
     try {
@@ -139,6 +191,7 @@ export class VoicePlayer {
       bytes,
       sampleRate,
       duration: raw.length / (sampleRate * 2),
+      meta: meta ?? null,
     });
     this.heldBytes += bytes.length;
     this.drain();
@@ -159,6 +212,9 @@ export class VoicePlayer {
     const hadPlayback = this.played && !this.stopped;
     this.stopped = true;
     this.completed = false;
+    this.finished = false;
+    this.played = false;
+    this.hadAudio = false;
     this.stopSources();
     this.clearHeld();
     this.stopLipSync();
@@ -182,7 +238,7 @@ export class VoicePlayer {
     this.maybeFinish();
   }
 
-  private schedule(context: AudioContext, chunk: HeldChunk): void {
+  private schedule(context: AudioContextLike, chunk: HeldChunk): void {
     const pcm = new DataView(
       chunk.bytes.buffer,
       chunk.bytes.byteOffset,
@@ -198,13 +254,42 @@ export class VoicePlayer {
     source.connect(this.analyser ?? context.destination);
     this.sources.add(source);
     source.onended = () => {
-      this.sources.delete(source);
+      // Ignore late callbacks from sources detached by stop/begin/reset.
+      if (!this.sources.delete(source)) return;
       this.drain();
+      if (this.sources.size === 0 && this.held.length === 0) {
+        // Always clear lipsync when playback drains.
+        this.stopLipSync();
+        if (!this.completed) {
+          // The generation is still open (e.g. transient stream gap); more
+          // chunks may arrive, so keep completion pending without a terminal
+          // status. A later complete() or chunk resumes playback cleanly.
+          return;
+        }
+        this.played = false;
+        if (!this.finished) {
+          this.finished = true;
+          this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+        }
+      }
     };
     const at = Math.max(context.currentTime, this.end);
     source.start(at);
+    const endAt = at + chunk.duration;
     this.played = true;
-    this.end = at + chunk.duration;
+    this.hadAudio = true;
+    this.finished = false;
+    this.end = endAt;
+    try {
+      this.onSchedule?.({
+        meta: chunk.meta,
+        startAt: at,
+        endAt,
+        sampleRate: chunk.sampleRate,
+      });
+    } catch {
+      // A broken schedule listener must not interrupt audio playback.
+    }
     this.startLipSync();
     this.onStatus("AI 생성 음성 재생 중");
   }
@@ -212,11 +297,20 @@ export class VoicePlayer {
   private maybeFinish(): void {
     if (this.stopped || !this.completed) return;
     if (this.held.length > 0) return;
-    const context = this.context;
-    const exhausted = context === null || this.end <= context.currentTime;
-    if (!exhausted) return;
+    if (this.sources.size > 0) {
+      const context = this.context;
+      const exhausted = context === null || this.end <= context.currentTime;
+      if (!exhausted) return;
+    }
+    // With no scheduled or held sources there is nothing left to end, so always
+    // stop lipsync and clear playing state (even if played is false or end is
+    // stale/ahead of the playback clock).
     this.stopLipSync();
-    this.onStatus(this.played ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+    this.played = false;
+    if (!this.finished) {
+      this.finished = true;
+      this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+    }
   }
 
   private clearHeld(): void {
@@ -226,6 +320,8 @@ export class VoicePlayer {
 
   private stopSources(): void {
     for (const source of this.sources) {
+      // Detach first so late `ended` callbacks cannot drain old or new queues.
+      source.onended = null;
       try {
         source.stop();
       } catch {

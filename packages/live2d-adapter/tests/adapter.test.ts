@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { BASIC_EXPRESSION_IDS, createLive2DAvatarController } from "../src/index.ts";
+import {
+  AvatarAdapterError,
+  BASIC_EXPRESSION_IDS,
+  createLive2DAvatarController,
+  preloadAvatarModel,
+} from "../src/index.ts";
 import type {
   AvatarControllerState,
   AvatarLoadedRig,
@@ -434,4 +439,289 @@ test("S1: user-provided model rigs (hanaka-haru, iruka, and baek-sundeok) load a
     assert.equal(controller.step(1 / 60, 0.1).rendered, true);
     controller.dispose();
   }
+});
+
+test("S1: forwards host-supplied viewport framing to renderer frames", async () => {
+  const renderer = new StubRenderer();
+  let resolvedCanvas: HTMLCanvasElement | null | undefined;
+  const controller = createLive2DAvatarController(null, {
+    rendererFactory: () => renderer,
+    fetch: makeFixtureFetch(),
+    autoPlay: false,
+    resolveViewport: (canvas) => {
+      resolvedCanvas = canvas;
+      return { zoom: 1.4, panY: 0.04 };
+    },
+  });
+  await controller.load(SYNTHETIC_SOURCE);
+  assert.equal(controller.step(1 / 60, 0.5).rendered, true);
+  assert.equal(resolvedCanvas, null);
+  assert.deepEqual(renderer.renderedFrames.at(-1)?.options.viewport, {
+    zoom: 1.4,
+    panY: 0.04,
+  });
+  controller.dispose();
+});
+
+type FakeCanvas = HTMLCanvasElement & { readonly removed: number };
+
+function makeFakeCanvas(): FakeCanvas {
+  let removed = 0;
+  const canvas = {
+    width: 300,
+    height: 150,
+    hidden: false,
+    remove() {
+      removed += 1;
+    },
+    get removed() {
+      return removed;
+    },
+  };
+  return canvas as unknown as FakeCanvas;
+}
+
+function withFakeDocument(createCanvas: () => HTMLCanvasElement) {
+  const globals = globalThis as Record<string, unknown>;
+  const previousDocument = globals.document;
+  const created: string[] = [];
+  globals.document = {
+    createElement(tag: string) {
+      created.push(tag);
+      return createCanvas();
+    },
+  };
+  return {
+    created,
+    restore: () => {
+      if (previousDocument === undefined) delete globals.document;
+      else globals.document = previousDocument;
+    },
+  };
+}
+
+test("preloadAvatarModel creates a hidden 1x1 canvas, loads with autoPlay off, disposes and removes it", async () => {
+  const canvas = makeFakeCanvas();
+  const renderer = new StubRenderer();
+  const documentStub = withFakeDocument(() => canvas);
+  let fetchCalls = 0;
+  try {
+    await preloadAvatarModel(SYNTHETIC_SOURCE, {
+      rendererFactory: () => renderer,
+      fetch: async () => {
+        fetchCalls += 1;
+        return new Response(SYNTHETIC_RIG_JSON, { status: 200 });
+      },
+    });
+  } finally {
+    documentStub.restore();
+  }
+  assert.deepEqual(documentStub.created, ["canvas"]);
+  assert.equal(canvas.width, 1);
+  assert.equal(canvas.height, 1);
+  assert.equal(canvas.hidden, true);
+  assert.equal(fetchCalls, 1);
+  assert.equal(renderer.loadedManifests.length, 1);
+  assert.equal(renderer.disposeCount, 1);
+  assert.equal(canvas.removed, 1);
+});
+
+test("preloadAvatarModel cleans up on manifest invalid, 404, WebGL unavailable and loadRig failure", async () => {
+  const cases: Array<{
+    name: string;
+    source?: AvatarModelSource;
+    rendererFactory?: (canvas: HTMLCanvasElement | null) => AvatarRendererPort;
+    fetch?: typeof fetch;
+    expected: RegExp;
+  }> = [
+    {
+      name: "manifest invalid",
+      fetch: makeFixtureFetch('{"schema": 999, "parts": []}'),
+      expected: /MANIFEST_INVALID/,
+    },
+    {
+      name: "404",
+      fetch: makeFixtureFetch(() => new Response("Not Found", { status: 404 })),
+      expected: /ASSET_LOAD_FAILED/,
+    },
+    {
+      name: "WebGL unavailable",
+      rendererFactory: () => {
+        throw new Error("WebGL2 context is not supported");
+      },
+      fetch: makeFixtureFetch(),
+      expected: /WEBGL_UNAVAILABLE/,
+    },
+    {
+      name: "loadRig throw",
+      rendererFactory: () => {
+        const renderer = new StubRenderer();
+        renderer.loadError = new Error("texture upload failed");
+        return renderer;
+      },
+      fetch: makeFixtureFetch(),
+      expected: /ASSET_LOAD_FAILED/,
+    },
+  ];
+
+  for (const testCase of cases) {
+    const canvas = makeFakeCanvas();
+    const renderers: StubRenderer[] = [];
+    const documentStub = withFakeDocument(() => canvas);
+    try {
+      await assert.rejects(
+        () =>
+          preloadAvatarModel(testCase.source ?? SYNTHETIC_SOURCE, {
+            rendererFactory:
+              testCase.rendererFactory ??
+              (() => {
+                const renderer = new StubRenderer();
+                renderers.push(renderer);
+                return renderer;
+              }),
+            fetch: testCase.fetch ?? makeFixtureFetch(),
+          }),
+        testCase.expected,
+        testCase.name,
+      );
+    } finally {
+      documentStub.restore();
+    }
+    assert.equal(canvas.removed, 1, `${testCase.name}: adapter canvas should be removed`);
+    for (const renderer of renderers) {
+      assert.equal(renderer.disposeCount, 1, `${testCase.name}: renderer should be disposed`);
+    }
+  }
+
+  // Verify the renderer instance is disposed for the loadRig failure case.
+  const renderer = new StubRenderer();
+  renderer.loadError = new Error("texture upload failed");
+  const canvas = makeFakeCanvas();
+  const documentStub = withFakeDocument(() => canvas);
+  try {
+    await assert.rejects(
+      () =>
+        preloadAvatarModel(SYNTHETIC_SOURCE, {
+          rendererFactory: () => renderer,
+          fetch: makeFixtureFetch(),
+        }),
+      /ASSET_LOAD_FAILED/,
+    );
+  } finally {
+    documentStub.restore();
+  }
+  assert.equal(renderer.disposeCount, 1);
+  assert.equal(canvas.removed, 1);
+});
+
+test("preloadAvatarModel rejects unpermitted sources before creating canvas, controller or fetch", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const previousDocument = globals.document;
+  let documentCalls = 0;
+  globals.document = {
+    createElement() {
+      documentCalls += 1;
+      return makeFakeCanvas();
+    },
+  };
+  let createCanvasCalls = 0;
+  let rendererCalls = 0;
+  let fetchCalls = 0;
+  try {
+    await assert.rejects(
+      () =>
+        preloadAvatarModel(
+          {
+            ...SYNTHETIC_SOURCE,
+            id: "langcore",
+            rigUrl: "/vendor/langcore-live2d-studio/public/model/rig.json",
+            license: "",
+            attribution: "",
+          },
+          {
+            createCanvas: () => {
+              createCanvasCalls += 1;
+              return makeFakeCanvas();
+            },
+            rendererFactory: () => {
+              rendererCalls += 1;
+              return new StubRenderer();
+            },
+            fetch: async () => {
+              fetchCalls += 1;
+              return new Response(SYNTHETIC_RIG_JSON, { status: 200 });
+            },
+          },
+        ),
+      /LICENSE_NOT_PERMITTED/,
+    );
+  } finally {
+    if (previousDocument === undefined) delete globals.document;
+    else globals.document = previousDocument;
+  }
+  assert.equal(documentCalls, 0);
+  assert.equal(createCanvasCalls, 0);
+  assert.equal(rendererCalls, 0);
+  assert.equal(fetchCalls, 0);
+});
+
+test("preloadAvatarModel disposes but does not remove a caller-supplied canvas", async () => {
+  const canvas = makeFakeCanvas();
+  const renderer = new StubRenderer();
+  let documentCalls = 0;
+  const globals = globalThis as Record<string, unknown>;
+  const previousDocument = globals.document;
+  globals.document = {
+    createElement() {
+      documentCalls += 1;
+      return makeFakeCanvas();
+    },
+  };
+  try {
+    await preloadAvatarModel(SYNTHETIC_SOURCE, {
+      createCanvas: () => canvas,
+      rendererFactory: () => renderer,
+      fetch: makeFixtureFetch(),
+    });
+  } finally {
+    if (previousDocument === undefined) delete globals.document;
+    else globals.document = previousDocument;
+  }
+  assert.equal(documentCalls, 0);
+  assert.equal(canvas.removed, 0);
+  assert.equal(renderer.loadedManifests.length, 1);
+  assert.equal(renderer.disposeCount, 1);
+});
+
+test("preloadAvatarModel rejects and cleans up when aborted", async () => {
+  const canvas = makeFakeCanvas();
+  const renderer = new StubRenderer();
+  const documentStub = withFakeDocument(() => canvas);
+  const abortController = new AbortController();
+  const fetchImpl: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      const abort = () => reject(new DOMException("Aborted", "AbortError"));
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  const pending = preloadAvatarModel(SYNTHETIC_SOURCE, {
+    rendererFactory: () => renderer,
+    fetch: fetchImpl,
+    signal: abortController.signal,
+  });
+  abortController.abort();
+  try {
+    await assert.rejects(
+      pending,
+      (error: unknown) => error instanceof AvatarAdapterError && error.code === "ASSET_LOAD_FAILED",
+    );
+  } finally {
+    documentStub.restore();
+  }
+  assert.equal(renderer.disposeCount, 1);
+  assert.equal(canvas.removed, 1);
 });

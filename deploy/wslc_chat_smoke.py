@@ -40,7 +40,6 @@ READY_URL = "http://127.0.0.1:8080/health/ready"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_DIR = Path(__file__).resolve().parent
 SECRETS_DIR = DEPLOY_DIR / ".smoke-secrets"
-MIGRATIONS_DIR = REPO_ROOT / "migrations"
 DOCKERFILE = DEPLOY_DIR / "chat-smoke.Dockerfile"
 
 
@@ -94,11 +93,7 @@ def _bind(path: Path, target: str, *, readonly: bool = False) -> str:
 def _app_common_args() -> list[str]:
     return [
         "-e",
-        "PDA_SMOKE_CONFIG=/run/smoke/chat.json",
-        "-e",
-        "PDA_SMOKE_OWNER_REF=/run/smoke/owner-password",
-        "-e",
-        "PDA_SMOKE_ORIGIN=http://localhost:8080",
+        "PDA_CONFIG_FILE=/run/smoke/chat.json",
         "-v",
         _bind(SECRETS_DIR, "/run/smoke", readonly=True),
         "-v",
@@ -201,8 +196,6 @@ def cmd_up(args: argparse.Namespace) -> None:
         "POSTGRES_PASSWORD_FILE=/run/smoke/postgres-password",
         "-v",
         f"{POSTGRES_VOLUME}:/var/lib/postgresql/data",
-        "-v",
-        _bind(MIGRATIONS_DIR, "/docker-entrypoint-initdb.d", readonly=True),
         "-v",
         _bind(SECRETS_DIR, "/run/smoke", readonly=True),
         "--health-cmd",

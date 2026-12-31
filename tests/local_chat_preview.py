@@ -37,7 +37,7 @@ from pda_persistence.chat import (
     Turn,
     TurnState,
 )
-from pda_providers.llm import LLMProviderError
+from pda_providers.llm import LLMProviderError, classify_llm_error
 
 ORIGIN = "http://localhost:5173"
 COOKIE = "pda_mock_session"
@@ -69,6 +69,7 @@ class PreviewChat:
         self._archived: dict[UUID, tuple[Conversation, list[Message]]] = {}
         self._agent = agent
         self._turns: dict[UUID, Turn] = {}
+        self._errors: dict[UUID, str | None] = {}
         self._inputs: dict[UUID, str] = {}
         self._admitted: dict[UUID, UUID] = {}
         self._stopping: set[UUID] = set()
@@ -173,9 +174,7 @@ class PreviewChat:
         )
         return items[after : after + limit]
 
-    async def conversation(
-        self, owner_id: UUID, conversation_id: UUID
-    ) -> Conversation:
+    async def conversation(self, owner_id: UUID, conversation_id: UUID) -> Conversation:
         if owner_id != self.owner_id:
             raise ChatMissing
         if conversation_id == self._conversation.id:
@@ -196,6 +195,7 @@ class PreviewChat:
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]:
         await self.active(owner_id)
         active_items = [
@@ -203,6 +203,7 @@ class PreviewChat:
                 update={
                     "conversation_id": self._conversation.id,
                     "state": self._turns[message.turn_id].state,
+                    "error_code": self._errors.get(message.turn_id),
                 }
             )
             for message in self._messages
@@ -227,6 +228,8 @@ class PreviewChat:
             items = [m for m in items if m.created_at >= from_at]
         if to_at is not None:
             items = [m for m in items if m.created_at <= to_at]
+        if to_before is not None:
+            items = [m for m in items if m.created_at < to_before]
         if all_conversations:
             return items[after : after + limit]
         return items[:limit]
@@ -236,8 +239,15 @@ class PreviewChat:
         return self._outbox[after : after + limit]
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn:
+        del attachment_ids
         conversation = await self.active(owner_id)
         previous = self._admitted.get(key)
         if previous is not None:
@@ -315,11 +325,22 @@ class PreviewChat:
             )
         )
 
-    def _change(self, turn: Turn, state: TurnState, kind: EventType) -> Turn:
+    def _change(
+        self,
+        turn: Turn,
+        state: TurnState,
+        kind: EventType,
+        *,
+        code: str | None = None,
+    ) -> Turn:
         updated = turn.model_copy(update={"state": state, "version": turn.version + 1})
         self._turns[turn.id] = updated
+        if kind == "chat.failed":
+            self._errors[turn.id] = code or "reply_failed"
         self._add_event(
-            updated, kind, code="reply_failed" if kind == "chat.failed" else None
+            updated,
+            kind,
+            code=self._errors[turn.id] if kind == "chat.failed" else None,
         )
         return updated
 
@@ -370,8 +391,14 @@ class PreviewChat:
                 turn = self._change(turn, "succeeded", "chat.completed")
                 self._add_message(turn, "assistant", reply)
                 await self._apply_emotion(turn, history, reply)
-        except LLMProviderError:
-            self._change(turn, "failed", "chat.failed")
+        except LLMProviderError as exc:
+            _, classified = classify_llm_error(exc)
+            self._change(
+                turn,
+                "failed",
+                "chat.failed",
+                code="reply_failed" if classified == "provider_error" else classified,
+            )
             await self._agent.gateway.confirm_termination(request_id)
         finally:
             self._stopping.discard(turn.id)

@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-import asyncpg
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
+from sqlalchemy import exists, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_logging import LogLevel, get_logger
 from pda_memory.model import (
     BaseEditor,
     BasePersonalityVersion,
@@ -23,10 +28,22 @@ from pda_memory.model import (
     RelationshipDelta,
     RelationshipExpression,
 )
+from pda_persistence.db import session_scope
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.schema import (
+    auth_audit,
+    character_bundle,
+    chat_job,
+    conversation,
+    persona_traits,
+    personality_base_version,
+    personality_calibration,
+    personality_state,
+    personality_version,
+)
 
 
-def _row_traits(row: asyncpg.Record) -> PersonalityTraits:
+def _row_traits(row) -> PersonalityTraits:
     return PersonalityTraits(
         tone_tags=tuple(row["tone_tags"] or ()),
         tastes=tuple(row["tastes"] or ()),
@@ -39,28 +56,203 @@ def _row_traits(row: asyncpg.Record) -> PersonalityTraits:
     )
 
 
+def _busy_jobs(character_id: UUID, owner_id: UUID):
+    return exists(
+        select(1)
+        .select_from(chat_job)
+        .join(conversation, conversation.c.id == chat_job.c.conversation_id)
+        .where(
+            conversation.c.character_id == character_id,
+            conversation.c.owner_id == owner_id,
+            chat_job.c.state.in_(("queued", "running")),
+        )
+    )
+
+
+PERSONALITY_STATE_CHANGE_EVENT = "personality.state.changed"
+PERSONALITY_COMMIT_BOUNDARY = "transaction_commit"
+_TRIGGER_BY_EDITOR: dict[str, str] = {
+    "user": "user_edit",
+    "experience": "experience",
+    "neutral_calibration": "neutral_calibration",
+}
+_SAFE_TRIGGERS = frozenset(
+    {"user_edit", "experience", "neutral_calibration", "restore", "unknown"}
+)
+_SAFE_COMMIT_BOUNDARIES = frozenset(
+    {"transaction_commit", "turn_commit", "temporary"}
+)
+_TRAIT_COLLECTION_FIELDS = ("tone_tags", "tastes", "habits")
+_RELATIONSHIP_FIELDS = ("warmth", "playfulness", "formality")
+_PERSONALITY_LOGGER = get_logger("personality")
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalityStateChange:
+    previous_values: dict[str, object]
+    new_values: dict[str, object]
+    trigger: str
+    state_version: int
+    commit_boundary: str = PERSONALITY_COMMIT_BOUNDARY
+
+
+def _text_change_metadata(
+    value: str, *, previous_length: int | None = None
+) -> dict[str, object]:
+    metadata: dict[str, object] = {"changed": True, "length": len(value)}
+    if previous_length is not None:
+        metadata["length_delta"] = len(value) - previous_length
+    return metadata
+
+
+def _collection_change_metadata(
+    values: tuple[str, ...], *, previous_count: int | None = None
+) -> dict[str, object]:
+    metadata: dict[str, object] = {"changed": True, "count": len(values)}
+    if previous_count is not None:
+        metadata["count_delta"] = len(values) - previous_count
+    return metadata
+
+
+def personality_traits_delta(
+    previous: PersonalityTraits, current: PersonalityTraits
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Return delta-only safe values for changed mutable trait fields.
+
+    Numeric relationship fields keep their values. Free-text trait collections
+    are represented only by change metadata and item counts, never by the raw
+    labels, so conversation-derived text never reaches log output.
+    """
+    previous_values: dict[str, object] = {}
+    new_values: dict[str, object] = {}
+    for name in _TRAIT_COLLECTION_FIELDS:
+        before = tuple(getattr(previous, name))
+        after = tuple(getattr(current, name))
+        if before == after:
+            continue
+        previous_values[name] = _collection_change_metadata(before)
+        new_values[name] = _collection_change_metadata(
+            after, previous_count=len(before)
+        )
+    for name in _RELATIONSHIP_FIELDS:
+        before = round(float(getattr(previous.relationship, name)), 6)
+        after = round(float(getattr(current.relationship, name)), 6)
+        if before == after:
+            continue
+        previous_values[name] = before
+        new_values[name] = after
+    return previous_values, new_values
+
+
+def personality_base_delta(
+    previous_tone: str,
+    previous_system_prompt: str,
+    tone: str,
+    system_prompt: str,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Return delta-only safe metadata for changed base tone and prompt fields.
+
+    The raw tone and system prompt text are never included in the returned
+    values; only change flags and lengths are exposed.
+    """
+    previous_values: dict[str, object] = {}
+    new_values: dict[str, object] = {}
+    if previous_tone != tone:
+        previous_values["tone"] = _text_change_metadata(previous_tone)
+        new_values["tone"] = _text_change_metadata(
+            tone, previous_length=len(previous_tone)
+        )
+    if previous_system_prompt != system_prompt:
+        previous_values["system_prompt"] = _text_change_metadata(previous_system_prompt)
+        new_values["system_prompt"] = _text_change_metadata(
+            system_prompt, previous_length=len(previous_system_prompt)
+        )
+    return previous_values, new_values
+
+
+def _personality_trigger(editor: str, *, restored: bool = False) -> str:
+    if restored:
+        return "restore"
+    trigger = _TRIGGER_BY_EDITOR.get(editor, "unknown")
+    return trigger if trigger in _SAFE_TRIGGERS else "unknown"
+
+
+def emit_personality_state_changed(
+    previous_values: dict[str, object],
+    new_values: dict[str, object],
+    *,
+    trigger: str,
+    state_version: int,
+    commit_boundary: str = PERSONALITY_COMMIT_BOUNDARY,
+    temporary: bool = False,
+) -> None:
+    """Emit one delta-only ``personality.state.changed`` event.
+
+    No-op changes (``changed_field_count == 0``) are emitted only at ``debug``
+    with ``outcome="noop"`` and ``reason="no_state_change"``. Temporary or
+    ephemeral changes are never emitted.
+    """
+    if temporary:
+        return
+    safe_trigger = trigger if trigger in _SAFE_TRIGGERS else "unknown"
+    safe_boundary = (
+        commit_boundary
+        if commit_boundary in _SAFE_COMMIT_BOUNDARIES
+        else "unknown"
+    )
+    changed_field_count = len(previous_values)
+    fields: dict[str, object] = {
+        "previous_values": dict(previous_values),
+        "new_values": dict(new_values),
+        "changed_field_count": changed_field_count,
+        "trigger": safe_trigger,
+        "state_version": int(state_version),
+        "commit_boundary": safe_boundary,
+    }
+    try:
+        if changed_field_count > 0:
+            _PERSONALITY_LOGGER.emit(
+                PERSONALITY_STATE_CHANGE_EVENT,
+                level=LogLevel.INFO,
+                message="personality state changed",
+                outcome="ok",
+                fields=fields,
+            )
+            return
+        _PERSONALITY_LOGGER.emit(
+            PERSONALITY_STATE_CHANGE_EVENT,
+            level=LogLevel.DEBUG,
+            message="personality state unchanged",
+            outcome="noop",
+            reason="no_state_change",
+            fields=fields,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break persistence
+        return
+
+
 class PostgresPersonalityStore:
     """Versioned mutable traits, user-owned base history and neutral calibration."""
 
     def __init__(
         self,
-        pool: asyncpg.Pool,
+        session_factory,
         chat: PostgresChat,
         *,
         clock=None,
     ) -> None:
-        self._pool = pool
+        self._sessions = session_factory
         self._chat = chat
         self._cipher = chat._cipher
         self._clock = clock or (lambda: datetime.now(UTC))
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncGenerator[asyncpg.Connection]:
+    async def _connection(self) -> AsyncGenerator[AsyncSession]:
         try:
-            async with self._pool.acquire(timeout=3) as connection:
-                yield connection
+            async with session_scope(self._sessions) as session:
+                yield session
         except (
-            asyncpg.PostgresError,
+            SQLAlchemyError,
             OSError,
             TimeoutError,
             InvalidTag,
@@ -72,76 +264,94 @@ class PostgresPersonalityStore:
 
     async def _persona(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         owner_id: UUID,
         character_id: UUID,
         *,
         lock: bool = False,
     ) -> tuple[UUID, int]:
-        suffix = " FOR UPDATE" if lock else ""
-        row = await connection.fetchrow(
-            f"""SELECT persona_id, version FROM character_bundle
-                WHERE id=$1 AND owner_id=$2{suffix}""",
-            character_id,
-            owner_id,
+        statement = select(
+            character_bundle.c.persona_id, character_bundle.c.version
+        ).where(
+            character_bundle.c.id == character_id,
+            character_bundle.c.owner_id == owner_id,
         )
+        if lock:
+            statement = statement.with_for_update()
+        row = (await session.execute(statement)).mappings().first()
         if row is None:
             raise PersonalityConflict("character_missing")
         return row["persona_id"], int(row["version"])
 
     async def _ensure_state(
-        self, connection: asyncpg.Connection, persona_id: UUID, now: datetime
+        self, session: AsyncSession, persona_id: UUID, now: datetime
     ) -> None:
-        exists = await connection.fetchval(
-            "SELECT 1 FROM personality_state WHERE persona_id=$1", persona_id
+        found = await session.scalar(
+            select(personality_state.c.persona_id).where(
+                personality_state.c.persona_id == persona_id
+            )
         )
-        if exists is not None:
+        if found is not None:
             return
-        await connection.execute(
-            """INSERT INTO personality_version
-                   (id, persona_id, version, parent_version, editor, reason, created_at)
-               VALUES ($1, $2, 1, NULL, 'user', 'initial', $3)
-               ON CONFLICT (persona_id, version) DO NOTHING""",
-            uuid4(),
-            persona_id,
-            now,
+        await session.execute(
+            insert(personality_version)
+            .values(
+                id=uuid4(),
+                persona_id=persona_id,
+                version=1,
+                parent_version=None,
+                editor="user",
+                reason="initial",
+                created_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["persona_id", "version"])
         )
-        await connection.execute(
-            """INSERT INTO personality_state (persona_id, version, updated_at)
-               VALUES ($1, 1, $2) ON CONFLICT (persona_id) DO NOTHING""",
-            persona_id,
-            now,
+        await session.execute(
+            insert(personality_state)
+            .values(persona_id=persona_id, version=1, updated_at=now)
+            .on_conflict_do_nothing(index_elements=["persona_id"])
         )
 
     async def _ensure_base(
-        self, connection: asyncpg.Connection, persona_id: UUID, now: datetime
+        self, session: AsyncSession, persona_id: UUID, now: datetime
     ) -> None:
-        traits = await connection.fetchrow(
-            """SELECT tone, base_system_prompt_cipher, base_system_prompt_key_version,
-                      version
-               FROM persona_traits WHERE persona_id=$1""",
-            persona_id,
+        traits = (
+            (
+                await session.execute(
+                    select(
+                        persona_traits.c.tone,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                        persona_traits.c.version,
+                    ).where(persona_traits.c.persona_id == persona_id)
+                )
+            )
+            .mappings()
+            .first()
         )
         if traits is None:
             raise PersonalityConflict("persona_missing")
-        await connection.execute(
-            """INSERT INTO personality_base_version
-                   (persona_id, version, parent_version, tone,
-                    system_prompt_cipher, system_prompt_key_version,
-                    editor, reason, created_at)
-               VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, $8)
-               ON CONFLICT (persona_id, version) DO NOTHING""",
-            persona_id,
-            int(traits["version"]),
-            traits["tone"],
-            traits["base_system_prompt_cipher"],
-            traits["base_system_prompt_key_version"],
-            "initial" if int(traits["version"]) == 1 else "user",
-            "initial" if int(traits["version"]) == 1 else "migrated current base",
-            now,
+        await session.execute(
+            insert(personality_base_version)
+            .values(
+                persona_id=persona_id,
+                version=int(traits["version"]),
+                parent_version=None,
+                tone=traits["tone"],
+                system_prompt_cipher=traits["base_system_prompt_cipher"],
+                system_prompt_key_version=traits["base_system_prompt_key_version"],
+                editor="initial" if int(traits["version"]) == 1 else "user",
+                reason=(
+                    "initial"
+                    if int(traits["version"]) == 1
+                    else "migrated current base"
+                ),
+                created_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["persona_id", "version"])
         )
 
-    def _state_from_row(self, row: asyncpg.Record) -> PersonalityState:
+    def _state_from_row(self, row) -> PersonalityState:
         return PersonalityState(
             persona_id=row["persona_id"],
             version=int(row["version"]),
@@ -157,16 +367,24 @@ class PostgresPersonalityStore:
 
     async def current(self, owner_id: UUID, character_id: UUID) -> PersonalityState:
         now = self._clock()
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_state(connection, persona_id, now)
-            row = await connection.fetchrow(
-                "SELECT * FROM personality_state WHERE persona_id=$1", persona_id
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_state(session, persona_id, now)
+            row = (
+                (
+                    await session.execute(
+                        select(personality_state).where(
+                            personality_state.c.persona_id == persona_id
+                        )
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert row is not None
             return self._state_from_row(row)
 
-    def _version_from_row(self, row: asyncpg.Record) -> PersonalityVersion:
+    def _version_from_row(self, row) -> PersonalityVersion:
         return PersonalityVersion(
             persona_id=row["persona_id"],
             version=int(row["version"]),
@@ -183,14 +401,20 @@ class PostgresPersonalityStore:
     ) -> list[PersonalityVersion]:
         now = self._clock()
         bounded = max(1, min(limit, 200))
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_state(connection, persona_id, now)
-            rows = await connection.fetch(
-                """SELECT * FROM personality_version WHERE persona_id=$1
-                   ORDER BY version DESC LIMIT $2""",
-                persona_id,
-                bounded,
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_state(session, persona_id, now)
+            rows = (
+                (
+                    await session.execute(
+                        select(personality_version)
+                        .where(personality_version.c.persona_id == persona_id)
+                        .order_by(personality_version.c.version.desc())
+                        .limit(bounded)
+                    )
+                )
+                .mappings()
+                .all()
             )
         return [self._version_from_row(row) for row in rows]
 
@@ -198,13 +422,20 @@ class PostgresPersonalityStore:
         self, owner_id: UUID, character_id: UUID, version: int
     ) -> PersonalityVersion | None:
         now = self._clock()
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_state(connection, persona_id, now)
-            row = await connection.fetchrow(
-                "SELECT * FROM personality_version WHERE persona_id=$1 AND version=$2",
-                persona_id,
-                version,
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_state(session, persona_id, now)
+            row = (
+                (
+                    await session.execute(
+                        select(personality_version).where(
+                            personality_version.c.persona_id == persona_id,
+                            personality_version.c.version == version,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
             )
             return None if row is None else self._version_from_row(row)
 
@@ -218,59 +449,94 @@ class PostgresPersonalityStore:
         editor: PersonalityEditor,
         reason: str,
         now: datetime,
+        temporary: bool = False,
     ) -> PersonalityState:
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_state(connection, persona_id, now)
-            row = await connection.fetchrow(
-                "SELECT * FROM personality_state WHERE persona_id=$1 FOR UPDATE",
-                persona_id,
+        change: PersonalityStateChange | None = None
+        result: PersonalityState | None = None
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_state(session, persona_id, now)
+            row = (
+                (
+                    await session.execute(
+                        select(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert row is not None
             current = self._state_from_row(row)
             if current.version != expected_version:
                 if current.version == expected_version + 1 and current.traits == traits:
+                    # Idempotent replay of an already committed update: no new
+                    # commit happened, so no state change event is emitted.
                     return current
                 raise PersonalityConflict("personality_version_conflict")
             new_version = current.version + 1
-            await connection.execute(
-                """INSERT INTO personality_version
-                       (id, persona_id, version, parent_version, tone_tags, tastes,
-                        habits, relationship_warmth, relationship_playfulness,
-                        relationship_formality, editor, reason, created_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
-                uuid4(),
-                persona_id,
-                new_version,
-                current.version,
-                list(traits.tone_tags),
-                list(traits.tastes),
-                list(traits.habits),
-                traits.relationship.warmth,
-                traits.relationship.playfulness,
-                traits.relationship.formality,
-                editor,
-                reason,
-                now,
+            await session.execute(
+                personality_version.insert().values(
+                    id=uuid4(),
+                    persona_id=persona_id,
+                    version=new_version,
+                    parent_version=current.version,
+                    tone_tags=list(traits.tone_tags),
+                    tastes=list(traits.tastes),
+                    habits=list(traits.habits),
+                    relationship_warmth=traits.relationship.warmth,
+                    relationship_playfulness=traits.relationship.playfulness,
+                    relationship_formality=traits.relationship.formality,
+                    editor=editor,
+                    reason=reason,
+                    created_at=now,
+                )
             )
-            updated = await connection.fetchrow(
-                """UPDATE personality_state
-                   SET version=$2, tone_tags=$3, tastes=$4, habits=$5,
-                       relationship_warmth=$6, relationship_playfulness=$7,
-                       relationship_formality=$8, updated_at=$9
-                   WHERE persona_id=$1 RETURNING *""",
-                persona_id,
-                new_version,
-                list(traits.tone_tags),
-                list(traits.tastes),
-                list(traits.habits),
-                traits.relationship.warmth,
-                traits.relationship.playfulness,
-                traits.relationship.formality,
-                now,
+            updated = (
+                (
+                    await session.execute(
+                        update(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .values(
+                            version=new_version,
+                            tone_tags=list(traits.tone_tags),
+                            tastes=list(traits.tastes),
+                            habits=list(traits.habits),
+                            relationship_warmth=traits.relationship.warmth,
+                            relationship_playfulness=traits.relationship.playfulness,
+                            relationship_formality=traits.relationship.formality,
+                            updated_at=now,
+                        )
+                        .returning(personality_state)
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert updated is not None
-            return self._state_from_row(updated)
+            result = self._state_from_row(updated)
+            previous_values, new_values = personality_traits_delta(
+                current.traits, traits
+            )
+            change = PersonalityStateChange(
+                previous_values=previous_values,
+                new_values=new_values,
+                trigger=_personality_trigger(
+                    editor, restored=reason.startswith("restored from ")
+                ),
+                state_version=new_version,
+            )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+            temporary=temporary,
+        )
+        return result
 
     async def apply_experience(
         self,
@@ -284,70 +550,109 @@ class PostgresPersonalityStore:
         expected_version: int,
         reason: str,
         now: datetime,
+        temporary: bool = False,
     ) -> tuple[PersonalityState, bool]:
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_state(connection, persona_id, now)
-            row = await connection.fetchrow(
-                "SELECT * FROM personality_state WHERE persona_id=$1 FOR UPDATE",
-                persona_id,
+        change: PersonalityStateChange | None = None
+        result: PersonalityState | None = None
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_state(session, persona_id, now)
+            row = (
+                (
+                    await session.execute(
+                        select(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert row is not None
             current = self._state_from_row(row)
-            duplicate = await connection.fetchval(
-                "SELECT 1 FROM personality_version WHERE source_event_id=$1",
-                event_id,
+            duplicate = await session.scalar(
+                select(
+                    exists(
+                        select(1).where(
+                            personality_version.c.source_event_id == event_id
+                        )
+                    )
+                )
             )
-            if duplicate is not None:
+            if duplicate:
+                # Duplicate replay does not commit a new state change.
                 return current, False
             if current.version != expected_version:
                 raise PersonalityConflict("personality_version_conflict")
             new_version = current.version + 1
-            await connection.execute(
-                """INSERT INTO personality_version
-                       (id, persona_id, version, parent_version, tone_tags, tastes,
-                        habits, relationship_warmth, relationship_playfulness,
-                        relationship_formality, editor, reason, source_event_id,
-                        created_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'experience',$11,$12,$13)""",
-                uuid4(),
-                persona_id,
-                new_version,
-                current.version,
-                list(traits.tone_tags),
-                list(traits.tastes),
-                list(traits.habits),
-                traits.relationship.warmth,
-                traits.relationship.playfulness,
-                traits.relationship.formality,
-                reason,
-                event_id,
-                now,
+            await session.execute(
+                personality_version.insert().values(
+                    id=uuid4(),
+                    persona_id=persona_id,
+                    version=new_version,
+                    parent_version=current.version,
+                    tone_tags=list(traits.tone_tags),
+                    tastes=list(traits.tastes),
+                    habits=list(traits.habits),
+                    relationship_warmth=traits.relationship.warmth,
+                    relationship_playfulness=traits.relationship.playfulness,
+                    relationship_formality=traits.relationship.formality,
+                    editor="experience",
+                    reason=reason,
+                    source_event_id=event_id,
+                    created_at=now,
+                )
             )
-            updated = await connection.fetchrow(
-                """UPDATE personality_state
-                   SET version=$2, tone_tags=$3, tastes=$4, habits=$5,
-                       relationship_warmth=$6, relationship_playfulness=$7,
-                       relationship_formality=$8, window_started_at=$9,
-                       window_warmth_delta=$10, window_playfulness_delta=$11,
-                       window_formality_delta=$12, updated_at=$13
-                   WHERE persona_id=$1 RETURNING *""",
-                persona_id,
-                new_version,
-                list(traits.tone_tags),
-                list(traits.tastes),
-                list(traits.habits),
-                traits.relationship.warmth,
-                traits.relationship.playfulness,
-                traits.relationship.formality,
-                window_started_at,
-                float(window_delta.get("warmth", 0.0)),
-                float(window_delta.get("playfulness", 0.0)),
-                float(window_delta.get("formality", 0.0)),
-                now,
+            updated = (
+                (
+                    await session.execute(
+                        update(personality_state)
+                        .where(personality_state.c.persona_id == persona_id)
+                        .values(
+                            version=new_version,
+                            tone_tags=list(traits.tone_tags),
+                            tastes=list(traits.tastes),
+                            habits=list(traits.habits),
+                            relationship_warmth=traits.relationship.warmth,
+                            relationship_playfulness=traits.relationship.playfulness,
+                            relationship_formality=traits.relationship.formality,
+                            window_started_at=window_started_at,
+                            window_warmth_delta=float(window_delta.get("warmth", 0.0)),
+                            window_playfulness_delta=float(
+                                window_delta.get("playfulness", 0.0)
+                            ),
+                            window_formality_delta=float(
+                                window_delta.get("formality", 0.0)
+                            ),
+                            updated_at=now,
+                        )
+                        .returning(personality_state)
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert updated is not None
-            return self._state_from_row(updated), True
+            result = self._state_from_row(updated)
+            previous_values, new_values = personality_traits_delta(
+                current.traits, traits
+            )
+            change = PersonalityStateChange(
+                previous_values=previous_values,
+                new_values=new_values,
+                trigger="experience",
+                state_version=new_version,
+            )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+            temporary=temporary,
+        )
+        return result, True
 
     def _decrypt_base(
         self, persona_id: UUID, cipher: bytes | None, key_version: int | None
@@ -359,7 +664,7 @@ class PostgresPersonalityStore:
             cipher, key_version, b"persona-system-prompt:" + persona_id.bytes
         )
 
-    def _base_from_row(self, row: asyncpg.Record) -> BasePersonalityVersion:
+    def _base_from_row(self, row) -> BasePersonalityVersion:
         return BasePersonalityVersion(
             persona_id=row["persona_id"],
             version=int(row["version"]),
@@ -380,20 +685,26 @@ class PostgresPersonalityStore:
     ) -> list[BasePersonalityVersion]:
         now = self._clock()
         bounded = max(1, min(limit, 200))
-        async with self._connection() as connection, connection.transaction():
-            persona_id, _ = await self._persona(connection, owner_id, character_id)
-            await self._ensure_base(connection, persona_id, now)
-            rows = await connection.fetch(
-                """SELECT * FROM personality_base_version WHERE persona_id=$1
-                   ORDER BY version DESC LIMIT $2""",
-                persona_id,
-                bounded,
+        async with self._connection() as session, session.begin():
+            persona_id, _ = await self._persona(session, owner_id, character_id)
+            await self._ensure_base(session, persona_id, now)
+            rows = (
+                (
+                    await session.execute(
+                        select(personality_base_version)
+                        .where(personality_base_version.c.persona_id == persona_id)
+                        .order_by(personality_base_version.c.version.desc())
+                        .limit(bounded)
+                    )
+                )
+                .mappings()
+                .all()
             )
         return [self._base_from_row(row) for row in rows]
 
     async def _write_base(
         self,
-        connection: asyncpg.Connection,
+        session: AsyncSession,
         owner_id: UUID,
         persona_id: UUID,
         character_id: UUID,
@@ -405,70 +716,109 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
         audit_event: str,
-    ) -> BasePersonalityVersion:
-        await self._ensure_base(connection, persona_id, now)
-        traits = await connection.fetchrow(
-            """SELECT tone, version FROM persona_traits
-               WHERE persona_id=$1 FOR UPDATE""",
-            persona_id,
+    ) -> tuple[BasePersonalityVersion, PersonalityStateChange]:
+        await self._ensure_base(session, persona_id, now)
+        traits = (
+            (
+                await session.execute(
+                    select(
+                        persona_traits.c.tone,
+                        persona_traits.c.version,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    )
+                    .where(persona_traits.c.persona_id == persona_id)
+                    .with_for_update()
+                )
+            )
+            .mappings()
+            .first()
         )
         if traits is None:
             raise PersonalityConflict("persona_missing")
         parent_version = int(traits["version"])
-        new_version = parent_version + 1
-        await self._chat.write_personality_base(connection, persona_id, system_prompt)
-        await connection.execute(
-            """UPDATE persona_traits SET tone=$2, version=$3 WHERE persona_id=$1""",
+        previous_tone = str(traits["tone"])
+        previous_prompt = self._decrypt_base(
             persona_id,
-            tone,
-            new_version,
+            traits["base_system_prompt_cipher"],
+            traits["base_system_prompt_key_version"],
         )
-        saved = await connection.fetchrow(
-            """SELECT base_system_prompt_cipher, base_system_prompt_key_version
-               FROM persona_traits WHERE persona_id=$1""",
-            persona_id,
+        new_version = parent_version + 1
+        await self._chat.write_personality_base(session, persona_id, system_prompt)
+        await session.execute(
+            update(persona_traits)
+            .where(persona_traits.c.persona_id == persona_id)
+            .values(tone=tone, version=new_version)
+        )
+        saved = (
+            (
+                await session.execute(
+                    select(
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    ).where(persona_traits.c.persona_id == persona_id)
+                )
+            )
+            .mappings()
+            .first()
         )
         assert saved is not None
-        await connection.execute(
-            """INSERT INTO personality_base_version
-                   (persona_id, version, parent_version, tone,
-                    system_prompt_cipher, system_prompt_key_version,
-                    editor, reason, created_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
-            persona_id,
-            new_version,
-            parent_version,
-            tone,
-            saved["base_system_prompt_cipher"],
-            saved["base_system_prompt_key_version"],
-            editor,
-            reason,
-            now,
+        await session.execute(
+            personality_base_version.insert().values(
+                persona_id=persona_id,
+                version=new_version,
+                parent_version=parent_version,
+                tone=tone,
+                system_prompt_cipher=saved["base_system_prompt_cipher"],
+                system_prompt_key_version=saved["base_system_prompt_key_version"],
+                editor=editor,
+                reason=reason,
+                created_at=now,
+            )
         )
-        character_version = await connection.fetchval(
-            """UPDATE character_bundle SET version=version+1
-               WHERE id=$1 RETURNING version""",
-            character_id,
+        character_version = await session.scalar(
+            update(character_bundle)
+            .where(character_bundle.c.id == character_id)
+            .values(version=character_bundle.c.version + 1)
+            .returning(character_bundle.c.version)
         )
-        await connection.execute(
-            """INSERT INTO auth_audit
-                   (event, outcome, trace_id, occurred_at, actor_id, target_id, status_code)
-               VALUES ($1, 'ok', $2, clock_timestamp(), $3, $4, 200)""",
-            audit_event,
-            trace_id,
-            owner_id,
-            str(character_id),
+        assert character_version is not None
+        await session.execute(
+            auth_audit.insert().values(
+                event=audit_event,
+                outcome="ok",
+                trace_id=trace_id,
+                occurred_at=func.clock_timestamp(),
+                actor_id=owner_id,
+                target_id=str(character_id),
+                status_code=200,
+            )
         )
-        return BasePersonalityVersion(
-            persona_id=persona_id,
-            version=new_version,
-            parent_version=parent_version,
-            tone=tone,
-            system_prompt=system_prompt,
-            editor=editor,
-            reason=reason,
-            character_version=int(character_version),
-            created_at=now,
+        previous_values, new_values = personality_base_delta(
+            previous_tone, previous_prompt, tone, system_prompt
+        )
+        change = PersonalityStateChange(
+            previous_values=previous_values,
+            new_values=new_values,
+            trigger=_personality_trigger(
+                editor,
+                restored=audit_event == "character.personality_restored",
+            ),
+            state_version=new_version,
+        )
+        return (
+            BasePersonalityVersion(
+                persona_id=persona_id,
+                version=new_version,
+                parent_version=parent_version,
+                tone=tone,
+                system_prompt=system_prompt,
+                editor=editor,
+                reason=reason,
+                character_version=int(character_version),
+                created_at=now,
+            ),
+            change,
         )
 
     async def apply_base(
@@ -484,28 +834,26 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
-        async with self._connection() as connection, connection.transaction():
+        result: BasePersonalityVersion | None = None
+        change: PersonalityStateChange | None = None
+        async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
-                connection, owner_id, character_id, lock=True
+                session, owner_id, character_id, lock=True
             )
-            await connection.fetch(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+            await session.execute(
+                select(conversation.c.id)
+                .where(
+                    conversation.c.character_id == character_id,
+                    conversation.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            if await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c
-                   ON c.id=j.conversation_id
-                   WHERE c.character_id=$1 AND c.owner_id=$2
-                     AND j.state IN ('queued','running'))""",
-                character_id,
-                owner_id,
-            ):
+            if await session.scalar(select(_busy_jobs(character_id, owner_id))):
                 raise PersonalityConflict("conversation_busy")
             if character_version != expected_version:
                 raise PersonalityConflict("character_version_conflict")
-            return await self._write_base(
-                connection,
+            result, change = await self._write_base(
+                session,
                 owner_id,
                 persona_id,
                 character_id,
@@ -519,6 +867,15 @@ class PostgresPersonalityStore:
                 if editor == "neutral_calibration"
                 else "character.personality_updated",
             )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+        )
+        return result
 
     async def restore_base(
         self,
@@ -530,32 +887,36 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
-        async with self._connection() as connection, connection.transaction():
+        result: BasePersonalityVersion | None = None
+        change: PersonalityStateChange | None = None
+        async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
-                connection, owner_id, character_id, lock=True
+                session, owner_id, character_id, lock=True
             )
-            await self._ensure_base(connection, persona_id, now)
-            target = await connection.fetchrow(
-                """SELECT * FROM personality_base_version
-                   WHERE persona_id=$1 AND version=$2""",
-                persona_id,
-                target_version,
+            await self._ensure_base(session, persona_id, now)
+            target = (
+                (
+                    await session.execute(
+                        select(personality_base_version).where(
+                            personality_base_version.c.persona_id == persona_id,
+                            personality_base_version.c.version == target_version,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
             )
             if target is None:
                 raise PersonalityConflict("personality_version_missing")
-            await connection.fetch(
-                "SELECT id FROM conversation WHERE character_id=$1 AND owner_id=$2 FOR UPDATE",
-                character_id,
-                owner_id,
+            await session.execute(
+                select(conversation.c.id)
+                .where(
+                    conversation.c.character_id == character_id,
+                    conversation.c.owner_id == owner_id,
+                )
+                .with_for_update()
             )
-            if await connection.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM chat_job j JOIN conversation c
-                   ON c.id=j.conversation_id
-                   WHERE c.character_id=$1 AND c.owner_id=$2
-                     AND j.state IN ('queued','running'))""",
-                character_id,
-                owner_id,
-            ):
+            if await session.scalar(select(_busy_jobs(character_id, owner_id))):
                 raise PersonalityConflict("conversation_busy")
             if character_version != expected_version:
                 raise PersonalityConflict("character_version_conflict")
@@ -564,8 +925,8 @@ class PostgresPersonalityStore:
                 target["system_prompt_cipher"],
                 target["system_prompt_key_version"],
             )
-            return await self._write_base(
-                connection,
+            result, change = await self._write_base(
+                session,
                 owner_id,
                 persona_id,
                 character_id,
@@ -577,8 +938,17 @@ class PostgresPersonalityStore:
                 now=now,
                 audit_event="character.personality_restored",
             )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+        )
+        return result
 
-    def _calibration_from_row(self, row: asyncpg.Record) -> NeutralCalibrationRecord:
+    def _calibration_from_row(self, row) -> NeutralCalibrationRecord:
         calibration_id = row["id"]
         input_prompt = self._decrypt_with_binding(
             row["input_system_prompt_cipher"],
@@ -640,35 +1010,48 @@ class PostgresPersonalityStore:
             if request.system_prompt
             else (None, None)
         )
-        async with self._connection() as connection, connection.transaction():
-            await self._persona(connection, owner_id, character_id)
-            inserted = await connection.fetchrow(
-                """INSERT INTO personality_calibration
-                       (id, owner_id, character_id, idempotency_key, request_hash,
-                        status, expected_version, input_tone,
-                        input_system_prompt_cipher, input_system_prompt_key_version,
-                        created_at)
-                   VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$8,$9,$10)
-                   ON CONFLICT (owner_id, idempotency_key) DO NOTHING
-                   RETURNING *""",
-                calibration_id,
-                owner_id,
-                character_id,
-                idempotency_key,
-                request_hash,
-                request.expected_version,
-                request.tone,
-                input_cipher,
-                input_key,
-                now,
+        async with self._connection() as session, session.begin():
+            await self._persona(session, owner_id, character_id)
+            inserted = (
+                (
+                    await session.execute(
+                        insert(personality_calibration)
+                        .values(
+                            id=calibration_id,
+                            owner_id=owner_id,
+                            character_id=character_id,
+                            idempotency_key=idempotency_key,
+                            request_hash=request_hash,
+                            status="running",
+                            expected_version=request.expected_version,
+                            input_tone=request.tone,
+                            input_system_prompt_cipher=input_cipher,
+                            input_system_prompt_key_version=input_key,
+                            created_at=now,
+                        )
+                        .on_conflict_do_nothing(
+                            index_elements=["owner_id", "idempotency_key"]
+                        )
+                        .returning(personality_calibration)
+                    )
+                )
+                .mappings()
+                .first()
             )
             if inserted is not None:
                 return self._calibration_from_row(inserted), True
-            existing = await connection.fetchrow(
-                """SELECT * FROM personality_calibration
-                   WHERE owner_id=$1 AND idempotency_key=$2""",
-                owner_id,
-                idempotency_key,
+            existing = (
+                (
+                    await session.execute(
+                        select(personality_calibration).where(
+                            personality_calibration.c.owner_id == owner_id,
+                            personality_calibration.c.idempotency_key
+                            == idempotency_key,
+                        )
+                    )
+                )
+                .mappings()
+                .first()
             )
             assert existing is not None
             if existing["request_hash"] != request_hash:
@@ -695,25 +1078,28 @@ class PostgresPersonalityStore:
                 proposed_system_prompt,
                 b"personality-calibration-proposed:" + calibration_id.bytes,
             )
-        async with self._connection() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                """UPDATE personality_calibration
-                   SET status=$2, proposed_tone=$3,
-                       proposed_system_prompt_cipher=$4,
-                       proposed_system_prompt_key_version=$5,
-                       applied_character_version=$6, applied_base_version=$7,
-                       emotion_event_id=$8, error_code=$9, completed_at=$10
-                   WHERE id=$1 RETURNING *""",
-                calibration_id,
-                status,
-                proposed_tone,
-                proposed_cipher,
-                proposed_key,
-                applied_character_version,
-                applied_base_version,
-                emotion_event_id,
-                error_code,
-                now,
+        async with self._connection() as session, session.begin():
+            row = (
+                (
+                    await session.execute(
+                        update(personality_calibration)
+                        .where(personality_calibration.c.id == calibration_id)
+                        .values(
+                            status=status,
+                            proposed_tone=proposed_tone,
+                            proposed_system_prompt_cipher=proposed_cipher,
+                            proposed_system_prompt_key_version=proposed_key,
+                            applied_character_version=applied_character_version,
+                            applied_base_version=applied_base_version,
+                            emotion_event_id=emotion_event_id,
+                            error_code=error_code,
+                            completed_at=now,
+                        )
+                        .returning(personality_calibration)
+                    )
+                )
+                .mappings()
+                .first()
             )
             if row is None:
                 raise PersonalityConflict("calibration_missing")
@@ -723,14 +1109,24 @@ class PostgresPersonalityStore:
         self, owner_id: UUID, character_id: UUID, limit: int = 50
     ) -> list[NeutralCalibrationRecord]:
         bounded = max(1, min(limit, 200))
-        async with self._connection() as connection:
-            await self._persona(connection, owner_id, character_id)
-            rows = await connection.fetch(
-                """SELECT * FROM personality_calibration
-                   WHERE owner_id=$1 AND character_id=$2
-                   ORDER BY created_at DESC, id DESC LIMIT $3""",
-                owner_id,
-                character_id,
-                bounded,
+        async with self._connection() as session:
+            await self._persona(session, owner_id, character_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(personality_calibration)
+                        .where(
+                            personality_calibration.c.owner_id == owner_id,
+                            personality_calibration.c.character_id == character_id,
+                        )
+                        .order_by(
+                            personality_calibration.c.created_at.desc(),
+                            personality_calibration.c.id.desc(),
+                        )
+                        .limit(bounded)
+                    )
+                )
+                .mappings()
+                .all()
             )
         return [self._calibration_from_row(row) for row in rows]

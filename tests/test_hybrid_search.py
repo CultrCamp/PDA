@@ -20,6 +20,126 @@ from pda_providers.mock_embedding import MockEmbeddingProvider
 
 
 @pytest.mark.anyio
+async def test_shared_conversation_fact_search_withholds_unverified_origin_pointers():
+    owner, origin = uuid4(), uuid4()
+    cipher = ChatCipher({1: b"k" * 32}, 1)
+    store = InMemoryKnowledgeStore()
+    index = KnowledgeIndexingService(store, cipher)
+    document = await index.create_document(
+        owner,
+        KnowledgeDocumentInput(
+            title="Preference",
+            body="User prefers tea",
+            source_kind="conversation",
+            origin_ref=(origin,),
+            citation="Private conversation excerpt",
+            fact_kind="inferred",
+        ),
+    )
+    result = await HybridSearchEngine(store, cipher).search(
+        ScopedSearchGrant.for_context(owner, uuid4()), HybridSearchQuery(text="tea")
+    )
+    hit = result.hits[0]
+    assert hit.document_id == document.id
+    assert hit.text == "User prefers tea"
+    assert hit.source_ids == hit.provenance.source_ids == (document.id, hit.chunk_id)
+    assert hit.provenance.citation == ""
+    assert hit.provenance.source_kind == "conversation"
+    original = await index.get_document(owner, document.id)
+    assert original.origin_ref == (origin,)
+    assert original.citation == "Private conversation excerpt"
+    assert original.fact_kind == "inferred"
+
+
+@pytest.mark.anyio
+async def test_resource_grant_filters_candidates_before_limits_and_provenance():
+    owner = uuid4()
+    cipher = ChatCipher({1: b"k" * 32}, 1)
+    store = InMemoryKnowledgeStore()
+    index = KnowledgeIndexingService(store, cipher)
+    allowed = await index.create_document(
+        owner, KnowledgeDocumentInput(title="Notes", body="reference with context")
+    )
+    forbidden = await index.create_document(
+        owner, KnowledgeDocumentInput(title="reference", body="reference")
+    )
+    requested = {allowed.id}
+    grant = ScopedSearchGrant.for_context(owner, allowed_document_ids=requested)
+    requested.add(forbidden.id)
+    engine = HybridSearchEngine(store, cipher)
+    result = await engine.search(grant, HybridSearchQuery(text="reference"))
+    assert [hit.document_id for hit in result.hits] == [allowed.id]
+    assert result.hits[0].fts_rank == 1
+    forbidden_chunk = (await store.list_chunks(owner, forbidden.id))[0]
+    assert await store.get_scoped_chunk(grant, forbidden_chunk.id) is None
+    assert await store.get_scoped_terms(grant, forbidden_chunk.id) is None
+    empty = ScopedSearchGrant.for_context(owner, allowed_document_ids=())
+    assert (await engine.search(empty, HybridSearchQuery(text="reference"))).hits == ()
+
+
+@pytest.mark.anyio
+async def test_document_grants_never_expand_character_owner_area_or_provenance_access():
+    owner, active, other = uuid4(), uuid4(), uuid4()
+    cipher = ChatCipher({1: b"k" * 32}, 1)
+    store = InMemoryKnowledgeStore()
+    index = KnowledgeIndexingService(store, cipher)
+    target = await store.create_target(
+        owner, TargetInput(kind="host", name="Synthetic")
+    )
+    shared = await index.create_document(
+        owner,
+        KnowledgeDocumentInput(
+            title="reference",
+            body="shared fact",
+            area="infrastructure",
+            target_ids=(target.id,),
+        ),
+    )
+    private = await index.create_document(
+        owner,
+        KnowledgeDocumentInput(
+            title="reference",
+            body="private episode",
+            scope_kind="character",
+            character_id=other,
+        ),
+    )
+    own = await index.create_document(
+        owner,
+        KnowledgeDocumentInput(
+            title="reference",
+            body="active episode",
+            scope_kind="character",
+            character_id=active,
+        ),
+    )
+    await store.upsert_conflict_link(
+        KnowledgeConflictLink(
+            owner_id=owner,
+            from_document_id=own.id,
+            to_document_id=private.id,
+            kind="contradicts",
+            note="Private note",
+        )
+    )
+    grant = ScopedSearchGrant.for_context(
+        owner,
+        active,
+        ("knowledge",),
+        allowed_document_ids=(own.id, private.id, shared.id),
+    )
+    assert [doc.id for doc in await store.list_documents(grant)] == [own.id]
+    assert await store.list_conflicts_for_documents(grant, (own.id,)) == ()
+    assert await store.get_targets_for_documents(grant, (shared.id,)) == {}
+    empty = ScopedSearchGrant.for_context(owner, active, allowed_document_ids=())
+    assert await store.get_targets_for_documents(empty, (shared.id,)) == {}
+    foreign = ScopedSearchGrant.for_context(
+        uuid4(), active, allowed_document_ids=(own.id,)
+    )
+    assert await store.list_documents(foreign) == ()
+
+
+@pytest.mark.anyio
 async def test_forbidden_documents_do_not_shift_fts_or_vector_ranks():
     owner, active, other = uuid4(), uuid4(), uuid4()
     cipher = ChatCipher({1: b"k" * 32}, 1)

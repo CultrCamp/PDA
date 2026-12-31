@@ -1,12 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { syncStatusLabel } from "./pwa";
 import type { InstallSupportInfo } from "./pwa";
 import type { RealtimeTransport, TransportPreference } from "./realtime";
-import {
-  listPushSubscriptions,
-  readPushSupport,
-  subscribeForWebPush,
-} from "./notifications.ts";
-import type { PushSubscriptionView } from "./notifications.ts";
+import { PushSubscriptionsSection } from "./PushSubscriptionsSection";
+
+export interface PwaCapabilities {
+  readonly secureContext: boolean;
+  readonly serviceWorkerSupported: boolean;
+}
+
+export function pwaOfflineStatusLabel(
+  swRegistered: boolean,
+  capabilities: PwaCapabilities,
+): string {
+  if (swRegistered) return "오프라인 사용 가능";
+  if (!capabilities.secureContext || !capabilities.serviceWorkerSupported) {
+    return "오프라인 사용 불가";
+  }
+  return "오프라인 사용 준비 중";
+}
 
 export interface PwaStatusPanelProps {
   readonly open: boolean;
@@ -19,18 +31,17 @@ export interface PwaStatusPanelProps {
   readonly swUpdateAvailable: boolean;
   readonly onApplySwUpdate: () => void;
   readonly online: boolean;
+  readonly connected: boolean;
+  readonly synced: boolean;
+  readonly reconnecting: boolean;
+  readonly capabilities: PwaCapabilities;
   readonly connectionLabel: string;
   readonly activeTransport: RealtimeTransport | null;
   readonly transportPreference: TransportPreference;
   readonly onTransportChange: (next: TransportPreference) => void;
-  readonly lastEventSeq: number;
   readonly backendMode: "normal" | "degraded" | "unknown";
   readonly onResync: () => void;
   readonly swRegistration?: ServiceWorkerRegistration | null;
-}
-
-function readNotificationPermission(): "granted" | "denied" | "default" | "unsupported" {
-  return readPushSupport().permission;
 }
 
 export function PwaStatusPanel({
@@ -44,66 +55,20 @@ export function PwaStatusPanel({
   swUpdateAvailable,
   onApplySwUpdate,
   online,
+  connected,
+  synced,
+  reconnecting,
+  capabilities,
   connectionLabel,
   activeTransport,
   transportPreference,
   onTransportChange,
-  lastEventSeq,
   backendMode,
   onResync,
   swRegistration = null,
 }: PwaStatusPanelProps) {
   const drawerRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const [subscriptions, setSubscriptions] = useState<PushSubscriptionView[]>([]);
-  const [pushFeedback, setPushFeedback] = useState("");
-  const [pushBusy, setPushBusy] = useState(false);
-  const pushSupport = readPushSupport();
-
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    void listPushSubscriptions(controller.signal).then(
-      (page) => {
-        if (!controller.signal.aborted) setSubscriptions(page.items);
-      },
-      () => {
-        // Subscription list is optional in isolated fixtures.
-      },
-    );
-    return () => controller.abort();
-  }, [open]);
-
-  async function onEnablePush() {
-    setPushBusy(true);
-    try {
-      const deviceId =
-        typeof window !== "undefined" && window.localStorage.getItem("pda-device-id")
-          ? (window.localStorage.getItem("pda-device-id") as string)
-          : (() => {
-              const generated =
-                typeof crypto !== "undefined" && "randomUUID" in crypto
-                  ? crypto.randomUUID()
-                  : `device-${Date.now()}`;
-              window.localStorage.setItem("pda-device-id", generated);
-              return generated;
-            })();
-      const saved = await subscribeForWebPush(swRegistration, deviceId);
-      setSubscriptions((previous) => [
-        ...previous.filter((item) => item.device_id !== saved.device_id),
-        saved,
-      ]);
-      setPushFeedback("이 기기의 Web Push 구독이 등록되었습니다.");
-    } catch (reason) {
-      setPushFeedback(
-        reason instanceof Error
-          ? reason.message
-          : "Web Push를 구독하지 못했습니다. 인박스에서 알림을 확인할 수 있습니다.",
-      );
-    } finally {
-      setPushBusy(false);
-    }
-  }
 
   useEffect(() => {
     if (!open) return;
@@ -145,8 +110,6 @@ export function PwaStatusPanel({
 
   if (!open) return null;
 
-  const notificationPermission = readNotificationPermission();
-
   return (
     <div
       className="pwa-drawer-backdrop"
@@ -180,13 +143,12 @@ export function PwaStatusPanel({
           <p className="pwa-badge-row">
             <span className="badge badge-primary">{installInfo.label}</span>
             <span className="badge">
-              {swRegistered ? "오프라인 Shell 활성" : "Service Worker 미등록"}
+              {pwaOfflineStatusLabel(swRegistered, capabilities)}
             </span>
           </p>
           <p className="pwa-guidance">{installInfo.guidance}</p>
           <p className="pwa-note">
-            정적 앱 화면(Shell)만 오프라인 캐시하며, 대화·인증 등 민감 API 응답은{" "}
-            <code>no-store</code>로 캐시하지 않습니다.
+            앱 화면만 오프라인으로 저장하며, 대화·인증 같은 민감한 응답은 저장하지 않습니다.
           </p>
           {installInfo.status === "prompt-ready" && (
             <button type="button" onClick={() => void onInstall()} disabled={installing}>
@@ -206,35 +168,7 @@ export function PwaStatusPanel({
 
         <div className="pwa-section">
           <h3>알림 및 Web Push</h3>
-          <p className="pwa-guidance" data-notification-permission={notificationPermission}>
-            {notificationPermission === "granted"
-              ? "브라우저 알림이 허용되어 있습니다."
-              : notificationPermission === "denied"
-                ? "알림 권한이 거부되어 있습니다."
-                : notificationPermission === "unsupported"
-                  ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다."
-                  : "알림 권한이 아직 설정되지 않았습니다."}
-          </p>
-          <p className="pwa-note">{pushSupport.reason}</p>
-          <p className="pwa-note">
-            {subscriptions.length > 0
-              ? `등록된 기기 구독 ${subscriptions.length}개 (활성 ${
-                  subscriptions.filter((item) => item.active).length
-                }개)`
-              : "등록된 Web Push 구독이 없습니다."}
-          </p>
-          <button
-            type="button"
-            disabled={pushBusy || !pushSupport.supported}
-            onClick={() => void onEnablePush()}
-          >
-            {pushBusy ? "구독 중…" : "이 기기에서 Web Push 켜기"}
-          </button>
-          {pushFeedback && <p className="pwa-feedback">{pushFeedback}</p>}
-          <p className="pwa-note">
-            알림이 거부되었거나 오프라인·미지원 환경에서는 인박스(
-            <a href="/app/inbox">/app/inbox</a>)에서 항상 알림을 확인할 수 있습니다.
-          </p>
+          <PushSubscriptionsSection swRegistration={swRegistration} />
         </div>
 
         <div className="pwa-section">
@@ -244,34 +178,41 @@ export function PwaStatusPanel({
             <dd>{online ? "온라인" : "오프라인"}</dd>
             <dt>실시간 상태</dt>
             <dd>{connectionLabel}</dd>
-            <dt>활성 전송</dt>
+            <dt>연결 방식</dt>
             <dd>
               {activeTransport === "ws"
-                ? "WebSocket (/api/v1/events/ws)"
+                ? "실시간 연결"
                 : activeTransport === "sse"
-                  ? "SSE 텍스트 스트림 (/api/v1/events/stream)"
-                  : "미연결"}
+                  ? "텍스트 연결"
+                  : "연결 안 됨"}
             </dd>
-            <dt>동기화 커서</dt>
-            <dd>seq #{lastEventSeq}</dd>
-            <dt>서버 모드</dt>
+            <dt>동기화 상태</dt>
+            <dd>
+              {syncStatusLabel({
+                online,
+                connected,
+                synced,
+                reconnecting,
+              })}
+            </dd>
+            <dt>서버 상태</dt>
             <dd>
               {backendMode === "degraded"
-                ? "제한 모드 (Degraded)"
+                ? "일부 기능 제한"
                 : backendMode === "normal"
-                  ? "정상 (Normal)"
+                  ? "정상"
                   : "확인 중"}
             </dd>
           </dl>
 
           <fieldset className="pwa-transport-fieldset">
-            <legend>실시간 전송 방식</legend>
+            <legend>연결 방식</legend>
             <div className="pwa-transport-options">
               {(
                 [
-                  ["auto", "자동 (WS 우선)"],
-                  ["ws", "WebSocket"],
-                  ["sse", "SSE (텍스트)"],
+                  ["auto", "자동"],
+                  ["ws", "실시간 연결"],
+                  ["sse", "텍스트 연결"],
                 ] as const
               ).map(([value, label]) => (
                 <button

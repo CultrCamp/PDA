@@ -1,7 +1,11 @@
-import { csrfToken } from "./AuthGate";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
-export type AdapterType = "openai_compatible" | "typecast";
+export type DecisionProviderCapability = "decision";
+export type ProviderCapability = AICapability | DecisionProviderCapability;
+export type DecisionAdapterType = "rest_decisions_v1" | "typesafe_systemone_v1";
+export type AdapterType = "openai_compatible" | "typecast" | DecisionAdapterType;
 
 export const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
 export type LimitMode = "unlimited" | "soft" | "hard";
@@ -16,15 +20,88 @@ export const ALL_AI_CAPABILITIES: readonly AICapability[] = [
   "vision",
 ];
 
-export const CAPABILITY_LABELS: Record<AICapability, string> = {
+export const DECISION_ADAPTER_TYPES: readonly DecisionAdapterType[] = [
+  "rest_decisions_v1",
+  "typesafe_systemone_v1",
+];
+
+export const ADAPTER_LABELS: Record<AdapterType, string> = {
+  openai_compatible: "OpenAI(호환)",
+  typecast: "TypeCast TTS",
+  rest_decisions_v1: "Decision Provider (REST)",
+  typesafe_systemone_v1: "Decision Provider (SystemOne)",
+};
+
+export function isDecisionAdapter(
+  adapterType: AdapterType | string,
+): adapterType is DecisionAdapterType {
+  return (DECISION_ADAPTER_TYPES as readonly string[]).includes(adapterType);
+}
+
+export const CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   llm: "LLM (텍스트 대화)",
   stt: "STT (음성 인식)",
   tts: "TTS (음성 합성)",
   embedding: "Embedding (검색 벡터)",
   vision: "Vision (이미지 분석)",
+  decision: "Decision (판정)",
 };
 
-export type ProviderCapability = {
+export type DecisionEvaluateMode = "evaluate" | "record";
+export type DecisionAuthType = "none" | "bearer_token" | "service_token" | "mtls";
+export type DecisionFallbackStrategy =
+  | "default_outcome"
+  | "secondary_provider"
+  | "fail_fast";
+export type DecisionOutcome =
+  | "ALLOW"
+  | "BLOCK"
+  | "QUARANTINE"
+  | "MANUAL_REVIEW"
+  | "APPROVE"
+  | "DENY";
+
+export type DecisionProviderOptions = {
+  path: string;
+  evaluate_mode: DecisionEvaluateMode;
+  auth_type: DecisionAuthType;
+  ca_cert_path: string | null;
+  client_cert_path: string | null;
+  client_key_path: string | null;
+  fallback_strategy: DecisionFallbackStrategy;
+  default_outcome: DecisionOutcome;
+  secondary_provider_key: string | null;
+  shadow_provider_key: string | null;
+  pii_features: string[];
+  model_routes: string[];
+};
+
+export function defaultDecisionPath(adapterType: DecisionAdapterType): string {
+  return adapterType === "typesafe_systemone_v1"
+    ? "/typesafe/v1/systemone"
+    : "/v1/decisions";
+}
+
+export function defaultDecisionOptions(
+  adapterType: DecisionAdapterType,
+): DecisionProviderOptions {
+  return {
+    path: defaultDecisionPath(adapterType),
+    evaluate_mode: "evaluate",
+    auth_type: "bearer_token",
+    ca_cert_path: null,
+    client_cert_path: null,
+    client_key_path: null,
+    fallback_strategy: "default_outcome",
+    default_outcome: "MANUAL_REVIEW",
+    secondary_provider_key: null,
+    shadow_provider_key: null,
+    pii_features: [],
+    model_routes: [],
+  };
+}
+
+export type ProviderCapabilitySummary = {
   settings: ProviderCapabilitySettings;
   schema_version: 1;
   text_models: string[];
@@ -59,14 +136,43 @@ export type SpeechOptions = {
   stt: STTSpeechOptions | null;
 };
 
+export type ProviderQueueSettings = {
+  concurrency: number;
+  buffer_size: number;
+};
+
+export const DEFAULT_PROVIDER_QUEUE: ProviderQueueSettings = {
+  concurrency: 1,
+  buffer_size: 20,
+};
+
+export function parseProviderQueueSettings(
+  concurrency: string,
+  bufferSize: string,
+  fallback: ProviderQueueSettings,
+): ProviderQueueSettings {
+  const parsedConcurrency = concurrency.trim() === "" ? Number.NaN : Number(concurrency);
+  const parsedBufferSize = bufferSize.trim() === "" ? Number.NaN : Number(bufferSize);
+  return {
+    concurrency:
+      Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1
+        ? parsedConcurrency
+        : fallback.concurrency,
+    buffer_size:
+      Number.isInteger(parsedBufferSize) && parsedBufferSize >= 0
+        ? parsedBufferSize
+        : fallback.buffer_size,
+  };
+}
+
 export type ProviderItem = {
   speech_options: SpeechOptions;
   id: string;
   provider_key: string;
   adapter_type: AdapterType;
   endpoint: string;
-  capabilities: AICapability[];
-  capability_models: Partial<Record<AICapability, string>>;
+  capabilities: ProviderCapability[];
+  capability_models: Partial<Record<ProviderCapability, string>>;
   secret_ref: string | null;
   has_secret: boolean;
   secret_rotated_at: string | null;
@@ -76,8 +182,10 @@ export type ProviderItem = {
   enabled: boolean;
   allow_fallback: boolean;
   fallback_order: number;
-  capability: ProviderCapability;
+  capability: ProviderCapabilitySummary;
   usage_policy: UsagePolicy;
+  queue: ProviderQueueSettings;
+  decision_options: DecisionProviderOptions | null;
   policy_version: number;
 };
 
@@ -127,7 +235,7 @@ export type UsageSummary = {
   next_cursor: string | null;
 };
 
-export const STATUS_LABELS: Record<ProviderCapability["last_test_status"], string> = {
+export const STATUS_LABELS: Record<ProviderCapabilitySummary["last_test_status"], string> = {
   untested: "미검사",
   ok: "연결·모델 확인됨",
   error: "연결 오류",
@@ -139,6 +247,7 @@ export const ERROR_LABELS: Record<string, string> = {
   rate_limited: "속도 제한(429)에 도달했습니다.",
   timeout: "엔드포인트 응답 시간이 초과되었습니다.",
   endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
+  endpoint_unresolved: "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
   provider_error: "엔드포인트에 연결할 수 없습니다.",
   duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
   provider_disabled:
@@ -157,18 +266,21 @@ export class ProviderRequestError extends Error {
 }
 
 export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
-  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
+  if (method !== "GET" && method !== "HEAD") {
     headers.set("X-CSRF-Token", csrfToken());
   }
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(`/api/v1/providers${path}`, {
+  const url = `/api/v1/providers${path}`;
+  const response = await authenticatedFetch(url, {
     ...init,
     cache: "no-store",
     headers,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let message = "Provider 요청을 처리할 수 없습니다.";
     let code = "provider_request_failed";

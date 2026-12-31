@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import httpx2
 import uvicorn
@@ -27,7 +28,12 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_api.server import install_pwa_static_routes
-from pda_persistence.auth import MemoryAuthStore
+from pda_api.setup import SetupSettings, install_setup
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import Integration, IntegrationKind, IntegrationSource
+from pda_mcp.store import InMemoryIntegrationStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
+from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.providers import (
     InMemoryProviderStore,
     ProviderCreateRecord,
@@ -68,6 +74,8 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
                     ],
                 },
             )
+        if str(request.url) == "https://decisions.example.test":
+            return httpx2.Response(200, json={"status": "ok"})
         if str(request.url) == "https://bad-auth.example.test/v1/models":
             return httpx2.Response(401, json={"error": {"message": "unauthorized"}})
         if _voice_registry_enabled() and str(request.url) == (
@@ -89,15 +97,62 @@ def _synthetic_provider_transport() -> httpx2.MockTransport:
 
 
 def preview():
-    auth_store = MemoryAuthStore()
+    auth_store = MemoryNormalizedAuthStore()
     provider_store = InMemoryProviderStore(
         ChatCipher({1: secrets.token_bytes(32)}, active_version=1)
     )
+    mcp_store = InMemoryIntegrationStore()
+
+    async def mcp_discover(integration, config):
+        return [
+            {
+                "inputSchema": {"type": "object"},
+                "name": "status",
+                "description": "서버 상태를 조회합니다.",
+                "effect": "server_read",
+            },
+            {
+                "inputSchema": {"type": "object"},
+                "name": "restart",
+                "description": "서버를 재시작합니다.",
+                "effect": "server_write",
+            },
+        ]
+
+    async def mcp_widgets(integration, config):
+        return [
+            {
+                "widget_id": "server-card",
+                "mode": "template",
+                "template": "<p>{{ state }}</p>",
+            }
+        ]
+
+    mcp_manager = MCPManager(
+        mcp_store,
+        command_allowlist=frozenset({"python"}),
+        cwd_allowlist=frozenset({"/srv/mcp"}),
+    )
+    mcp_manager.discover = mcp_discover
+    mcp_manager.discover_widgets = mcp_widgets
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with TemporaryDirectory(prefix="pda-auth-chat-preview-") as directory:
-            owner_id = auth_store.state.owner_id or auth_store.state.pending_owner_id
+            owner_id = auth_store.owner_id or auth_store.pending_owner_id
+            app.state.mcp_manager = mcp_manager
+            now = datetime.datetime.now(datetime.UTC)
+            await mcp_store.create_integration(
+                Integration(
+                    id=uuid4(),
+                    owner_id=owner_id,
+                    label="시계",
+                    kind=IntegrationKind.NATIVE,
+                    source=IntegrationSource.BUNDLED,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
             slot_root = Path(directory) / "provider-slots"
             slot_root.mkdir()
             app.state.providers_settings = ProviderAPISettings(slot_root=slot_root)
@@ -161,7 +216,12 @@ def preview():
     app = create_app(origin=ORIGIN, lifespan=lifespan)
     if _auth_disabled():
         # Pre-register the single owner so authorized routes work without a session.
-        auth_store.state.owner_id = auth_store.state.pending_owner_id
+        asyncio.run(
+            auth_store.seed_owner(
+                auth_store.pending_owner_id,
+                now=datetime.datetime.now(datetime.UTC),
+            )
+        )
         service = install_auth(
             app,
             AuthSettings(origin=ORIGIN, mode="disabled", attempt_limit=200),
@@ -178,6 +238,24 @@ def preview():
         store=provider_store,
         settings=ProviderAPISettings(),
         transport=_synthetic_provider_transport(),
+    )
+    setup_dir = TemporaryDirectory(prefix="pda-setup-preview-")
+    app.state.setup_preview_dir = setup_dir
+    install_setup(
+        app,
+        settings=SetupSettings(
+            config_path=Path(setup_dir.name) / "config.yaml",
+            server=ServerEnvConfig.model_validate(
+                {
+                    "postgres_host": "localhost",
+                    "postgres_port": 5432,
+                    "postgres_database": "preview",
+                    "postgres_username": "preview",
+                    "origin": ORIGIN,
+                    "timezone": "Asia/Seoul",
+                }
+            ),
+        ),
     )
     if not _auth_disabled():
         asyncio.run(service.bootstrap(TOKEN, 4102444800))

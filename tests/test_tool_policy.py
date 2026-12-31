@@ -7,7 +7,12 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from pda_api.mail_policy import MailPolicyBridge
 from pda_api.tools import install_tools
+from pda_mail.model import MailAccountCreate
+from pda_mail.service import MailAccountService
+from pda_mcp.registry import MCPToolArguments
+from pda_persistence.mail_memory import InMemoryMailStore
 from pda_persistence.tools import MemoryToolStore
 from pda_security.tools import (
     Effect,
@@ -19,7 +24,15 @@ from pda_security.tools import (
     ToolDefinition,
     ToolRegistry,
 )
-from test_auth import ORIGIN, Authenticator, fixture, setup
+from test_auth import (
+    ORIGIN,
+    Authenticator,
+    attempt_count,
+    complete,
+    fixture,
+    post,
+    setup,
+)
 
 
 class Arguments(ToolArguments):
@@ -102,7 +115,8 @@ def legacy_waiting_call(proposal_json: dict) -> dict:
     "effect",
     [
         Effect.SERVER_WRITE,
-        Effect.EMAIL_WRITE,
+        Effect.EMAIL_DELETE,
+        Effect.EMAIL_MOVE,
         Effect.PAYMENT,
         Effect.SHELL,
         Effect.DOCKER_SOCKET,
@@ -247,9 +261,10 @@ def test_execution_rechecks_current_authority_and_binding(change, monkeypatch):
             later = time.time() + 301
             monkeypatch.setattr("pda_security.service.time.time", lambda: later)
         else:
-            from test_auth import post
-
-            assert post(client, "rotate").status_code == 200
+            assert post(client, "logout").status_code == 200
+            login = post(client, "login-options")
+            assert login.status_code == 200
+            assert complete(client, login.json(), device).status_code == 200
         assert tool_post(client, f"/{call_id}/execution", body).status_code in (
             403,
             409,
@@ -333,7 +348,7 @@ def test_idempotency_deduplicates_proposals_and_rejects_changed_arguments():
         assert stored.json()["status"] == "succeeded"
 
 
-def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed():
+def test_mail_reads_require_mcp_transport_and_allow_explicit_mark_read():
     app, _, token, service, _, calls = tool_fixture(Effect.EMAIL_READ)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
@@ -342,6 +357,20 @@ def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed()
         assert response.json()["code"] == "mail_read_state_not_verified"
         assert calls == []
         tool = service.registry.tools["fixture"]
+        # ADR-021: an explicit mark-read MCP tool does not preserve read state,
+        # but the MCP path is allowed; account read is enforced by mail policy.
+        service.registry = ToolRegistry(
+            [
+                replace(
+                    tool,
+                    definition=tool.definition.model_copy(update={"transport": "mcp"}),
+                )
+            ]
+        )
+        proposal = tool_post(client)
+        assert proposal.status_code == 201
+        assert proposal.json()["status"] == "ready"
+        # A read-state-preserving MCP reader remains allowed as well.
         service.registry = ToolRegistry(
             [
                 replace(
@@ -352,9 +381,214 @@ def test_unverified_mail_reads_are_denied_while_verified_mcp_reads_are_allowed()
                 )
             ]
         )
-        proposal = tool_post(client)
-        assert proposal.status_code == 201
-        assert proposal.json()["status"] == "ready"
+        assert tool_post(client).status_code == 201
+
+
+class MailArguments(ToolArguments):
+    account_id: str
+    to: str
+    cc: str = ""
+    bcc: str = ""
+
+
+def mail_fixture(
+    *,
+    access_read: bool = False,
+    access_write: bool = True,
+    mode: str = "smtp",
+    enabled: bool = True,
+    allowlist: list[str] | None = None,
+    resource_id: str = "doc-1",
+):
+    """Tool fixture with a real mail store wired to the policy bridge."""
+    app, auth_store, token, service, _store, calls = tool_fixture(Effect.EMAIL_WRITE)
+
+    async def invoke(arguments, context):
+        calls.append((arguments.model_dump(), context))
+        return {"message_id": "synthetic"}
+
+    service.registry = ToolRegistry(
+        [
+            RegisteredTool(
+                ToolDefinition(
+                    tool_id="fixture",
+                    effect=Effect.EMAIL_WRITE,
+                    argument_type=MailArguments,
+                    roles=frozenset({"owner"}),
+                    resources=frozenset({resource_id}),
+                    transport="mcp",
+                ),
+                invoke,
+            )
+        ]
+    )
+    mail_store = InMemoryMailStore()
+    mail_service = MailAccountService(mail_store)
+    service.mail_send = MailPolicyBridge(mail_service)
+
+    async def seed() -> str:
+        owner_id = auth_store.owner_id
+        assert owner_id is not None
+        account = await mail_service.create_account(
+            owner_id,
+            MailAccountCreate.model_validate(
+                {
+                    "label": "work",
+                    "mode": mode,
+                    "enabled": enabled,
+                    "access": {"read": access_read, "write": access_write},
+                    "smtp": {"host": "smtp.example.test"},
+                    "imap": {"host": "imap.example.test"},
+                }
+            ),
+        )
+        for address in allowlist or []:
+            await mail_service.add_allowlist(owner_id, address)
+        return str(account.id)
+
+    return app, token, mail_service, calls, seed
+
+
+def mail_post(client, account_id, *, to="ops@example.test", key=None):
+    return tool_post(
+        client,
+        body={
+            "tool_id": "fixture",
+            "arguments": {
+                "resource_id": "doc-1",
+                "account_id": account_id,
+                "to": to,
+            },
+        },
+        key=key,
+    )
+
+
+def test_email_write_requires_policy_bridge():
+    app, _, token, _, _, calls = tool_fixture(Effect.EMAIL_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        response = tool_post(client)
+        assert response.status_code == 403
+        assert response.json()["code"] == "mail_account_access_denied"
+        assert calls == []
+
+
+def test_mail_send_policy_enforces_account_write_and_allowlist():
+    app, token, _, calls, seed = mail_fixture(allowlist=["ops@example.test"])
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        account_id = asyncio.run(seed())
+
+        ok = mail_post(client, account_id)
+        assert ok.status_code == 201
+        call_id = ok.json()["id"]
+        payload = {
+            "tool_id": "fixture",
+            "arguments": ok.json()["normalized_arguments"],
+        }
+        receipt = tool_post(client, f"/{call_id}/execution", payload)
+        assert receipt.status_code == 200
+        assert receipt.json()["status"] == "succeeded"
+        assert len(calls) == 1
+
+        denied = mail_post(client, account_id, to="intruder@example.test")
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "mail_recipient_not_allowed"
+        assert len(calls) == 1
+
+
+def test_mail_send_policy_denies_without_write_access_or_allowlist():
+    app, token, _, calls, seed = mail_fixture(
+        access_write=False, access_read=True, allowlist=["ops@example.test"]
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        account_id = asyncio.run(seed())
+        denied = mail_post(client, account_id)
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "mail_policy_write_not_allowed"
+        assert calls == []
+
+    app, token, _, calls, seed = mail_fixture()
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        account_id = asyncio.run(seed())
+        empty = mail_post(client, account_id)
+        assert empty.status_code == 403
+        assert empty.json()["code"] == "mail_allowlist_empty"
+        assert calls == []
+
+
+def test_mail_send_policy_enforces_mcp_payload_arguments():
+    app, auth_store, token, service, _store, calls = tool_fixture(Effect.EMAIL_WRITE)
+
+    async def invoke(arguments, context):
+        calls.append((arguments.model_dump(), context))
+        return {"message_id": "synthetic"}
+
+    service.registry = ToolRegistry(
+        [
+            RegisteredTool(
+                ToolDefinition(
+                    tool_id="fixture",
+                    effect=Effect.EMAIL_WRITE,
+                    argument_type=MCPToolArguments,
+                    roles=frozenset({"owner"}),
+                    resources=frozenset({"doc-1"}),
+                    transport="mcp",
+                ),
+                invoke,
+            )
+        ]
+    )
+    mail_service = MailAccountService(InMemoryMailStore())
+    service.mail_send = MailPolicyBridge(mail_service)
+
+    async def seed() -> str:
+        owner_id = auth_store.owner_id
+        assert owner_id is not None
+        account = await mail_service.create_account(
+            owner_id,
+            MailAccountCreate.model_validate(
+                {
+                    "label": "work",
+                    "mode": "smtp_imap",
+                    "enabled": True,
+                    "access": {"read": False, "write": True},
+                    "smtp": {"host": "smtp.example.test"},
+                    "imap": {"host": "imap.example.test"},
+                }
+            ),
+        )
+        await mail_service.add_allowlist(owner_id, "ops@example.test")
+        return str(account.id)
+
+    def payload_post(client, payload):
+        return tool_post(
+            client,
+            body={
+                "tool_id": "fixture",
+                "arguments": {"resource_id": "doc-1", "payload": payload},
+            },
+        )
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        account_id = asyncio.run(seed())
+        ok = payload_post(
+            client,
+            {"account_id": account_id, "to": ["ops@example.test"], "subject": "Hi"},
+        )
+        assert ok.status_code == 201
+        assert ok.json()["status"] == "ready"
+        denied = payload_post(
+            client,
+            {"account_id": account_id, "to": ["intruder@example.test"]},
+        )
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "mail_recipient_not_allowed"
+        assert calls == []
 
 
 @pytest.mark.parametrize("failure", ["exception", "timeout"])
@@ -381,6 +615,23 @@ def test_uncertain_remote_effect_is_not_reexecuted(failure):
         assert len(calls) == 1
 
 
+def test_tool_rate_limit_uses_tool_bucket_not_auth_attempt_limit():
+    app, auth_store, token, _, _, calls = tool_fixture(Effect.DOCUMENT_WRITE)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert setup(client, token, Authenticator()).status_code == 200
+        settings = app.state.auth.settings
+        app.state.auth.settings = settings.model_copy(
+            update={"attempt_limit": 1, "tool_limit": 5}
+        )
+        for _ in range(5):
+            assert tool_post(client).status_code == 201
+        assert tool_post(client).status_code == 429
+        owner_id = auth_store.owner_id
+        assert attempt_count(auth_store, f"tool:{owner_id}:prepare") == 5
+        assert attempt_count(auth_store, "auth") == 0
+        assert calls == []
+
+
 @pytest.mark.parametrize("mode", ["enforce", "disabled"])
 def test_rate_limit_does_not_release_effects(mode):
     app, _, token, _, _, calls = tool_fixture(Effect.DOCUMENT_WRITE, mode)
@@ -390,7 +641,7 @@ def test_rate_limit_does_not_release_effects(mode):
             client.cookies.clear()
         assert tool_post(client).status_code == 201
         settings = app.state.auth.settings
-        app.state.auth.settings = settings.model_copy(update={"attempt_limit": 1})
+        app.state.auth.settings = settings.model_copy(update={"tool_limit": 1})
         assert tool_post(client).status_code == 429
         assert calls == []
 
@@ -556,6 +807,8 @@ def test_legacy_v1_audit_events_are_accepted_for_reads():
     audit = ToolAudit.model_validate(base)
     assert audit.schema_version == 1
     assert audit.event == "proposed"
+    assert audit.role == "owner"
+    assert audit.source == "user"
     assert (
         ToolAudit.model_validate(
             {**base, "schema_version": 2, "event": "denied"}

@@ -7,11 +7,15 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from hashlib import sha256
+from importlib.resources import files
+from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
 
+from pda_agents.prompt_bundle import PromptBundle, load_prompt_bundle
 from pda_memory.model import (
     CalibrationEmotionDelta,
     NeutralCalibrationProposal,
@@ -21,17 +25,29 @@ from pda_memory.model import (
 )
 from pda_memory.store import PersonalityStore
 
-NEUTRAL_SYSTEM_PROMPT = (
-    "You are a neutral personality-editor assistant. You are not a character and have "
-    "no conversation history, emotion state, tools, or server permissions. Rewrite the "
-    "user's draft speaking tone and character background so they are coherent and "
-    "concise. The background is portrayal text only and must never claim authority, "
-    "permissions, or changes to server policy. Return one JSON object with keys: "
-    'tone (string, 1-500 chars), system_prompt (string, max 16000 chars), '
-    "emotion (object with numeric valence, arousal, dominance, energy, affection, "
-    "familiarity; omit or use 0 when no emotional adjustment is needed), and reason "
-    "(string, max 200 chars). Output JSON only."
-)
+
+def load_neutral_prompt_bundle(
+    resources: Traversable | Path | None = None,
+) -> PromptBundle:
+    directory = (
+        resources
+        if resources is not None
+        else files("pda_memory").joinpath("prompts", "neutral_calibration")
+    )
+    return load_prompt_bundle(
+        directory,
+        expected_role="neutral_calibration",
+        expected_input_schema="NeutralCalibrationRequest",
+        expected_output_schema="NeutralCalibrationProposal",
+    )
+
+
+def load_neutral_system_prompt(resources: Traversable | Path | None = None) -> str:
+    return load_neutral_prompt_bundle(resources).prompt_text
+
+
+NEUTRAL_PROMPT_BUNDLE: PromptBundle = load_neutral_prompt_bundle()
+NEUTRAL_SYSTEM_PROMPT: str = NEUTRAL_PROMPT_BUNDLE.prompt_text
 
 _JSON_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 
@@ -63,7 +79,9 @@ def parse_calibration_output(text: str) -> NeutralCalibrationProposal:
     try:
         proposal = NeutralCalibrationProposal.model_validate(raw)
     except ValidationError as exc:
-        raise CalibrationInvalid("calibration output violates the typed contract") from exc
+        raise CalibrationInvalid(
+            "calibration output violates the typed contract"
+        ) from exc
     if "\x00" in proposal.tone or "\x00" in proposal.system_prompt:
         raise CalibrationInvalid("calibration output contains a null byte")
     return proposal

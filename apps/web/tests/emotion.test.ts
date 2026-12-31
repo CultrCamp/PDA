@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_EMOTION_SNAPSHOT,
   DEFAULT_EXPRESSION_INTENSITY,
   DEFAULT_EXPRESSION_PLAN,
   effectiveExpressionIntensity,
   idleMotionFromPlan,
+  mergeEmotionSnapshot,
   parseExpressionIntensity,
   reduceExpressionPlan,
 } from "../src/emotion.ts";
+import type { EmotionSnapshot } from "../src/emotion.ts";
 import { publishLipSync, rmsToLipSyncOpen, sampleRms, subscribeLipSync } from "../src/lipSync.ts";
 import { VoicePlayer } from "../src/voicePlayer.ts";
 
@@ -66,6 +69,103 @@ test("idleMotionFromPlan maps attentive idle to listening and keeps active motio
     "thinking",
   );
   assert.equal(idleMotionFromPlan(DEFAULT_EXPRESSION_PLAN), "idle");
+});
+
+test("mergeEmotionSnapshot returns previous unchanged for null or non-object payloads", () => {
+  const previous: EmotionSnapshot = {
+    ...DEFAULT_EMOTION_SNAPSHOT,
+    persona_id: "p1",
+    version: 3,
+  };
+  assert.equal(mergeEmotionSnapshot(null, null), null);
+  assert.equal(mergeEmotionSnapshot(null, undefined), null);
+  assert.equal(mergeEmotionSnapshot(previous, null), previous);
+  assert.equal(mergeEmotionSnapshot(previous, undefined), previous);
+  assert.equal(mergeEmotionSnapshot(previous, "bad" as unknown as Partial<EmotionSnapshot>), previous);
+});
+
+test("mergeEmotionSnapshot merges nested partial updates without mutating previous", () => {
+  const previous: EmotionSnapshot = {
+    ...DEFAULT_EMOTION_SNAPSHOT,
+    persona_id: "p1",
+    emotion: { valence: 0.1, arousal: 0.4, dominance: 0.5, energy: 0.6 },
+    relationship: { affection: 0.4, familiarity: 0.25 },
+    expression: { ...DEFAULT_EXPRESSION_PLAN, expression: "neutral", intensity: 0.2 },
+    version: 3,
+    updated_at: "2026-12-26T00:00:00Z",
+  };
+  const merged = mergeEmotionSnapshot(previous, {
+    persona_id: "p1",
+    emotion: { valence: 0.7, arousal: 0.4, dominance: 0.5, energy: 0.6 },
+    expression: { ...previous.expression, expression: "happy", intensity: 0.8 },
+    version: 4,
+    updated_at: "2026-12-26T00:01:00Z",
+  });
+  assert.ok(merged);
+  assert.notEqual(merged, previous);
+  assert.equal(merged.version, 4);
+  assert.equal(merged.emotion.valence, 0.7);
+  assert.equal(merged.relationship.familiarity, 0.25);
+  assert.equal(merged.expression.expression, "happy");
+  assert.equal(merged.expression.intensity, 0.8);
+  // Previous object is untouched.
+  assert.equal(previous.version, 3);
+  assert.equal(previous.emotion.valence, 0.1);
+  assert.equal(previous.expression.expression, "neutral");
+});
+
+test("mergeEmotionSnapshot ignores stale versions and unwraps snapshot payloads", () => {
+  const previous: EmotionSnapshot = {
+    ...DEFAULT_EMOTION_SNAPSHOT,
+    version: 5,
+    expression: { ...DEFAULT_EXPRESSION_PLAN, expression: "calm" },
+  };
+  const stale = mergeEmotionSnapshot(previous, { version: 4, expression: { ...DEFAULT_EXPRESSION_PLAN, expression: "angry" } });
+  assert.equal(stale, previous);
+
+  const wrapped = mergeEmotionSnapshot(previous, {
+    snapshot: {
+      version: 6,
+      expression: { ...DEFAULT_EXPRESSION_PLAN, expression: "happy", intensity: 0.9 },
+      expression_intensity: 0.4,
+    },
+  });
+  assert.ok(wrapped);
+  assert.equal(wrapped.version, 6);
+  assert.equal(wrapped.expression.expression, "happy");
+  assert.equal(wrapped.expression_intensity, 0.4);
+
+  const fromNull = mergeEmotionSnapshot(null, {
+    snapshot: {
+      version: 2,
+      persona_id: "p2",
+      expression: { ...DEFAULT_EXPRESSION_PLAN, expression: "sad" },
+    },
+  });
+  assert.ok(fromNull);
+  assert.equal(fromNull.persona_id, "p2");
+  assert.equal(fromNull.expression.expression, "sad");
+  assert.equal(fromNull.emotion.arousal, DEFAULT_EMOTION_SNAPSHOT.emotion.arousal);
+});
+
+test("mergeEmotionSnapshot prioritizes the intensity argument and clamps values", () => {
+  const previous: EmotionSnapshot = {
+    ...DEFAULT_EMOTION_SNAPSHOT,
+    version: 1,
+    expression_intensity: 0.7,
+  };
+  const overridden = mergeEmotionSnapshot(previous, { version: 2, expression_intensity: 0.2 }, 0.35);
+  assert.ok(overridden);
+  assert.equal(overridden.expression_intensity, 0.35);
+
+  const clampedHigh = mergeEmotionSnapshot(previous, { version: 3 }, 5);
+  assert.equal(clampedHigh?.expression_intensity, 1);
+
+  const clampedLow = mergeEmotionSnapshot(previous, { version: 4 }, -2);
+  assert.equal(clampedLow?.expression_intensity, 0);
+
+  const fallback = mergeEmotionSnapshot(previous, { version: 5, expression_intensity: 2 });
+  assert.equal(fallback?.expression_intensity, 1);
 });
 
 test("lip sync RMS mapping and subscriber bus handle values and null release", () => {

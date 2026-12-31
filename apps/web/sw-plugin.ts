@@ -14,7 +14,7 @@ function hashVersion(input: string): string {
 }
 
 export function renderServiceWorker(version: string, precacheUrls: readonly string[]): string {
-  return `/* AI Companion Static-Shell-Only Service Worker (ADR-007 / NFR-02).
+  return `/* PDA Static-Shell-Only Service Worker (ADR-007 / NFR-02).
  * Sensitive /api/* and /health/* responses and any Cache-Control: no-store
  * responses are strictly bypassed and never written to Cache Storage.
  */
@@ -97,9 +97,19 @@ self.addEventListener("message", (event) => {
 // never summary text). Tapping a notification opens an allowlisted same-origin
 // path; anything else falls back to the inbox.
 function safeDeepLink(value) {
-  if (typeof value !== "string") return "/app/inbox";
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return "/app/inbox";
   if (!value.startsWith("/") || value.startsWith("//")) return "/app/inbox";
-  if (value.includes("\\\\") || /[\\u0000-\\u001f]/.test(value)) return "/app/inbox";
+  if (value.includes("\\\\") || /[\\u0000-\\u001f\\u007f]/.test(value)) return "/app/inbox";
+  const pathPart = value.split(/[?#]/, 1)[0];
+  if (pathPart !== "/app" && !pathPart.startsWith("/app/")) return "/app/inbox";
+  if (pathPart.split("/").some((segment) => segment === "." || segment === "..")) return "/app/inbox";
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch {
+    return "/app/inbox";
+  }
+  if (decoded.split("/").some((segment) => segment === "." || segment === "..")) return "/app/inbox";
   return value;
 }
 

@@ -2,16 +2,28 @@ import asyncio
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
 import httpx2
 import pytest
+from sqlalchemy import event, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from pda_api.main import create_app
+from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.character_store import PostgresCharacters
-from pda_persistence.characters import CharacterCreate, ModelUpdate
+from pda_persistence.characters import (
+    CharacterActivate,
+    CharacterCreate,
+    ModelUpdate,
+)
 from pda_persistence.chat import ChatConflict, ChatMissing
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.db import (
+    create_engine,
+    create_sessionmaker,
+    is_foreign_key_violation,
+)
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.schema import auth_audit, owner, provider
+from pda_persistence.schema import conversation as conversation_table
 from pda_persistence.settings import ChatCipher
 
 
@@ -25,20 +37,29 @@ async def exercise(dsn):
     await apply_migrations(url, Path("migrations"))
     owner_id = uuid4()
     cipher = ChatCipher({1: b"x" * 32}, 1)
-    async with asyncpg.create_pool(url, min_size=1, max_size=8) as pool:
-        await pool.execute("INSERT INTO owner(id) VALUES($1)", owner_id)
-        chat = PostgresChat(pool, cipher)
+    engine = create_engine(url, pool_size=8, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
         legacy = await chat.ensure_owner_conversation(owner_id)
         turn = await chat.submit(owner_id, uuid4(), "Synthetic experience", uuid4())
         await chat.cancel(owner_id, turn.id)
         messages = await chat.messages(owner_id, 0, 50)
         source_id = uuid4()
-        await pool.execute(
-            """INSERT INTO provider(id,owner_id,kind,provider_key,adapter_type,endpoint,capabilities)
-            VALUES($1,$2,'tts','synthetic-source','openai_compatible','https://synthetic.invalid',ARRAY['tts'])""",
-            source_id,
-            owner_id,
-        )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                insert(provider).values(
+                    id=source_id,
+                    owner_id=owner_id,
+                    kind="tts",
+                    provider_key="synthetic-source",
+                    adapter_type="openai_compatible",
+                    endpoint="https://synthetic.invalid",
+                    capabilities=["tts"],
+                )
+            )
         store = PostgresCharacters(chat)
         with pytest.raises(ChatConflict, match="character_mapping_required"):
             await store.active(owner_id)
@@ -92,9 +113,16 @@ async def exercise(dsn):
                 mapping_body.model_copy(update={"name": "Changed"}),
                 idempotency_key=mapping_key,
             )
-        mapping_audit = await pool.fetch(
-            "SELECT * FROM auth_audit WHERE trace_id=$1", mapping_trace
-        )
+        async with sessions() as session:
+            mapping_audit = (
+                (
+                    await session.execute(
+                        select(auth_audit).where(auth_audit.c.trace_id == mapping_trace)
+                    )
+                )
+                .mappings()
+                .all()
+            )
         assert len(mapping_audit) == 1
         assert "librarian" not in str(dict(mapping_audit[0]))
         assert mapping_audit[0]["event"] == "character.mapped"
@@ -117,12 +145,14 @@ async def exercise(dsn):
                 ),
             )
         # Storage rejects a cross-character persona even if bypassing HTTP validation.
-        with pytest.raises(asyncpg.ForeignKeyViolationError):
-            await pool.execute(
-                "UPDATE conversation SET character_id=$1 WHERE id=$2",
-                inactive.id,
-                legacy.id,
-            )
+        with pytest.raises(IntegrityError) as rejected:
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(conversation_table)
+                    .where(conversation_table.c.id == legacy.id)
+                    .values(character_id=inactive.id)
+                )
+        assert is_foreign_key_violation(rejected.value)
         custom = await store.create(
             owner_id,
             CharacterCreate(
@@ -180,9 +210,13 @@ async def exercise(dsn):
         await chat.finish(claim, "chat.failed", code="test_completed")
         with pytest.raises(ChatMissing):
             await store.get(uuid4(), active.id)
-    # A new pool/store, as on process restart, reads the same active aggregate.
-    async with asyncpg.create_pool(url) as pool:
-        chat = PostgresChat(pool, cipher)
+    finally:
+        await engine.dispose()
+    # A new engine/store, as on process restart, reads the same active aggregate.
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        chat = PostgresChat(sessions, cipher)
         store = PostgresCharacters(chat)
         assert (await store.active(owner_id)) == updated
         assert (
@@ -314,9 +348,18 @@ async def exercise(dsn):
             assert cleared.status_code == 200 and cleared.json()["version"] == 4
             assert cleared.json()["personality"]["system_prompt"] == ""
             assert (await chat.active(owner_id)).bundle_version == 4
-            personality_audits = await pool.fetch(
-                "SELECT * FROM auth_audit WHERE event='character.personality_updated'"
-            )
+            async with sessions() as session:
+                personality_audits = (
+                    (
+                        await session.execute(
+                            select(auth_audit).where(
+                                auth_audit.c.event == "character.personality_updated"
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
             assert len(personality_audits) == 2
             assert all(
                 "archivist" not in str(dict(event)) for event in personality_audits
@@ -354,13 +397,24 @@ async def exercise(dsn):
             voice_claim = await chat.claim(owner_id, uuid4())
             assert voice_claim is not None
             await chat.finish(voice_claim, "chat.failed", code="test_completed")
-            voice_audits = await pool.fetch(
-                "SELECT * FROM auth_audit WHERE event='character.voice_updated'"
-            )
+            async with sessions() as session:
+                voice_audits = (
+                    (
+                        await session.execute(
+                            select(auth_audit).where(
+                                auth_audit.c.event == "character.voice_updated"
+                            )
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
             assert len(voice_audits) == 1
             assert all(
                 "synthetic-next" not in str(dict(event)) for event in voice_audits
             )
+    finally:
+        await engine.dispose()
 
 
 def test_character_activation_switches_single_active_character(postgres_dsn: str):
@@ -373,9 +427,12 @@ async def exercise_activation(dsn):
     await apply_migrations(url, Path("migrations"))
     owner_id = uuid4()
     cipher = ChatCipher({1: b"x" * 32}, 1)
-    async with asyncpg.create_pool(url, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner(id) VALUES($1)", owner_id)
-        chat = PostgresChat(pool, cipher)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
         legacy = await chat.ensure_owner_conversation(owner_id)
         store = PostgresCharacters(chat)
         first = await store.create(
@@ -393,33 +450,96 @@ async def exercise_activation(dsn):
         )
         assert (await store.active(owner_id)).id == first.id
         # Switching rebinds the single active conversation to the target character.
-        switched = await store.activate(owner_id, second.id)
-        assert switched.id == second.id
+        switched = await store.activate(
+            owner_id,
+            second.id,
+            CharacterActivate(expected_version=1, expected_epoch=1),
+            idempotency_key=uuid4(),
+            trace_id=uuid4(),
+        )
+        assert switched.character.id == second.id
         assert (await store.active(owner_id)).id == second.id
         active_conversation = await chat.active(owner_id)
         assert active_conversation.character_id == second.id
         assert active_conversation.persona_id == second.persona_id
         # Exactly one active conversation row exists.
-        active_count = await pool.fetchval(
-            "SELECT count(*) FROM conversation WHERE owner_id=$1 AND active",
-            owner_id,
-        )
-        assert active_count == 1
+        async with sessions() as session:
+            active_count = (
+                await session.execute(
+                    select(conversation_table.c.id).where(
+                        conversation_table.c.owner_id == owner_id,
+                        conversation_table.c.active.is_(True),
+                    )
+                )
+            ).all()
+        assert len(active_count) == 1
         # Re-activating the already active character is a no-op.
-        again = await store.activate(owner_id, second.id)
-        assert again.id == second.id
-        # Switching is rejected while the active conversation has a pending job.
-        await chat.submit(owner_id, uuid4(), "Pending activation", uuid4())
-        with pytest.raises(ChatConflict, match="conversation_busy"):
-            await store.activate(owner_id, first.id)
-        assert (await store.active(owner_id)).id == second.id
-        claim = await chat.claim(owner_id, uuid4())
-        assert claim is not None
-        await chat.finish(claim, "chat.failed", code="test_completed")
-        # After the turn finishes the switch succeeds.
-        back = await store.activate(owner_id, first.id)
-        assert back.id == first.id
+        again = await store.activate(
+            owner_id,
+            second.id,
+            CharacterActivate(expected_version=2, expected_epoch=2),
+            idempotency_key=uuid4(),
+        )
+        assert again.character.id == second.id
+        assert again.active.epoch == 2
+        # Switching while the active conversation has a pending job cancels it
+        # instead of rejecting the switch.
+        pending = await chat.submit(owner_id, uuid4(), "Pending activation", uuid4())
+        back = await store.activate(
+            owner_id,
+            first.id,
+            CharacterActivate(expected_version=2, expected_epoch=2),
+            idempotency_key=uuid4(),
+        )
+        assert back.character.id == first.id
         assert (await chat.active(owner_id)).character_id == first.id
+        cancelled = await chat.cancel(owner_id, pending.id)
+        assert cancelled.state == "cancelled"
         # Unknown character is rejected.
         with pytest.raises(ChatMissing):
-            await store.activate(owner_id, uuid4())
+            await store.activate(
+                owner_id,
+                uuid4(),
+                CharacterActivate(expected_version=3, expected_epoch=3),
+                idempotency_key=uuid4(),
+            )
+    finally:
+        await engine.dispose()
+
+
+def test_character_list_uses_single_join_query(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_list_query_count(postgres_dsn))
+
+
+async def _exercise_list_query_count(dsn: str) -> None:
+    url = dsn
+    await apply_migrations(url, Path("migrations"))
+    owner_id = uuid4()
+    cipher = ChatCipher({1: b"x" * 32}, 1)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
+        await chat.ensure_owner_conversation(owner_id)
+        store = PostgresCharacters(chat)
+        await store.create(owner_id, CharacterCreate(name="First", model_id="iruka"))
+        await store.create(
+            owner_id, CharacterCreate(name="Second", model_id="hanaka-haru")
+        )
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, *_args, **_kwargs) -> None:
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            listed = await store.list(owner_id)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+        assert len(listed) == 2
+        assert len(statements) == 1
+        assert "JOIN persona" in statements[0]
+    finally:
+        await engine.dispose()

@@ -1,10 +1,57 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from pda_attachments import AttachmentKind
+from pda_persistence.parts import MessagePart, WidgetPart
+
 type TurnState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+type AttachmentStatus = Literal["uploaded", "attached", "expired", "deleted"]
+
+
+class AttachmentGone(Exception):
+    """The attachment original was expired or deleted and is no longer available."""
+
+
+class AttachmentView(BaseModel):
+    """Public attachment metadata; never contains original bytes or derived text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    conversation_id: UUID | None = None
+    message_id: UUID | None = None
+    filename: str | None = None
+    kind: AttachmentKind
+    mime: str
+    size: int
+    content_hash: str
+    consent: bool
+    persistence: bool
+    status: AttachmentStatus
+    expires_at: datetime | None = None
+    expired: bool = False
+    created_at: datetime
+    has_derived: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TurnAttachment:
+    """Decrypted attachment data for one chat turn (worker-internal)."""
+
+    id: UUID
+    filename: str | None
+    kind: AttachmentKind
+    mime: str
+    size: int
+    consent: bool
+    derived_text: str | None = None
+    image_bytes: bytes | None = None
+
+
 type ChatRole = Literal["user", "assistant"]
 type WorkerStatus = Literal["ready", "blocked"]
 type WorkerReadiness = Literal["ready", "blocked", "stale", "missing"]
@@ -13,6 +60,7 @@ type EventType = Literal[
     "chat.started",
     "chat.delta",
     "chat.voice",
+    "chat.part",
     "chat.completed",
     "chat.failed",
     "chat.cancelled",
@@ -53,6 +101,8 @@ class Message(BaseModel):
     version: int
     expires_at: datetime | None = None
     expired: bool = False
+    parts: tuple[MessagePart, ...] = ()
+    attachments: tuple[AttachmentView, ...] = ()
 
 
 class Turn(BaseModel):
@@ -61,6 +111,7 @@ class Turn(BaseModel):
     state: TurnState
     trace_id: UUID
     version: int
+    character_generation_id: UUID | None = None
 
 
 class ActiveSnapshot(BaseModel):
@@ -83,6 +134,7 @@ class CleanupResult(BaseModel):
     messages_expired: int = 0
     conversations_archived: int = 0
     outbox_events_pruned: int = 0
+    attachments_expired: int = 0
 
 
 class WorkerHealth(BaseModel):
@@ -117,6 +169,10 @@ class FailurePayload(LifecyclePayload):
     code: str
 
 
+class PartPayload(LifecyclePayload):
+    part: WidgetPart
+
+
 class ChatEventFields(BaseModel):
     event_id: UUID
     schema_version: Literal[1]
@@ -141,13 +197,19 @@ class ChatVoice(ChatEventFields):
     payload: DeltaPayload
 
 
+class ChatPart(ChatEventFields):
+    type: Literal["chat.part"]
+    payload: PartPayload
+
+
 class ChatFailure(ChatEventFields):
     type: Literal["chat.failed"]
     payload: FailurePayload
 
 
 type ChatEvent = Annotated[
-    ChatLifecycle | ChatDelta | ChatVoice | ChatFailure, Field(discriminator="type")
+    ChatLifecycle | ChatDelta | ChatVoice | ChatPart | ChatFailure,
+    Field(discriminator="type"),
 ]
 
 CHAT_EVENT = TypeAdapter(ChatEvent)
@@ -191,10 +253,17 @@ class ChatRepository(Protocol):
         query: str | None = None,
         from_at: datetime | None = None,
         to_at: datetime | None = None,
+        to_before: datetime | None = None,
     ) -> list[Message]: ...
 
     async def submit(
-        self, owner_id: UUID, key: UUID, text: str, trace_id: UUID
+        self,
+        owner_id: UUID,
+        key: UUID,
+        text: str,
+        trace_id: UUID,
+        *,
+        attachment_ids: tuple[UUID, ...] = (),
     ) -> Turn: ...
 
     async def cancel(self, owner_id: UUID, turn_id: UUID) -> Turn: ...
@@ -202,6 +271,16 @@ class ChatRepository(Protocol):
     async def events(
         self, owner_id: UUID, after: int, limit: int
     ) -> list[ChatEvent]: ...
+
+    async def turn_start_cursor(self, owner_id: UUID, turn_id: UUID) -> int:
+        """Return an exclusive cursor for the turn's first event.
+
+        The cursor is ``max(0, min(seq) - 1)`` for the turn's events, or ``0``
+        when the turn has no events. It can be passed directly to
+        ``events(after=cursor)`` without skipping the turn's first remaining
+        event.
+        """
+        ...
 
 
 class ChatDiagnostics(Protocol):

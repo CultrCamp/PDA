@@ -178,7 +178,10 @@ class _FailingTTS:
 
 def test_speech_filter_removes_backtick_fences_with_info_and_trailing_close() -> None:
     text = "앞 문장.\n   ```python title\nprint('hi')\n``` \t\n뒤 문장."
-    assert _feed_all(text) == ("앞 문장.\n뒤 문장.", len("   ```python title\nprint('hi')\n``` \t\n"))
+    assert _feed_all(text) == (
+        "앞 문장.\n뒤 문장.",
+        len("   ```python title\nprint('hi')\n``` \t\n"),
+    )
 
 
 def test_speech_filter_removes_tilde_fences_and_allows_trailing_close() -> None:
@@ -229,7 +232,10 @@ def test_speech_filter_suppresses_unclosed_display_math_through_finish() -> None
 
 
 def test_speech_filter_removes_inline_math_and_escapes() -> None:
-    assert _feed_all("수식 $x^2 + 1$은 중요해요.") == ("수식 은 중요해요.", len("$x^2 + 1$"))
+    assert _feed_all("수식 $x^2 + 1$은 중요해요.") == (
+        "수식 은 중요해요.",
+        len("$x^2 + 1$"),
+    )
     assert _feed_all("$a$와 $b$예요.") == ("와 예요.", len("$a$$b$"))
     assert _feed_all("$a\\$b$") == ("", len("$a\\$b$"))
     assert _feed_all("가격은 \\$5예요.") == ("가격은 $5예요.", 1)

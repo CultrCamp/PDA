@@ -1,88 +1,343 @@
-# AI Companion (PDA)
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design/brand/pda-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/design/brand/pda-logo-light.svg" />
+    <img alt="PDA; More than an assistant, a companion." src="docs/design/brand/pda-logo-light.svg" width="420" />
+  </picture><br />
+  <strong>Personal Digital Affection</strong>
+</div>
 
-개인용 AI Companion 모노레포입니다. 요구사항과 설계 기준은 [docs/SRS.md](docs/SRS.md), [docs/ADR.md](docs/ADR.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)에 있습니다.
+A single-user personal AI companion: a Live2D avatar with a persistent personality and memory, served from your own hardware.
 
-## 개발 전제
+한국어: [README-KR.md](README-KR.md)
 
-- **Python**: `3.15` (`.python-version`) 및 `uv`
-- **Node.js**: `26` 및 `npm` (`apps/web`)
-- **선택 인프라 (네이티브 통합 테스트 / Mock Compose E2E)**: Docker Compose, PostgreSQL 17 + `pgvector`, Redis 7.4
-- **대상 환경**: Windows 11 Pro (개발/클라이언트), DietPi ARM64 / Ubuntu AMD64 (Docker Compose)
-- **보안 전제**: 실제 API 키, 자격 증명, 개인 데이터를 저장소나 CI에 포함하지 않습니다. 모든 CI 및 로컬 자동 테스트는 합성 fixture와 Mock Provider만 사용합니다.
+## Overview
 
-## 저장소 구조
+PDA is a monorepo for a personal assistant that keeps one active character across every device. A character is a fixed bundle of a Live2D model, a personality profile, and a speech configuration, bound 1:1:1 and versioned together. The server is the only component that talks to LLM, STT, and TTS providers; the browser is the interface.
 
-- `apps/api`: FastAPI BFF, `/health/live`, `/health/ready`, `/api/v1/*`
-- `apps/worker`: 단일 LLM Gateway 소유 기반 대화 워커 (`ChatWorker`)
-- `apps/web`: React + TypeScript + Vite 웹 클라이언트 및 Playwright E2E (`apps/web/public/models/`에 사용자 제공 허용 모델 포함)
-- `packages/live2d-adapter`: LangCore / `banana-live2d-player` 추상화 TS 파사드 및 합성 테스트 fixture
-- `vendor/langcore-live2d-studio`: 공식 upstream 고정 git submodule (패치 관리: `vendor/patches/`, 라이선스 매니페스트: `vendor/ASSET_MANIFEST.md`)
-- `packages/agent-runtime`: Main 에이전트, 중앙 LLM Gateway, durable slot
-- `packages/persistence`: PostgreSQL 저장소, AES-GCM envelope 암호화, Redis wakeup, 순방향 마이그레이션
-- `packages/providers`: LLM Provider 프로토콜 및 Mock 어댑터
-- `packages/security`: 서버 도구 정책과 실행 전 재검증 wrapper. 기존 운영 확인 경로는 ADR-017에 따른 코드 이행 필요
-- `migrations/`: 순방향 SQL 마이그레이션 (기반, Provider, 캐릭터·페르소나, 대화, heartbeat, 인증, 도구 정책, 감정, Provider 어댑터 제약 보정)
-- `deploy/`: 격리된 Mock Compose 스택 및 임시 비밀 생성기
-- `tests/`: 단위, 계약, 프로세스 복구, PostgreSQL 통합 테스트
+The project serves one owner with one active character server-wide. It targets a homelab deployment (DietPi ARM64, Ubuntu AMD64, Docker Compose) and a Windows 11 Pro client with a PWA. Requirements and decisions live in the [SRS](docs/SRS.md) and the [ADR index](docs/ADR.md).
 
-## Bootstrap 및 검증 명령
+Status: active development. The repository holds a working vertical slice (authentication, chat, Live2D avatar, voice, memory, knowledge, notifications, mail, providers) and a design record for later phases. No phase is declared complete; exit criteria are in [ROADMAP.md](docs/ROADMAP.md).
 
-### Python 백엔드·패키지
+## Features
+
+- **Chat with a single LLM slot.** Every provider request goes through one server-side gateway with a durable slot, so concurrent requests stay at the configured limit. Streaming, cancellation, and usage accounting are part of the turn lifecycle.
+- **Live2D avatar.** `packages/live2d-adapter` is a TypeScript facade over the LangCore player, with motion, expression, and reduced-motion policy. Three user-provided models are bundled under `apps/web/public/models/`.
+- **Passkey authentication.** WebAuthn registration and login for one owner, optional OIDC RP, recovery codes, server-side sessions, and CSRF/origin checks. Authentication defaults to `enforce` and fails closed.
+- **Memory and knowledge.** Conversation memory, hybrid PostgreSQL full-text and pgvector search, knowledge indexing, retention settings, and an ephemeral (non-persisted) conversation mode.
+- **Emotion and personality.** A deterministic emotion engine with validated state transitions, an editable character card (`system_prompt`), and personality tone. A neutral calibration path fills tone from the card. Speaking style is disabled until provider-specific research completes (ADR-020).
+- **Providers.** OpenAI-compatible LLM, STT, TTS, and embedding adapters, a provider registry with capability and quota settings, and mock adapters for tests.
+- **Notifications and mail.** Web Push (VAPID) dispatch, notification policy and quiet hours, a read-only mail MCP path with per-account policy, and an inbox.
+- **Operations endpoints.** Liveness and readiness probes, authenticated diagnostics, and low-cardinality Prometheus metrics that exclude user text, URLs, secrets, and IDs.
+- **PostgreSQL persistence.** SQLAlchemy models with async Alembic migrations (ADR-023) and AES-GCM envelope encryption for conversation content.
+
+## Quick Start
+
+### Requirements
+
+| Component | Version | Notes |
+| --- | --- | --- |
+| Python | 3.15 | `uv` manages the workspace; see `.python-version` |
+| Node.js | ^20.19 or >=22.12 | `npm` for `apps/web`, `packages/live2d-adapter`, and `tests` |
+| PostgreSQL | 17 with `pgvector` | Required for the API server and integration tests |
+| Redis | 7.4 | Optional wakeup accelerator; the API does not fail readiness without it |
+| Docker Compose | current | Optional, for the isolated Mock stack |
+
+`pytest` runs against PGlite (an in-process PostgreSQL build) and `fakeredis`, so no external database is needed.
+
+### Install and run the test suite
 
 ```bash
 uv sync --locked
 npm ci --prefix tests
-uv run --locked ruff check apps/api apps/worker packages tests deploy
-uv run --locked ruff format --check apps/api apps/worker packages tests deploy
-uv run --locked ty check apps/api apps/worker packages tests deploy
 uv run --locked pytest -v
 ```
 
-### Live2D 어댑터 (`packages/live2d-adapter`)
+Lint and type-check the Python workspace:
 
 ```bash
-cd packages/live2d-adapter
-npm ci
-npm run lint
-npm run typecheck
-npm test
+uv run --locked ruff check apps/api apps/worker packages tests deploy
+uv run --locked ruff format --check apps/api apps/worker packages tests deploy
+uv run --locked ty check apps/api apps/worker packages tests deploy
 ```
 
-### 웹 프론트엔드 (`apps/web`)
+`ty check` baseline with the locked toolchain (`ty 1.5.0`): `uv run --locked ty check apps packages` reports 0 production diagnostics, while `uv run --locked ty check apps packages tests` currently reports 133 test-only diagnostics in existing tests. Production code must stay at 0 diagnostics, and new or changed tests must not increase the test-only count; reduce the existing test baseline separately instead of weakening production types.
+
+### Run the API server
+
+The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. When the YAML is missing, the server starts in initial setup mode and serves `/setup`, where the Setup Token, PostgreSQL/Redis individual connection fields, server origin, and timezone are entered before the server saves the install YAML and restarts automatically. When the YAML exists, first start creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it prints a one-time setup token to standard output as `setup_token=<token>` and does not write a token file. PostgreSQL and Redis connections use individual fields (host/port/database/username/password); DSN/URL strings are not accepted. `server.postgres_host`, `server.postgres_database`, and `server.postgres_username` are required in the YAML and `server.origin` must be a canonical HTTPS origin. The initial setup page is `https://localhost:9444/setup` for the default origin.
+
+```bash
+uv run --locked python -m pda_api.server --config deploy/config.yaml
+PDA_CONFIG_FILE=deploy/config.yaml uv run --locked python -m pda_api.server
+```
+
+Set `server.debug: true` in the YAML for reload and debug logging. `dev.sh` and `dev.ps1` build the web client and start the server from the selected YAML.
+
+### Run the web client
 
 ```bash
 cd apps/web
 npm ci
-npm run lint
-npm run build
-npm run test:e2e:avatar
+npm run dev
 ```
 
-`npm run build`는 TypeScript 검사(`npm run typecheck`)와 Vite 번들링을 함께 실행합니다. `npm run test:e2e:avatar`는 합성 fixture 및 허용된 사용자 모델(`hanaka-haru`, `iruka`, `baek-sundeok`)의 WebGL2 렌더·오류 복구·모션 감소를 검증합니다.
+Vite proxies `/api` to `https://localhost:9444`.
 
-### 데이터베이스 테스트
+### Run the container image
 
-`npm ci --prefix tests`로 PGlite와 pgvector를 설치합니다. PostgreSQL 테스트는 테스트마다 새 PGlite 인스턴스를 사용하고, 대화 테스트는 fakeredis를 시작합니다. 외부 데이터베이스 접속 환경변수는 필요하지 않습니다.
+The `Containerfile` builds one image with the API server and the web client. Published images support `linux/amd64` and `linux/arm64`.
 
-PGlite의 연결들은 하나의 백엔드 세션을 공유합니다. 따라서 이 환경의 테스트 결과만으로 실제 PostgreSQL의 세션 격리와 advisory lock 동시성을 검증했다고 주장할 수 없습니다.
+| Tag | Created on | Description |
+| --- | --- | --- |
+| `dev-latest` | push or merge to `develop` | Follows the latest `develop` image |
+| `latest` | published release | Follows the latest release |
+| release tag (for example `v0.3.0`) | published release | Fixed image for that release |
 
-테스트용 소켓 어댑터는 연결별 prepared statement·portal 이름과 연결 종료를 처리합니다. 도구 저장소 테스트는 중첩된 독립 인증 트랜잭션을 피하도록 메모리 인증 저장소를 사용합니다. 영속 인증 저장소는 별도 PGlite 테스트로 검증합니다.
+| Path | Purpose |
+| --- | --- |
+| `/app/deploy` | Persistent volume for the install YAML (`/app/deploy/config.yaml`), key rings, local TLS files, logs, and schedule data |
+| `/app/apps/web/dist`, `/app/apps/web/public` | Built web client and static assets in the image |
+| `/app/migrations` | Alembic migrations applied at startup |
+| `/app/.venv` | Python environment in the image |
+
+`PDA_CONFIG_FILE` defaults to `/app/deploy/config.yaml`. Pass `--config <path>` or set `PDA_CONFIG_FILE` to use another file. The service reads no other environment variables for configuration. The container runs as UID/GID `10001`, so `/app/deploy` must be writable by that user.
+
+The server listens on the port in `server.origin` and binds to `127.0.0.1` for localhost origins and `0.0.0.0` otherwise. The image starts the server with `--host 0.0.0.0`, so the published port reaches the server, including the first-boot setup page, for the default origin (`https://localhost:9444`) and any other origin. The image exposes `9444`, the default origin port. With a non-localhost origin such as `https://pda.example.test:9444` in `/app/deploy/config.yaml`, publish the same port:
 
 ```bash
+docker run -d --name pda \
+  -p 9444:9444 \
+  -v pda-deploy:/app/deploy \
+  ghcr.io/cultrcamp/pda:latest
+```
+
+PostgreSQL and Redis are not included in the image. Set their connection fields in the install YAML to hosts reachable from the container.
+
+The notification worker uses the same image and volume:
+
+```bash
+docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m pda_worker.notify
+```
+
+## Configuration
+
+The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. The configuration file path resolves in this order: the `--config <path>` CLI flag, then the `PDA_CONFIG_FILE` environment variable, then the default `deploy/config.yaml`. `PDA_CONFIG_FILE` is the only environment variable the service reads; there is no `.env` loading and no separate runtime environment variables for logging or other settings, so the YAML is the single source of truth. For first-time setup, start the server without the YAML and enter the server connection settings on `/setup`; the server writes the file, restarts, and later updates it with Provider settings after owner registration. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+### Bootstrap setup and logging
+
+When `config.yaml` is missing, the server starts in first-boot bootstrap setup mode. Operational logging is forced on so every setup and startup event is observable: `level: trace`, `debug: true`, `sampling: "off"`, the allowlisted third-party loggers `aiosqlite`, `httpx`, and `uvicorn` at `trace`, console output only (`file: null`), with the standard log redaction and the stdout-only `setup_token=<token>` announcement unchanged. The token is printed to standard output and never written to a file. Once setup saves `config.yaml` and the server restarts, logging is reloaded from `server.logging` in `config.yaml`.
+
+### `config.yaml` structure
+
+Top-level keys are `schema_version` (`1`), `server`, and `providers`; unknown top-level keys are rejected. The optional `server.notifications` block (notification channel seeds, routing, and network policy) is part of `server` and is preserved when the server reads and rewrites the YAML. The example below uses synthetic placeholders only; replace them with your deployment values and never commit real credentials or personal data.
+
+```yaml
+schema_version: 1
+server:
+  origin: https://localhost:9444
+  timezone: Asia/Seoul
+  postgres_host: 127.0.0.1
+  postgres_port: 5432
+  postgres_database: pda
+  postgres_username: pda
+  postgres_password: change-me
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_db: 0
+  logging:
+    level: info
+    format: console
+    file: ./deploy/logs/server.log
+    max_bytes: 10485760
+    backup_count: 5
+    sampling: "off"
+    chat_logging: false
+    content_file: ./deploy/logs/content.log
+providers: []
+```
+
+`server` fields (defaults shown; `postgres_host`, `postgres_database`, and `postgres_username` are required):
+
+| Field | Default | Required | Description |
+| --- | --- | --- | --- |
+| `postgres_host` | — | Yes | PostgreSQL host (no spaces or `/`, `@`, `?`, `#`) |
+| `postgres_port` | `5432` | No | PostgreSQL port (1–65535) |
+| `postgres_database` | — | Yes | PostgreSQL database |
+| `postgres_username` | — | Yes | PostgreSQL user |
+| `postgres_password` | `null` | No | PostgreSQL password (max 1024 characters; empty becomes `null`) |
+| `postgres_sslmode` | `null` | No | PostgreSQL SSL mode (`disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`) |
+| `redis_host` | `null` | No | Redis host; empty disables Redis |
+| `redis_port` | `6379` | No | Redis port (1–65535) |
+| `redis_username` | `null` | No | Redis username; requires `redis_host` |
+| `redis_password` | `null` | No | Redis password; requires `redis_host` |
+| `redis_db` | `0` | No | Redis database number (0–65535) |
+| `redis_tls` | `false` | No | Enable Redis TLS; requires `redis_host` |
+| `redis_key_prefix` | `""` | No | Redis key prefix |
+| `redis_channel_prefix` | `""` | No | Redis channel prefix |
+| `origin` | `https://localhost:9444` | No | Canonical HTTPS origin for cookies and WebAuthn |
+| `auth_mode` | `enforce` | No | `enforce` or `disabled`; `disabled` must be set explicitly |
+| `timezone` | `Asia/Seoul` | No | Display timezone (valid IANA name, max 64 characters) |
+| `auth_idle_seconds` | `1800` | No | Idle session timeout in seconds |
+| `auth_absolute_seconds` | `86400` | No | Absolute session lifetime in seconds |
+| `auth_challenge_seconds` | `120` | No | WebAuthn challenge lifetime in seconds |
+| `auth_reauth_seconds` | `300` | No | Recent re-authentication window in seconds |
+| `auth_recovery_seconds` | `2592000` | No | Recovery code lifetime in seconds |
+| `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | No | AEAD key ring path for chat content |
+| `active_key_version` | `1` | No | Active chat key version |
+| `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | No | Key ring path for provider credentials |
+| `provider_active_key_version` | `1` | No | Active provider key version |
+| `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | No | Durable single-request slot directory |
+| `llm_timeout_seconds` | `60` | No | LLM request timeout |
+| `llm_connect_timeout_seconds` | `10` | No | LLM connection timeout |
+| `llm_include_stream_usage` | `true` | No | Request stream usage data from LLM providers |
+| `allow_private_network` | `false` | No | Allow private/LAN/loopback endpoints for decision-provider requests (weakens SSRF protection); MCP HTTP no longer depends on this setting |
+| `tool_call_ttl` | `300` | No | Tool call authorization lifetime in seconds |
+| `tool_timeout_seconds` | `10` | No | Tool execution timeout in seconds |
+| `ephemeral_ttl_seconds` | `1800` | No | Ephemeral conversation TTL in seconds |
+| `mcp_command_allowlist` | `[]` | No | Allowed STDIO MCP commands (sandbox allowlist) |
+| `mcp_cwd_allowlist` | `[]` | No | Allowed STDIO MCP working directories (sandbox allowlist) |
+| `mcp_timeout_seconds` | `10` | No | MCP request timeout in seconds |
+| `mcp_max_concurrency` | `4` | No | Maximum concurrent MCP calls |
+| `mcp_schedules_ref` | `null` | No | Optional source schedule definitions file |
+| `mcp_schedule_data_dir` | `./deploy/.smoke-secrets/schedule` | No | Local storage directory for the bundled schedule MCP (writable persistent path) |
+| `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | No | Web Push key pair path |
+| `vapid_subject` | `mailto:owner@example.invalid` | No | VAPID contact subject |
+| `notifications` | `null` | No | Optional notification channel seeds, routing, and network policy block (`server.notifications`); preserved when the YAML is rewritten |
+| `capture_retention_default_days` | `7` | No | Default context capture retention in days |
+| `capture_retention_min_days` | `1` | No | Minimum context capture retention in days |
+| `capture_retention_max_days` | `30` | No | Maximum context capture retention in days (must satisfy min <= default <= max) |
+| `context_capture_step_max_bytes` | `262144` | No | Maximum captured payload bytes per step (64–2147483647) |
+| `context_capture_total_max_bytes` | `52428800` | No | Maximum total captured bytes (64–2147483647; must be at least the step limit) |
+| `debug` | `false` | No | Reload and debug logging; derives `server.logging.level: debug` only when no explicit `server.logging.level` is set |
+| `logging` | `null` | No | Nested logging configuration; see [`server.logging` settings](#serverlogging-settings). Missing values are filled by the boot backfill |
+| `chat_logging` | `false` | No | Legacy top-level key; migrated at boot to `server.logging.chat_logging` and removed |
+| `log_file` | `null` | No | Legacy top-level key; migrated at boot to `server.logging.file` and removed |
+| `log_max_bytes` | `10485760` | No | Legacy top-level key; migrated at boot to `server.logging.max_bytes` and removed |
+| `log_backup_count` | `5` | No | Legacy top-level key; migrated at boot to `server.logging.backup_count` and removed |
+
+`mcp_schedule_data_dir` is the local directory where the bundled schedule MCP stores events, VTODOs, and reminders as one JSON file per resource (`<resource>.json`). Relative paths resolve from the server working directory, and the directory must be a writable persistent volume. Schedule contents are stored without application encryption, so restrict directory permissions and include the directory in backups.
+
+`allow_private_network` defaults to `false`: decision-provider endpoints (including decision providers applied from the install YAML) reject loopback, private, link-local, and other non-public destinations. Set it to `true` only when the owner explicitly trusts private/LAN endpoints. Enabling it disables private-address blocking for those server-side requests and weakens SSRF protection, so register only trusted endpoints. MCP HTTP endpoints and OAuth2 token URLs allow owner-entered private and loopback destinations without this setting while keeping HTTPS, TLS certificate validation, redirect blocking, DNS pinning, and metadata/link-local blocking (ADR-043). Web Push and notification channel destination validation keep their own per-channel settings.
+
+MCP HTTP endpoints and OAuth2 token URLs must use HTTPS and pass SSRF destination validation. Public HTTPS hosts can be registered without a separate hostname allowlist; the former `mcp_http_allowlist` server field was removed (ADR-039) and any remaining key in an existing install YAML is ignored on load and dropped on the next save. STDIO `mcp_command_allowlist` and `mcp_cwd_allowlist` remain as sandbox allowlists.
+
+MCP clients and servers speak MCP 2026-07-28 and fall back automatically to the legacy `initialize` handshake for older servers. The client sends per-request `_meta` and Streamable HTTP headers, accepts JSON or SSE responses, and uses newline-delimited JSON-RPC over a persistent STDIO process. No install YAML or database migration is required (ADR-044).
+
+The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
+
+### `server.logging` settings
+
+`server.logging` is validated by `ServerLoggingConfig` with unknown keys rejected. All keys are optional; missing values are filled with defaults by the boot backfill. Use quoted `"off"` for `sampling`, because an unquoted YAML `off` is parsed as a boolean and rejected.
+
+Core runtime settings:
+
+| Key | Default | Allowed values / notes |
+| --- | --- | --- |
+| `level` | `info` | `trace`, `debug`, `info`, `warning`, or `error` |
+| `component_levels` | `{}` | Map of component logger name to level. Allowed names are predefined component loggers (for example `api`, `worker`, `gateway`, `tool`, `provider`, `speech`, `memory`, `emotion`, `personality`, `notification`, `audit`, `config`, the `pda_*` package loggers, and `uvicorn`, `uvicorn.error`, `uvicorn.access`) or any dotted `pda_*` logger name up to 128 characters |
+| `third_party_levels` | `{}` | Map of allowlisted third-party logger name to level. Allowed keys: `aiosqlite`, `httpx`, `httpcore`, `uvicorn`, `uvicorn.error`, `uvicorn.access`, `asyncio`, `sqlalchemy`, `psycopg`, `redis`, `mcp`, `watchfiles`, `websockets`. `aiosqlite` defaults to `warning` unless overridden |
+| `format` | `console` | `console` (one-line layout with shortened IDs) or `json` (JSON Lines with full IDs) |
+| `timestamp_format` | `iso8601` | Only `iso8601` is accepted; envelope timestamps are always UTC |
+| `timezone` | `null` | IANA timezone for console display only; `null` uses `server.timezone` |
+| `file` | `null` | Operational log file path. Relative paths resolve from the server working directory; must be non-empty, at most 4096 characters, and free of control characters. `null` means console only |
+| `max_bytes` | `10485760` (10 MiB) | 1024–1073741824 |
+| `backup_count` | `5` | 0–100 |
+| `retention_days` | `null` | 1–3650; applies only to rotated content sink backups, not the operational log file |
+| `max_field_length` | `2048` | 64–65536 |
+| `max_line_bytes` | `16384` | 256–1048576 |
+| `sampling` | `"off"` | `"off"` or a number from `0.0` to `1.0`; booleans are rejected. Error, `audit`/`audit.*`, and terminal events are never sampled out |
+
+`file` resolves relative to the server working directory. On POSIX, the server sets parent directories it newly creates to `0700`, leaves pre-existing parent directories' permissions unchanged, and creates or tightens the log file to `0600`, including rotated files (`<file>.1` … `<file>.N`). Logs are appended across restarts and rotate when a file reaches `max_bytes`; `backup_count` older files are kept before the oldest is discarded, bounding retained log storage to roughly `(backup_count + 1) × max_bytes`. On Windows, POSIX mode bits are not applied and access follows the inherited NTFS ACLs of the target directory. Use a dedicated log directory owned by the service user rather than a shared location such as `/tmp`; pre-existing parent directories are never chmodded, so restrict their permissions separately. If the file cannot be opened, the server continues with console logging only; sink write failures are isolated by the safe sink (`logging_sink_failed`) without failing requests. `retention_days` is not applied to the operational log file.
+
+Independent content capture toggles (all default off and are independent of one another):
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `chat_logging` | `false` | FR-23 user-selected raw conversation logging; preserves full user request text and unfiltered LLM response text in the content sink regardless of the granular toggles below |
+| `log_user_messages` | `false` | Capture user message content (content sink only) |
+| `log_assistant_responses` | `false` | Capture assistant response content (content sink only) |
+| `log_tool_io` | `false` | Capture tool input/output content (content sink only); scope is controlled by `tool_io_scope` |
+| `tool_io_scope` | `off` | `off`, `args`, `result`, or `both`; selects which tool I/O parts are captured |
+| `log_raw_model_jsonc` | `false` | Capture raw model JSONC output (content sink only) |
+| `log_stream_frames` | `false` | Capture raw streaming frames (content sink only) |
+| `log_network_metadata` | `false` | Capture network metadata (content sink only) |
+| `content_file` | `null` | Isolated content sink path; when `null`, uses `<file>.content` if `file` is set, otherwise `./deploy/logs/content.log` |
+
+Content-grade records go only to a physically separate content sink, never to operational logs, console/JSON output, audit records, or metrics. `chat_logging: true` preserves full user request text and unfiltered LLM response text in the content sink regardless of the granular toggles; ephemeral conversations are never persisted. The content sink path is `content_file` when set, otherwise `<server.logging.file>.content` when `file` is set, otherwise `./deploy/logs/content.log`. Records are JSON Lines; on POSIX the active file and rotated backups are `0600` and newly created parent directories are `0700`; Windows uses inherited NTFS ACLs. Rotation reuses `max_bytes` and `backup_count`, and `retention_days` deletes rotated backups older than the configured days (operational log files are never deleted). Writes use a bounded asynchronous queue; queue saturation and write failures are counted and never fall back to operational logs (`logging_content_sink_unavailable`, `logging.content_sink_failed`).
+
+Operational boot wiring for the content sink is currently pending (ADR-046): the API server and worker pass only the `chat_logging` boolean, and `open_content_file_sink`, the granular content toggles, `content_file`, and `retention_days` are not yet injected into the production boot path. The content policy, sink, and isolated routing are implemented and covered by unit tests, but production boot content capture is not wired or verified yet.
+
+`server.debug: true` enables reload and debug logging and derives `server.logging.level: debug` only when no explicit `server.logging.level` is set; the boot backfill records `level: debug` before filling defaults so debug is not silently downgraded to `info`. An explicit `server.logging.level` always wins.
+
+Legacy top-level `server.chat_logging`, `server.log_file`, `server.log_max_bytes`, and `server.log_backup_count` are accepted and automatically migrated to `server.logging.chat_logging`, `file`, `max_bytes`, and `backup_count` at boot by `load_install_config_for_boot` (used by `python -m pda_api.server` and `python -m pda_worker.notify`). Migrated legacy keys are removed; a new nested key wins on conflict, and a blank `server.log_file` becomes `null`. The boot backfill fills missing `server.logging` defaults under an advisory `<config>.lock` lock and atomically replaces the YAML with `0600` permissions. If the write is not possible (read-only file system, permission, lock, or write failure), the server logs `logging_config_backfill_skipped` with a safe reason code and filename only and continues with the normalized in-memory config. Because the standard-library `PyYAML` does not preserve YAML comments, backfill and config saves can drop comments; keep operator notes outside the file. A YAML already migrated to nested `server.logging` is rejected by older binaries, so keep a pre-migration copy for rollback.
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for operational procedures and rollback, [docs/SECURITY.md](docs/SECURITY.md) for logging privacy and redaction contracts, and [docs/adrs/ADR-046.md](docs/adrs/ADR-046.md) for the logging architecture decision and verification record.
+
+Key ring, VAPID, and provider key files are created on first start with `0600` permissions and excluded from git. Never commit real credentials or personal data.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Web[React web client / PWA] --> API[FastAPI BFF]
+    API --> Worker[Chat worker / LLM gateway]
+    Worker --> Providers[LLM / STT / TTS / embedding adapters]
+    API --> PG[(PostgreSQL + pgvector)]
+    Worker --> PG
+    API --> Redis[(Redis wakeup)]
+    Web --> Avatar[live2d-adapter]
+```
+
+- `apps/api` is the FastAPI BFF: authentication, REST and WebSocket routes, health and diagnostics endpoints.
+- `apps/worker` owns the chat worker and the single LLM gateway slot.
+- `apps/web` is the React + TypeScript + Vite client, PWA manifest, service worker, and Playwright E2E suites.
+- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
+- `migrations/` contains async Alembic revisions, applied at API startup by `apply_migrations`.
+- `vendor/langcore-live2d-studio` is a pinned upstream submodule; patches and the asset manifest are under `vendor/`.
+
+## API and Operations
+
+The API is versioned under `/api/v1`. Health endpoints are unauthenticated and contain no sensitive data:
+
+- `GET /health/live` returns `200` while the process is alive.
+- `GET /health/ready` returns `200` when PostgreSQL is reachable and a worker heartbeat is fresher than 15 seconds; otherwise `503`. Redis is a wakeup accelerator and does not fail readiness by itself.
+- `GET /api/v1/ops/diagnostics` and `GET /api/v1/ops/metrics` require an authenticated owner session.
+
+## Development
+
+```bash
+# Python workspace
+uv run --locked ruff check apps/api apps/worker packages tests deploy
+uv run --locked ty check apps/api apps/worker packages tests deploy
+
+# Live2D adapter
+cd packages/live2d-adapter
+npm run lint && npm run typecheck && npm test
+
+# Web client
+cd apps/web
+npm run lint
+npm run build
+```
+
+### Testing
+
+Python tests use PGlite and `fakeredis`. PGlite shares one backend session per connection, so the test results do not prove real PostgreSQL session isolation or advisory lock concurrency.
+
+```bash
+uv run --locked pytest -v
 uv run --locked pytest -v tests/test_chat_postgres.py
 ```
 
-### 데이터베이스 순방향 마이그레이션
-
-기존 스키마 버전 1 볼륨을 포함한 PostgreSQL 인스턴스는 `pda_persistence.migrations.apply_migrations`로 순방향 마이그레이션을 적용합니다.
+Browser tests use Playwright. The avatar suite runs against the bundled user models:
 
 ```bash
-uv run --locked python -c "import asyncio, os; from pathlib import Path; from pda_persistence.migrations import apply_migrations; print(asyncio.run(apply_migrations(os.environ['DATABASE_URL'], Path('migrations'))))"
+cd apps/web
+npm run test:e2e:avatar
 ```
 
-격리된 Mock Compose의 `bootstrap` 서비스도 시작 시 자동으로 `apply_migrations`를 실행합니다.
-
-### 격리된 Mock Compose E2E
+The isolated Mock Compose stack runs the chat fixture against PostgreSQL and Redis:
 
 ```bash
 uv run --locked python deploy/prepare_chat_smoke.py
@@ -91,11 +346,26 @@ docker compose -f deploy/chat-smoke.compose.yml up --build --wait
 docker compose -f deploy/chat-smoke.compose.yml down --volumes
 ```
 
-## Health 및 계측 엔드포인트
+## Documentation
 
-최초 소유자 등록·Passkey·세션·복구 실행과 검증은 [#3 인계 문서](docs/issue-3-handoff.md)를 참고하세요. 인증은 기본 거부이며 명시적인 서버 설정과 인증 저장소가 필요합니다.
+- [SRS](docs/SRS.md) and per-requirement files under [docs/srs/](docs/srs/README.md)
+- [ADR index](docs/ADR.md) and per-decision files under [docs/adrs/](docs/adrs/README.md)
+- [User Story index](docs/USER_STORY.md) and per-group files under [docs/user_story/](docs/user_story/README.md)
+- [Roadmap and exit criteria](docs/ROADMAP.md)
+- [Security model and threat model](docs/SECURITY.md)
+- [Deployment and disaster recovery](docs/DEPLOYMENT.md)
+- [Data model](docs/DATA_MODEL.md), [Agent spec](docs/specs/AGENT_SPEC.md), [IA](docs/IA.md)
+- [CSI research specification](docs/specs/PDA_CSI_Research_Specification.md)
+- [Handoff records](docs/handoffs/)
 
-- `GET /health/live`: 프로세스 생존 상태 (`200`)
-- `GET /health/ready`: PostgreSQL 연결 및 최신 워커 heartbeat(`ready`, 15초 미만) 기준 준비 상태 (`200` / `503`). Redis는 wakeup 가속 경로이므로 Redis 장애만으로 준비 실패 처리하지 않습니다.
-- `GET /api/v1/ops/diagnostics`: 인증된 소유자 전용 진단 JSON (모드, DB, Redis wakeup 도달성, 워커 상태, 상태별 작업 수)
-- `GET /api/v1/ops/metrics`: 인증된 소유자 전용 저카디널리티 Prometheus 메트릭 (사용자 원문·URL·비밀·ID 미포함)
+## Contributing and Security
+
+Contributing guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md). Security reporting and secret handling policy are in [SECURITY.md](SECURITY.md).
+
+## License
+
+PDA is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). The full license text is in [LICENSE](LICENSE).
+
+Third-party and vendored components keep their own licenses; see [vendor/ASSET_MANIFEST.md](vendor/ASSET_MANIFEST.md) and [docs/srs/references.md](docs/srs/references.md).
+
+AGPL-3.0 §13 requires a modified version offered over a network to provide users the Corresponding Source. The Corresponding Source is provided through the repository or the distribution channel confirmed at deployment or public release.

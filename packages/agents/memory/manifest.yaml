@@ -1,0 +1,29 @@
+role: memory
+prompt_version: 1
+input_schema: MemoryInput
+output_schema: MemoryOutput
+allowed_tool_classes:
+  - memory_read
+  - memory_proposal
+memory_scopes:
+  - scope_kind: owner_shared
+    areas: [profile, preferences, schedule, knowledge]
+    resources: []
+  - scope_kind: character
+    areas: [conversation, memory, relationship]
+    resources: []
+default_priority: P5
+priority_overrides: {}
+timeout_seconds: 30
+max_steps: 2
+max_tokens: 2048
+max_tool_calls: 4
+effect_policy:
+  mode: proposal_only
+  effects: []
+retry_rules:
+  max_attempts: 2
+  base_delay_ms: 500
+  max_delay_ms: 8000
+  jitter_ratio: 0.2
+execution_mode: deterministic

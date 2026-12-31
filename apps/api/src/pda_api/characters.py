@@ -1,14 +1,23 @@
-from collections.abc import Awaitable, Callable
-from typing import Annotated
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from pda_api.character_activation import (
+    CHARACTER_DOMAIN,
+    CharacterAuditBridge,
+    CharacterValidationUnavailable,
+    safe_character_audit_reason,
+)
 from pda_api.character_card import CharacterCardService, CharacterCardServiceError
 from pda_persistence.characters import (
+    ActiveCharacterMeta,
+    CharacterActivate,
     CharacterBundle,
+    CharacterBundleInvalid,
     CharacterConflict,
     CharacterCreate,
     ModelUpdate,
@@ -16,6 +25,69 @@ from pda_persistence.characters import (
     VoiceUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
+from pda_security.audit_bridge import emit_audit_write_failed, normalize_trace_id
+
+_AUDIT_METHODS: dict[str, str] = {
+    "switch": "record_switch",
+    "core_edit": "record_core_edit",
+    "binding_update": "record_binding_update",
+    "package_import": "record_package_import",
+    "package_export": "record_package_export",
+}
+
+
+def _character_audit_bridge(request: Request) -> Any:
+    bridge = getattr(request.app.state, "character_audit_bridge", None)
+    if bridge is None:
+        bridge = CharacterAuditBridge()
+        try:
+            request.app.state.character_audit_bridge = bridge
+        except Exception:  # noqa: BLE001 - audit wiring must not break requests.
+            return bridge
+    return bridge
+
+
+def _record_character_audit(
+    request: Request,
+    owner: UUID,
+    character_id: UUID,
+    *,
+    action: str,
+    outcome: str,
+    previous_version: int | str | None,
+    new_version: int | str | None,
+    generation: int,
+    changed_fields: Sequence[str] | None = None,
+    reason: str | None = None,
+    denied: bool = False,
+) -> None:
+    try:
+        bridge = _character_audit_bridge(request)
+        method = getattr(bridge, _AUDIT_METHODS[action])
+        method(
+            actor_scope=f"owner:{owner}",
+            character_id=character_id,
+            previous_version=previous_version,
+            new_version=new_version,
+            generation=generation,
+            outcome=outcome,
+            reason=reason,
+            changed_fields=changed_fields,
+            trace_id=normalize_trace_id(getattr(request.state, "trace_id", None)),
+            request_id=normalize_trace_id(getattr(request.state, "request_id", None)),
+            denied=denied,
+        )
+    except Exception:  # noqa: BLE001 - audit failure must not change the outcome.
+        emit_audit_write_failed(
+            domain=CHARACTER_DOMAIN,
+            action=action,
+            denied=denied,
+        )
+        return
+
+
+class ActiveCharacterView(CharacterBundle):
+    active: ActiveCharacterMeta
 
 
 class CharacterCardFillRequest(BaseModel):
@@ -57,8 +129,9 @@ def install_characters(
     @app.get("/api/v1/characters/active")
     async def active(
         request: Request, owner: Annotated[UUID, Depends(authorize)]
-    ) -> CharacterBundle:
-        return await store(request).active(owner)
+    ) -> ActiveCharacterView:
+        state = await store(request).active_state(owner)
+        return ActiveCharacterView(**state.character.model_dump(), active=state.active)
 
     @app.post("/api/v1/characters/card-fill")
     async def fill_character_card(
@@ -81,11 +154,24 @@ def install_characters(
 
     @app.post("/api/v1/characters/{character_id}/activate")
     async def activate(
-        request: Request, character_id: UUID, owner: Annotated[UUID, Depends(authorize)]
-    ) -> CharacterBundle:
-        return await store(request).activate(
-            owner, character_id, trace_id=request.state.trace_id
+        request: Request,
+        character_id: UUID,
+        body: CharacterActivate,
+        owner: Annotated[UUID, Depends(authorize)],
+        idempotency_key: Annotated[UUID, Header()],
+    ) -> ActiveCharacterView:
+        service = getattr(request.app.state, "character_activation_service", None)
+        if service is None:
+            raise ChatUnavailable
+        state = await service.activate(
+            owner,
+            character_id,
+            body,
+            idempotency_key=idempotency_key,
+            trace_id=request.state.trace_id,
+            request_id=getattr(request.state, "request_id", None),
         )
+        return ActiveCharacterView(**state.character.model_dump(), active=state.active)
 
     @app.post("/api/v1/characters", status_code=201)
     async def create(
@@ -112,9 +198,38 @@ def install_characters(
         body: ModelUpdate,
         owner: Annotated[UUID, Depends(authorize)],
     ) -> CharacterBundle:
-        return await store(request).update_model(
-            owner, character_id, body, trace_id=request.state.trace_id
+        try:
+            result = await store(request).update_model(
+                owner, character_id, body, trace_id=request.state.trace_id
+            )
+        except Exception as exc:
+            denied = isinstance(exc, CharacterConflict)
+            _record_character_audit(
+                request,
+                owner,
+                character_id,
+                action="binding_update",
+                outcome="denied" if denied else "failed",
+                previous_version=body.expected_version,
+                new_version=None,
+                generation=body.expected_version,
+                changed_fields=("model_id", "rig_path"),
+                reason=safe_character_audit_reason(exc),
+                denied=denied,
+            )
+            raise
+        _record_character_audit(
+            request,
+            owner,
+            character_id,
+            action="binding_update",
+            outcome="ok",
+            previous_version=body.expected_version,
+            new_version=result.version,
+            generation=result.version,
+            changed_fields=("model_id", "rig_path"),
         )
+        return result
 
     @app.patch("/api/v1/characters/{character_id}/personality")
     async def personality(
@@ -123,9 +238,38 @@ def install_characters(
         body: PersonalityUpdate,
         owner: Annotated[UUID, Depends(authorize)],
     ) -> CharacterBundle:
-        return await store(request).update_personality(
-            owner, character_id, body, trace_id=request.state.trace_id
+        try:
+            result = await store(request).update_personality(
+                owner, character_id, body, trace_id=request.state.trace_id
+            )
+        except Exception as exc:
+            denied = isinstance(exc, CharacterConflict)
+            _record_character_audit(
+                request,
+                owner,
+                character_id,
+                action="core_edit",
+                outcome="denied" if denied else "failed",
+                previous_version=body.expected_version,
+                new_version=None,
+                generation=body.expected_version,
+                changed_fields=("tone", "system_prompt"),
+                reason=safe_character_audit_reason(exc),
+                denied=denied,
+            )
+            raise
+        _record_character_audit(
+            request,
+            owner,
+            character_id,
+            action="core_edit",
+            outcome="ok",
+            previous_version=body.expected_version,
+            new_version=result.version,
+            generation=result.version,
+            changed_fields=("tone", "system_prompt"),
         )
+        return result
 
     @app.patch("/api/v1/characters/{character_id}/voice")
     async def voice(
@@ -134,8 +278,36 @@ def install_characters(
         body: VoiceUpdate,
         owner: Annotated[UUID, Depends(authorize)],
     ) -> CharacterBundle:
-        result = await store(request).update_voice(
-            owner, character_id, body, trace_id=request.state.trace_id
+        try:
+            result = await store(request).update_voice(
+                owner, character_id, body, trace_id=request.state.trace_id
+            )
+        except Exception as exc:
+            denied = isinstance(exc, CharacterConflict)
+            _record_character_audit(
+                request,
+                owner,
+                character_id,
+                action="binding_update",
+                outcome="denied" if denied else "failed",
+                previous_version=body.expected_version,
+                new_version=None,
+                generation=body.expected_version,
+                changed_fields=("provider_id", "voice", "style"),
+                reason=safe_character_audit_reason(exc),
+                denied=denied,
+            )
+            raise
+        _record_character_audit(
+            request,
+            owner,
+            character_id,
+            action="binding_update",
+            outcome="ok",
+            previous_version=body.expected_version,
+            new_version=result.version,
+            generation=result.version,
+            changed_fields=("provider_id", "voice", "style"),
         )
         from pda_api.voice_providers import invalidate_speech_providers
 
@@ -150,6 +322,30 @@ def install_characters(
             content={
                 "code": code,
                 "message": "구성 연결·버전 또는 처리 중인 대화를 확인해 주세요.",
+                "trace_id": str(request.state.trace_id),
+            },
+        )
+
+    @app.exception_handler(CharacterBundleInvalid)
+    async def bundle_invalid(request: Request, exc: CharacterBundleInvalid):
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": exc.code,
+                "message": exc.message or "캐릭터 묶음을 활성화할 수 없습니다.",
+                "trace_id": str(request.state.trace_id),
+            },
+        )
+
+    @app.exception_handler(CharacterValidationUnavailable)
+    async def validation_unavailable(
+        request: Request, exc: CharacterValidationUnavailable
+    ):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": exc.code,
+                "message": exc.message,
                 "trace_id": str(request.state.trace_id),
             },
         )

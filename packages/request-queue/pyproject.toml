@@ -1,0 +1,9 @@
+[project]
+name = "pda-request-queue"
+version = "1.0.0"
+requires-python = ">=3.15,<3.16"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"

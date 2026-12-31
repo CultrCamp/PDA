@@ -26,7 +26,8 @@ from pda_memory import (
     MemoryType,
     MemoryUnavailable,
 )
-from pda_persistence.chat import ChatMissing
+from pda_memory.model import MemoryAccessScope
+from pda_persistence.chat import ChatMissing, ChatUnavailable
 
 
 class _Input(BaseModel):
@@ -119,6 +120,103 @@ def install_memories(
         except ChatMissing as exc:
             raise MemoryMissing from exc
 
+    async def memory_context(
+        request: Request,
+        owner_id: Annotated[UUID, Depends(authorize)],
+        character_id: UUID | None = None,
+        scope: MemoryScope | None = None,
+    ) -> MemoryAccessScope:
+        if character_id is not None:
+            await store_character(request, owner_id, character_id)
+            if scope == "owner_shared":
+                raise MemoryConflict("incompatible_memory_scope")
+            return MemoryAccessScope(character_id, "character")
+        return MemoryAccessScope(await active_character(request, owner_id), scope)
+
+    async def source_view(
+        request: Request,
+        owner_id: UUID,
+        sources: tuple[MemorySource, ...],
+        context: MemoryAccessScope,
+    ) -> tuple[MemorySource, ...]:
+        character_id, scope = context.character_id, context.scope_kind
+        result = []
+        for source in sources:
+            restricted = (
+                source.source_deleted
+                or (
+                    source.source_kind == "conversation"
+                    and (source.source_character_id is None or scope == "owner_shared")
+                )
+                or (
+                    source.source_character_id is not None
+                    and source.source_character_id != character_id
+                )
+            )
+            if source.ref_id is not None:
+                restricted = True
+            if source.source_kind == "conversation" and not restricted:
+                chat = getattr(request.app.state, "chat", None)
+                verified = False
+                if chat is not None and source.conversation_id is not None:
+                    try:
+                        conversation = await chat.conversation(
+                            owner_id, source.conversation_id
+                        )
+                        verified = (
+                            conversation.character_id == character_id
+                            and not conversation.ephemeral
+                            and conversation.status != "deleted"
+                        )
+                    except ChatMissing, ChatUnavailable:
+                        pass
+                restricted = not verified
+            if source.source_kind != "conversation" and any(
+                pointer is not None
+                for pointer in (
+                    source.conversation_id,
+                    source.turn_id,
+                    source.message_id,
+                )
+            ):
+                restricted = True
+            result.append(
+                MemorySource(
+                    source_kind=source.source_kind,
+                    source_character_id=source.source_character_id,
+                    source_time=source.source_time,
+                    source_deleted=source.source_deleted,
+                )
+                if restricted
+                else source.model_copy(
+                    update={"turn_id": None, "message_id": None, "ref_id": None}
+                )
+            )
+        return tuple(result)
+
+    async def record_view(
+        request: Request,
+        owner_id: UUID,
+        record: MemoryRecord,
+        context: MemoryAccessScope,
+    ) -> MemoryRecord:
+        return record.model_copy(
+            update={
+                "sources": await source_view(request, owner_id, record.sources, context)
+            }
+        )
+
+    async def scoped_record(
+        request: Request,
+        owner_id: UUID,
+        memory_id: UUID,
+        context: MemoryAccessScope,
+    ) -> MemoryRecord:
+        record = await engine(request).get(owner_id, memory_id)
+        if not context.allows(record):
+            raise MemoryMissing
+        return record
+
     @app.get("/api/v1/memories")
     async def search(
         request: Request,
@@ -163,13 +261,44 @@ def install_memories(
             items = await engine(request).search(
                 owner_id, memory_query, allowed_character_id=allowed
             )
-        return MemoryPage(items=items)
+        context = MemoryAccessScope(
+            character_id or allowed, "character" if character_id else scope
+        )
+        return MemoryPage(
+            items=[
+                await record_view(request, owner_id, item, context) for item in items
+            ]
+        )
 
     @app.get("/api/v1/memories/export")
     async def export(
-        request: Request, owner_id: Annotated[UUID, Depends(authorize)]
+        request: Request,
+        owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryExport:
-        return await engine(request).export(owner_id)
+        data = await engine(request).export(owner_id, scope=context)
+        return data.model_copy(
+            update={
+                "memories": tuple(
+                    [
+                        await record_view(request, owner_id, item, context)
+                        for item in data.memories
+                    ]
+                ),
+                "revisions": tuple(
+                    [
+                        item.model_copy(
+                            update={
+                                "sources": await source_view(
+                                    request, owner_id, item.sources, context
+                                )
+                            }
+                        )
+                        for item in data.revisions
+                    ]
+                ),
+            }
+        )
 
     @app.post("/api/v1/memories", status_code=201)
     async def create(
@@ -181,6 +310,10 @@ def install_memories(
         character_id = body.character_id
         if body.scope_kind == "character" and character_id is None:
             character_id = await active_character(request, owner_id)
+        if body.scope_kind == "owner_shared" and body.character_id is not None:
+            raise MemoryConflict("owner_shared_must_not_bind_character")
+        if body.scope_kind == "character" and character_id is not None:
+            await store_character(request, owner_id, character_id)
         proposal = MemoryProposal(
             op="create",
             type=body.type,
@@ -198,29 +331,45 @@ def install_memories(
             pinned=body.pinned,
             reason=body.reason,
         )
-        outcome = await engine(request).apply(
-            owner_id, proposal, actor="user", now=now
-        )
+        context = MemoryAccessScope(character_id, body.scope_kind)
+        outcome = await engine(request).apply(owner_id, proposal, actor="user", now=now)
         if outcome.memory is None:
             raise MemoryConflict(outcome.reason or "memory_not_created")
-        return outcome.memory
+        return await record_view(request, owner_id, outcome.memory, context)
 
     @app.get("/api/v1/memories/{memory_id}")
     async def detail(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
-        return await engine(request).get(owner_id, memory_id)
+        return await record_view(
+            request,
+            owner_id,
+            await scoped_record(request, owner_id, memory_id, context),
+            context,
+        )
 
     @app.get("/api/v1/memories/{memory_id}/history")
     async def history(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryHistoryPage:
+        await scoped_record(request, owner_id, memory_id, context)
         return MemoryHistoryPage(
-            items=await engine(request).history(owner_id, memory_id)
+            items=[
+                revision.model_copy(
+                    update={
+                        "sources": await source_view(
+                            request, owner_id, revision.sources, context
+                        )
+                    }
+                )
+                for revision in await engine(request).history(owner_id, memory_id)
+            ]
         )
 
     @app.get("/api/v1/memories/{memory_id}/links")
@@ -228,8 +377,18 @@ def install_memories(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryLinksPage:
-        return MemoryLinksPage(items=await engine(request).links(owner_id, memory_id))
+        await scoped_record(request, owner_id, memory_id, context)
+        items = []
+        for link in await engine(request).links(owner_id, memory_id):
+            try:
+                await scoped_record(request, owner_id, link.from_memory_id, context)
+                await scoped_record(request, owner_id, link.to_memory_id, context)
+            except MemoryMissing:
+                continue
+            items.append(link)
+        return MemoryLinksPage(items=items)
 
     @app.patch("/api/v1/memories/{memory_id}")
     async def update(
@@ -237,9 +396,10 @@ def install_memories(
         memory_id: UUID,
         body: MemoryUpdateInput,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
         service = engine(request)
-        current = await service.get(owner_id, memory_id)
+        current = await scoped_record(request, owner_id, memory_id, context)
         now = datetime.now(UTC)
         proposal = MemoryProposal(
             op="update",
@@ -263,7 +423,7 @@ def install_memories(
         outcome = await service.apply(owner_id, proposal, actor="user", now=now)
         if outcome.memory is None:
             raise MemoryConflict(outcome.reason or "memory_not_updated")
-        return outcome.memory
+        return await record_view(request, owner_id, outcome.memory, context)
 
     @app.post("/api/v1/memories/{memory_id}/pin")
     async def pin(
@@ -271,9 +431,10 @@ def install_memories(
         memory_id: UUID,
         body: MemoryPinInput,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
     ) -> MemoryRecord:
         service = engine(request)
-        current = await service.get(owner_id, memory_id)
+        current = await scoped_record(request, owner_id, memory_id, context)
         now = datetime.now(UTC)
         proposal = MemoryProposal(
             op="pin",
@@ -289,17 +450,18 @@ def install_memories(
         outcome = await service.apply(owner_id, proposal, actor="user", now=now)
         if outcome.memory is None:
             raise MemoryConflict(outcome.reason or "memory_not_pinned")
-        return outcome.memory
+        return await record_view(request, owner_id, outcome.memory, context)
 
     @app.delete("/api/v1/memories/{memory_id}")
     async def delete(
         request: Request,
         memory_id: UUID,
         owner_id: Annotated[UUID, Depends(authorize)],
+        context: Annotated[MemoryAccessScope, Depends(memory_context)],
         expected_version: int = Query(ge=1),
     ) -> MemoryRecord:
         service = engine(request)
-        current = await service.get(owner_id, memory_id)
+        current = await scoped_record(request, owner_id, memory_id, context)
         now = datetime.now(UTC)
         proposal = MemoryProposal(
             op="delete",
@@ -314,7 +476,7 @@ def install_memories(
         outcome = await service.apply(owner_id, proposal, actor="user", now=now)
         if outcome.memory is None:
             raise MemoryConflict(outcome.reason or "memory_not_deleted")
-        return outcome.memory
+        return await record_view(request, owner_id, outcome.memory, context)
 
     @app.exception_handler(MemoryMissing)
     async def missing(request: Request, exc: MemoryMissing):

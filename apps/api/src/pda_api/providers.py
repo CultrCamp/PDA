@@ -1,6 +1,7 @@
 """Thin FastAPI routes for server-side unified AI Provider sources (route -> auth -> service)."""
 
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Annotated, Literal
@@ -9,18 +10,34 @@ from uuid import UUID
 import httpx2
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    StringConstraints,
+    model_validator,
+)
 from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
-from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.decision_runtime import DecisionProviderRuntime
+from pda_api.provider_service import (
+    ProviderAPISettings,
+    ProviderService,
+    ProviderValidationError,
+)
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
+    DecisionProviderOptions,
     ProviderAdapterType,
+    ProviderCapability,
     ProviderCapabilitySettings,
     ProviderConflict,
     ProviderNotFound,
+    ProviderQueueSettings,
     ProviderRepository,
     ProviderSpeechOptions,
     ProviderUnavailable,
@@ -29,6 +46,7 @@ from pda_persistence.providers import (
     TestStatus,
     UsagePolicyConfig,
     UsageSummary,
+    is_decision_adapter_type,
 )
 from pda_providers.llm import LLMEndpointBlocked
 
@@ -37,7 +55,7 @@ type OwnerAuthorize = Callable[[Request], Awaitable[UUID]]
 logger = logging.getLogger(__name__)
 
 
-def _default_capabilities() -> list[AICapability]:
+def _default_capabilities() -> list[ProviderCapability]:
     return ["llm"]
 
 
@@ -57,11 +75,11 @@ class ProviderCreateRequest(BaseModel):
     endpoint: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
     ]
-    capabilities: Annotated[list[AICapability], Field(min_length=1, max_length=5)] = (
-        Field(default_factory=_default_capabilities)
-    )
+    capabilities: (
+        Annotated[list[ProviderCapability], Field(min_length=1, max_length=5)] | None
+    ) = None
     capability_models: dict[
-        AICapability,
+        ProviderCapability,
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
     ] = Field(default_factory=dict)
     api_key: Annotated[str, Field(max_length=1024)] | None = None
@@ -72,7 +90,27 @@ class ProviderCreateRequest(BaseModel):
     allow_fallback: bool = False
     fallback_order: Annotated[int, Field(ge=0, le=100)] = 0
     speech_options: ProviderSpeechOptions = Field(default_factory=ProviderSpeechOptions)
+    queue: ProviderQueueSettings = Field(default_factory=ProviderQueueSettings)
     usage_policy: UsagePolicyConfig = Field(default_factory=UsagePolicyConfig)
+    decision_options: DecisionProviderOptions | None = None
+
+    @model_validator(mode="after")
+    def _resolve_decision_fields(self) -> ProviderCreateRequest:
+        is_decision = is_decision_adapter_type(self.adapter_type)
+        if self.capabilities is None:
+            self.capabilities = ["decision"] if is_decision else _default_capabilities()
+        if is_decision:
+            if self.capabilities != ["decision"]:
+                raise ValueError(
+                    "Decision Provider requires only the decision capability"
+                )
+        elif "decision" in self.capabilities:
+            raise ValueError(
+                "decision capability requires a decision provider adapter type"
+            )
+        if not is_decision and self.decision_options is not None:
+            raise ValueError("decision_options are only valid for decision providers")
+        return self
 
 
 class ProviderUpdateRequest(BaseModel):
@@ -87,11 +125,11 @@ class ProviderUpdateRequest(BaseModel):
         | None
     ) = None
     capabilities: (
-        Annotated[list[AICapability], Field(min_length=1, max_length=5)] | None
+        Annotated[list[ProviderCapability], Field(min_length=1, max_length=5)] | None
     ) = None
     capability_models: (
         dict[
-            AICapability,
+            ProviderCapability,
             Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)],
         ]
         | None
@@ -105,7 +143,9 @@ class ProviderUpdateRequest(BaseModel):
     allow_fallback: bool | None = None
     fallback_order: Annotated[int, Field(ge=0, le=100)] | None = None
     speech_options: ProviderSpeechOptions | None = None
+    queue: ProviderQueueSettings | None = None
     usage_policy: UsagePolicyConfig | None = None
+    decision_options: DecisionProviderOptions | None = None
 
 
 class ProviderListResponse(BaseModel):
@@ -170,6 +210,10 @@ def install_providers(
     app.state.providers_store = store
     app.state.providers_settings = cfg
     app.state.providers_transport = transport
+    app.state.decision_runtime = DecisionProviderRuntime(
+        transport=transport,
+        allow_private_network=cfg.allow_private_network,
+    )
 
     def _service(request: Request) -> ProviderService:
         repo = getattr(request.app.state, "providers_store", None)
@@ -183,6 +227,8 @@ def install_providers(
             repo,
             settings=effective_cfg,
             transport=getattr(request.app.state, "providers_transport", None),
+            decision_runtime=getattr(request.app.state, "decision_runtime", None),
+            allow_private_network=effective_cfg.allow_private_network,
         )
 
     async def owner(request: Request) -> UUID:
@@ -217,14 +263,24 @@ def install_providers(
             message = "이미 등록된 Provider 식별자입니다."
         return _error_response(request, 409, exc.code, message)
 
+    @app.exception_handler(ProviderValidationError)
+    async def handle_validation(
+        request: Request, exc: ProviderValidationError
+    ) -> JSONResponse:
+        return _error_response(request, 422, exc.code, str(exc))
+
     @app.exception_handler(ProviderUnavailable)
     async def handle_unavailable(
         request: Request, exc: ProviderUnavailable
     ) -> JSONResponse:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "provider_store_unavailable trace_id=%s",
+            "provider_store_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return _error_response(
             request,
@@ -235,8 +291,15 @@ def install_providers(
 
     @app.exception_handler(LLMEndpointBlocked)
     async def handle_endpoint_blocked(
-        request: Request, _exc: LLMEndpointBlocked
+        request: Request, exc: LLMEndpointBlocked
     ) -> JSONResponse:
+        if exc.code == "endpoint_unresolved":
+            return _error_response(
+                request,
+                422,
+                "endpoint_unresolved",
+                "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
+            )
         return _error_response(
             request,
             422,
@@ -284,7 +347,7 @@ def install_providers(
             provider_key=body.provider_key,
             adapter_type=body.adapter_type,
             endpoint=body.endpoint,
-            capabilities=body.capabilities,
+            capabilities=body.capabilities or [],
             capability_models=body.capability_models,
             api_key=body.api_key,
             timeout_seconds=body.timeout_seconds,
@@ -293,7 +356,9 @@ def install_providers(
             allow_fallback=body.allow_fallback,
             fallback_order=body.fallback_order,
             speech_options=body.speech_options,
+            queue=body.queue,
             usage_policy=body.usage_policy,
+            decision_options=body.decision_options,
             trace_id=request.state.trace_id,
         )
         invalidate_speech_providers(request.app)
@@ -323,7 +388,9 @@ def install_providers(
             allow_fallback=body.allow_fallback,
             fallback_order=body.fallback_order,
             speech_options=body.speech_options,
+            queue=body.queue,
             usage_policy=body.usage_policy,
+            decision_options=body.decision_options,
             trace_id=request.state.trace_id,
         )
         invalidate_speech_providers(request.app)

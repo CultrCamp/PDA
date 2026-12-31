@@ -1,0 +1,31 @@
+role: proactive
+prompt_version: 2
+input_schema: ProactiveInput
+output_schema: ProactiveOutput
+allowed_tool_classes:
+  - proactive_read
+  - notification_proposal
+  - job_proposal
+  - specialist_dispatch
+memory_scopes:
+  - scope_kind: owner_shared
+    areas: [schedule, tasks, infrastructure, knowledge]
+    resources: []
+  - scope_kind: character
+    areas: [conversation, relationship]
+    resources: []
+default_priority: P3
+priority_overrides: {}
+timeout_seconds: 30
+max_steps: 4
+max_tokens: 2048
+max_tool_calls: 6
+effect_policy:
+  mode: proposal_only
+  effects: []
+retry_rules:
+  max_attempts: 2
+  base_delay_ms: 500
+  max_delay_ms: 8000
+  jitter_ratio: 0.2
+execution_mode: llm

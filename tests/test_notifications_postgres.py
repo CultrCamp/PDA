@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-import asyncpg
+from sqlalchemy import insert, select
 
 from pda_notifications.model import (
     DeliveryRecord,
@@ -16,11 +17,14 @@ from pda_notifications.model import (
 )
 from pda_notifications.policy import NotificationPolicy, QuietHours
 from pda_notifications.store import NotificationConflict, NotificationMissing
-from pda_persistence.migrations import apply_migrations
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.notifications import (
     PostgresNotificationPolicyStore,
     PostgresNotificationStore,
 )
+from pda_persistence.realtime import read_owner_events
+from pda_persistence.schema import owner, push_subscription
 from pda_persistence.settings import ChatCipher
 
 
@@ -30,14 +34,175 @@ def test_postgres_notification_store_roundtrip_encryption_and_policy(
     asyncio.run(exercise(postgres_dsn))
 
 
+def test_postgres_notification_store_emits_owner_events_once_per_transition(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(exercise_events(postgres_dsn))
+
+
+async def exercise_events(dsn: str) -> None:
+    assert await apply_migrations(dsn, Path("migrations")) != []
+    owner_id = uuid4()
+    other_owner = uuid4()
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresNotificationStore(sessions, cipher)
+        data = NotificationCreate(
+            severity="CRITICAL",
+            type="incident.opened",
+            source_ref="incident:events",
+            summary="secret summary must not leak",
+            dedup_key="incident:events:opened",
+            deep_link="/app/inbox/notifications/x",
+        )
+        create_trace = uuid4()
+        created, is_new = await store.create(owner_id, data, now, trace_id=create_trace)
+        assert is_new is True
+        duplicate, again_new = await store.create(
+            owner_id, data, now + timedelta(seconds=1), trace_id=uuid4()
+        )
+        assert again_new is False and duplicate.id == created.id
+
+        read_trace = uuid4()
+        await store.mark_read(
+            owner_id,
+            created.id,
+            now + timedelta(seconds=2),
+            trace_id=read_trace,
+        )
+        await store.mark_read(
+            owner_id,
+            created.id,
+            now + timedelta(seconds=3),
+            trace_id=uuid4(),
+        )
+        ack_trace = uuid4()
+        await store.ack(
+            owner_id,
+            created.id,
+            now + timedelta(seconds=4),
+            trace_id=ack_trace,
+        )
+        await store.ack(
+            owner_id,
+            created.id,
+            now + timedelta(seconds=5),
+            trace_id=uuid4(),
+        )
+
+        # Another owner cannot transition or observe events for this notification.
+        try:
+            await store.mark_read(other_owner, created.id, now, trace_id=uuid4())
+            raise AssertionError("expected NotificationMissing")
+        except NotificationMissing:
+            pass
+
+        async with sessions() as session:
+            events = await read_owner_events(session, owner_id, 0, 50)
+            foreign = await read_owner_events(session, other_owner, 0, 50)
+        assert [e.type for e in events] == [
+            "notification.created",
+            "notification.read",
+            "notification.ack",
+        ]
+        assert [e.seq for e in events] == [1, 2, 3]
+        assert all(e.stream_id == owner_id for e in events)
+        assert [e.trace_id for e in events] == [create_trace, read_trace, ack_trace]
+        assert [e.occurred_at for e in events] == [
+            now,
+            now + timedelta(seconds=2),
+            now + timedelta(seconds=4),
+        ]
+        assert events[0].payload == {
+            "notification_id": str(created.id),
+            "severity": "CRITICAL",
+            "status": "unread",
+            "deep_link": "/app/inbox/notifications/x",
+        }
+        assert "summary" not in events[0].payload
+        assert "secret summary must not leak" not in json.dumps(events[0].payload)
+        assert events[1].payload["notification_id"] == str(created.id)
+        assert events[1].payload["status"] == "read"
+        assert events[2].payload["notification_id"] == str(created.id)
+        assert events[2].payload["status"] == "acked"
+        assert foreign == []
+    finally:
+        await engine.dispose()
+
+
+def test_concurrent_mark_read_and_ack_emit_single_owner_event(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(exercise_concurrent_events(postgres_dsn))
+
+
+async def exercise_concurrent_events(dsn: str) -> None:
+    assert await apply_migrations(dsn, Path("migrations")) != []
+    owner_id = uuid4()
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    workers = 6
+    engine = create_engine(
+        dsn, pool_size=workers + 2, pool_timeout=3.0, command_timeout=10.0
+    )
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresNotificationStore(sessions, cipher)
+        created, is_new = await store.create(
+            owner_id,
+            NotificationCreate(
+                severity="CRITICAL",
+                type="incident.opened",
+                source_ref="incident:concurrent",
+                summary="synthetic concurrent incident",
+                dedup_key="incident:concurrent:opened",
+            ),
+            now,
+        )
+        assert is_new is True
+
+        async def mark_read(_index: int) -> None:
+            await store.mark_read(owner_id, created.id, now + timedelta(seconds=1))
+
+        await asyncio.gather(*(mark_read(index) for index in range(workers)))
+
+        async def ack(_index: int) -> None:
+            await store.ack(owner_id, created.id, now + timedelta(seconds=2))
+
+        await asyncio.gather(*(ack(index) for index in range(workers)))
+
+        async with sessions() as session:
+            events = await read_owner_events(session, owner_id, 0, 50)
+        assert [event.type for event in events] == [
+            "notification.created",
+            "notification.read",
+            "notification.ack",
+        ]
+        assert [event.seq for event in events] == [1, 2, 3]
+        assert sum(event.type == "notification.read" for event in events) == 1
+        assert sum(event.type == "notification.ack" for event in events) == 1
+    finally:
+        await engine.dispose()
+
+
 async def exercise(dsn: str) -> None:
-    assert await apply_migrations(dsn, Path("migrations")) == list(range(1, 19))
+    assert await apply_migrations(dsn, Path("migrations")) != []
     owner_id = uuid4()
     now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
     cipher = ChatCipher({1: bytes(range(32))}, 1)
-    async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
-        await pool.execute("INSERT INTO owner (id) VALUES ($1)", owner_id)
-        store = PostgresNotificationStore(pool, cipher)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresNotificationStore(sessions, cipher)
 
         first, created = await store.create(
             owner_id,
@@ -133,11 +298,19 @@ async def exercise(dsn: str) -> None:
             "hash-one",
             now,
         )
-        raw = await pool.fetchrow(
-            """SELECT endpoint_cipher, key_cipher FROM push_subscription
-               WHERE id=$1""",
-            sub.id,
-        )
+        async with sessions() as session:
+            raw = (
+                (
+                    await session.execute(
+                        select(
+                            push_subscription.c.endpoint_cipher,
+                            push_subscription.c.key_cipher,
+                        ).where(push_subscription.c.id == sub.id)
+                    )
+                )
+                .mappings()
+                .first()
+            )
         assert raw is not None
         assert endpoint_one.encode() not in bytes(raw["endpoint_cipher"])
         assert b"p256dh-value" not in bytes(raw["key_cipher"])
@@ -171,7 +344,7 @@ async def exercise(dsn: str) -> None:
         assert await store.list_subscriptions(owner_id) == []
 
         # Versioned notification policy in the settings table.
-        policies = PostgresNotificationPolicyStore(pool)
+        policies = PostgresNotificationPolicyStore(sessions)
         default_policy, version = await policies.get(owner_id)
         assert default_policy == NotificationPolicy() and version == 0
         updated = NotificationPolicy(
@@ -190,3 +363,5 @@ async def exercise(dsn: str) -> None:
             pass
         loaded, version = await policies.get(owner_id)
         assert loaded == updated and version == 1
+    finally:
+        await engine.dispose()

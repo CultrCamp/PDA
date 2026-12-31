@@ -1,0 +1,1297 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDA 마일스톤 지도 (v1.0.0–v1.2.0)</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --panel: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --line-strong: #cbd5e1;
+    --ready: #10b981;
+    --ready-ink: #047857;
+    --danger: #dc2626;
+    --danger-line: #ef4444;
+    --warn-bg: #fff7ed;
+    --warn-line: #fdba74;
+    --warn-ink: #9a3412;
+    --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 8px 24px rgba(15, 23, 42, .06);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Pretendard Variable", Pretendard, "Noto Sans KR", system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+    line-height: 1.55;
+    font-size: 15px;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .9em;
+    background: #f1f5f9;
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+  a { color: #1d4ed8; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 0 24px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+
+  /* header */
+  header.top { background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); border-bottom: 1px solid var(--line); padding: 34px 0 26px; }
+  .eyebrow { margin: 0 0 6px; font-size: 12.5px; letter-spacing: .02em; color: var(--muted); }
+  header.top h1 { margin: 0; font-size: clamp(26px, 3.4vw, 38px); letter-spacing: -.02em; line-height: 1.2; }
+  header.top h1 .h1-sub { font-size: .45em; font-weight: 600; color: var(--muted); letter-spacing: 0; vertical-align: middle; margin-left: 6px; }
+  .sub { margin: 10px 0 0; color: var(--muted); max-width: 900px; }
+  .stats { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 20px 0 0; }
+  .stats li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; min-width: 128px; display: flex; flex-direction: column; gap: 1px; }
+  .stats b { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stats span { font-size: 12px; color: var(--muted); }
+  .stats .st-ms { font-size: 11.5px; font-weight: 700; letter-spacing: .01em; }
+
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: rgba(248, 250, 252, .92); position: sticky; top: 0; z-index: 30; backdrop-filter: blur(8px); max-width: none; }
+  nav.toc a { text-decoration: none; color: var(--ink); font-size: 13px; padding: 5px 10px; border-radius: 999px; border: 1px solid transparent; }
+  nav.toc a:hover { background: #fff; border-color: var(--line); }
+
+  main { padding: 26px 0 60px; }
+  section { margin: 0 0 42px; scroll-margin-top: 64px; }
+  h2 { font-size: 21px; letter-spacing: -.01em; margin: 0 0 14px; }
+  h3 { margin: 0 0 6px; font-size: 16px; letter-spacing: -.01em; }
+  h4 { margin: 16px 0 6px; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
+
+  /* recommendation cards */
+  .rec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .rec { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+  .rec-top { display: flex; align-items: center; gap: 8px; }
+  .rec-rank { width: 24px; height: 24px; border-radius: 999px; background: var(--ink); color: #fff; display: inline-grid; place-items: center; font-size: 12.5px; font-weight: 700; }
+  .rec p { margin: 0; color: #334155; font-size: 13.5px; }
+  .rec .btn { margin-top: auto; align-self: flex-start; }
+  .chain-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+  .chain-line .sep { color: #94a3b8; }
+  .chip { border: 1px solid var(--line-strong); background: #fff; color: var(--ink); border-radius: 999px; padding: 2px 8px; font-size: 12px; cursor: pointer; font-family: inherit; }
+  .chip:hover { border-color: var(--ink); }
+  .chip.ext { border-style: dashed; color: var(--muted); cursor: default; }
+  .btn { border: 1px solid var(--ink); background: var(--ink); color: #fff; border-radius: 9px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; font-family: inherit; }
+  .btn:hover { background: #1e293b; }
+  .btn.ghost { background: #fff; color: var(--ink); border-color: var(--line-strong); }
+  .btn.ghost:hover { border-color: var(--ink); background: #f8fafc; }
+
+  .note-line { margin: 14px 0 0; font-size: 13px; color: #475569; background: #fff; border: 1px dashed var(--line-strong); border-radius: 10px; padding: 10px 14px; }
+
+  .callout.info { margin-top: 14px; background: #eff6ff; border: 1px solid #93c5fd; color: #1e3a8a; border-radius: 14px; padding: 14px 16px; }
+  .callout.info strong { display: block; margin-bottom: 4px; }
+  .callout.info ul { margin: 4px 0 8px; padding-left: 18px; }
+  .callout.info li { margin: 3px 0; }
+  .callout.info p { margin: 0; }
+  .callout.info .chip { border-color: #93c5fd; background: #fff; color: #1e3a8a; }
+  .callout.info a { color: #1e3a8a; }
+
+  /* toolbar */
+  .mstabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .mstab { border: 1px solid var(--line-strong); background: #fff; border-radius: 10px; padding: 7px 13px; font-size: 13px; cursor: pointer; font-family: inherit; color: var(--ink); display: inline-flex; align-items: center; gap: 6px; }
+  .mstab:hover { border-color: var(--ink); }
+  .mstab[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .mstab .cnt { font-size: 11.5px; opacity: .75; font-variant-numeric: tabular-nums; }
+  .mstab .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .fchip { border: 1px solid var(--line-strong); background: #fff; border-radius: 999px; padding: 5px 11px; font-size: 12.5px; cursor: pointer; font-family: inherit; color: var(--ink); }
+  .fchip[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .fchip .cnt { opacity: .7; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .search { flex: 1 1 180px; min-width: 160px; }
+  .search input { width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; padding: 7px 11px; font-size: 13px; font-family: inherit; background: #fff; color: var(--ink); }
+  .search input:focus { outline: 2px solid #93c5fd; outline-offset: 1px; border-color: #60a5fa; }
+  .zoom { display: flex; gap: 4px; }
+  .zoom button { border: 1px solid var(--line-strong); background: #fff; border-radius: 9px; padding: 6px 10px; font-size: 13px; cursor: pointer; font-family: inherit; min-width: 34px; }
+  .zoom button:hover { border-color: var(--ink); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 12px; color: var(--muted); margin-bottom: 10px; align-items: center; }
+  .legend .lg { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .box-swatch { width: 16px; height: 11px; border-radius: 3px; border: 1.8px solid var(--ready); background: #fff; display: inline-block; }
+  .box-swatch.gray { border-color: var(--line-strong); }
+  .box-swatch.red { border-color: var(--danger-line); border-style: dashed; }
+
+  /* graph layout */
+  .graph-grid { display: grid; grid-template-columns: minmax(0, 1fr) 344px; gap: 14px; align-items: start; }
+  .graph-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: auto; max-height: 78vh; position: relative; }
+  #graph { display: block; width: auto; height: auto; touch-action: none; user-select: none; cursor: grab; background:
+      radial-gradient(circle at 1px 1px, #e2e8f0 1px, transparent 0) 0 0 / 22px 22px, #fff; }
+  #graph.dragging { cursor: grabbing; }
+  .node { cursor: pointer; }
+  .node-box { fill: #fff; stroke: var(--line-strong); stroke-width: 1.4; transition: stroke .12s, fill .12s; }
+  .node.ready .node-box { stroke: var(--ready); stroke-width: 1.9; }
+  .node.ext .node-box { stroke: var(--danger-line); stroke-width: 1.8; stroke-dasharray: 5 3; }
+  .node-num { font-size: 13px; font-weight: 700; fill: var(--ink); }
+  .node-title { font-size: 12.5px; fill: #1e293b; }
+  .node-status { font-size: 10.5px; font-weight: 600; }
+  .st-ready { fill: var(--ready-ink); }
+  .st-blocked { fill: #64748b; }
+  .st-closing { fill: #1d4ed8; }
+  .st-ext { fill: var(--danger); }
+  .node-bar-bg { fill: #e2e8f0; }
+  .node.dim { opacity: .16; }
+  .node.hot .node-box { stroke-width: 2.4; }
+  .node.hov .node-box { stroke-width: 2.4; stroke: #0f172a; }
+  .node.sel .node-box { stroke: #0f172a; stroke-width: 2.8; }
+  .node:focus { outline: none; }
+  .node:focus-visible .node-box { stroke: #2563eb; stroke-width: 3; }
+  .edge { fill: none; stroke: #94a3b8; stroke-width: 1.5; transition: opacity .12s, stroke .12s; }
+  .edge.dim { opacity: .08; }
+  .edge.hot { stroke: #0f172a; stroke-width: 2.3; }
+  .edge.hov { stroke: #0f172a; stroke-width: 2.1; }
+
+  /* detail panel */
+  .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 16px 16px 14px; position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow: auto; }
+  .detail-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+  .pill { font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 2px 9px; border: 1px solid var(--line-strong); color: #334155; background: #fff; }
+  .chain-pill { border-color: color-mix(in srgb, var(--c) 45%, #fff); color: var(--c); background: color-mix(in srgb, var(--c) 8%, #fff); }
+  .st-pill.st-ready { color: var(--ready-ink); border-color: #6ee7b7; background: #ecfdf5; }
+  .st-pill.st-blocked { color: #475569; }
+  .st-pill.st-closing { color: #1d4ed8; border-color: #93c5fd; background: #eff6ff; }
+  .st-pill.st-ext { color: var(--danger); border-color: #fca5a5; background: #fef2f2; }
+  .detail-title { font-size: 16px; line-height: 1.4; margin: 0 0 8px; }
+  .detail h4 { margin: 14px 0 5px; }
+  .prog { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+  .prog span { display: block; height: 100%; background: var(--ready); border-radius: 999px; }
+  .note { font-size: 13px; color: #334155; background: #f8fafc; border-left: 3px solid var(--line-strong); padding: 7px 10px; border-radius: 0 8px 8px 0; margin: 10px 0 0; }
+  .link-list { display: flex; flex-direction: column; gap: 4px; }
+  .link-item { display: flex; align-items: baseline; gap: 6px; text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 8px; font-size: 12.5px; cursor: pointer; font-family: inherit; color: var(--ink); text-decoration: none; }
+  .link-item:hover { border-color: var(--ink); }
+  .link-item.ext { cursor: pointer; border-style: dashed; }
+  .link-item .lnum { font-weight: 700; white-space: nowrap; }
+  .link-item .ltitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #334155; }
+  .link-item .lms { font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
+  .link-item.ext .lms { color: var(--danger); border-color: #fca5a5; background: #fef2f2; }
+  .link-item .lms.ms { color: var(--c); border-color: color-mix(in srgb, var(--c) 40%, #fff); background: color-mix(in srgb, var(--c) 8%, #fff); }
+  .quick-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .detail-empty-title { font-size: 15px; margin: 0 0 4px; }
+  .detail-foot { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .detail-close { margin-left: auto; border: 0; background: transparent; cursor: pointer; color: var(--muted); font-size: 12px; font-family: inherit; padding: 2px 4px; }
+  .detail-close:hover { color: var(--ink); }
+
+  /* table */
+  .table-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: auto; }
+  .table-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .table-head label { font-size: 12.5px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+  .table-head select { font-family: inherit; font-size: 12.5px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 5px 8px; background: #fff; color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+  thead th { font-size: 11.5px; color: var(--muted); font-weight: 600; white-space: nowrap; background: #f8fafc; position: sticky; top: 0; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #f8fafc; }
+  tbody tr.sel { background: #eef2ff; }
+  tbody tr:focus-visible { outline: 2px solid #93c5fd; outline-offset: -2px; }
+  .col-num a { font-weight: 700; text-decoration: none; color: var(--ink); }
+  .col-num a:hover { text-decoration: underline; }
+  .cell-ms { white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; margin-right: 5px; }
+  .cell-prog { min-width: 92px; }
+  .mini-bar { height: 5px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 3px; }
+  .mini-bar span { display: block; height: 100%; background: var(--ready); }
+  .nowrap { white-space: nowrap; }
+
+  details.done { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; }
+  details.done summary { cursor: pointer; font-size: 13.5px; font-weight: 600; }
+  .done-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .done-item { font-size: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: #f8fafc; color: #334155; }
+  .done-item b { color: var(--ink); }
+  .done-item.recent { border-color: #93c5fd; background: #eff6ff; }
+
+  footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  footer ul { margin: 6px 0 0; padding-left: 18px; }
+
+  @media (max-width: 1040px) {
+    .graph-grid { grid-template-columns: 1fr; }
+    .detail { position: static; max-height: none; }
+  }
+  @media (max-width: 640px) {
+    .wrap { padding: 0 14px; }
+    nav.toc { padding: 10px 14px; }
+    .stats li { min-width: 96px; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <p class="eyebrow">CultrCamp/PDA · docs/etc/v1.0.0-plan.html · 정적 스냅샷</p>
+    <h1>마일스톤 지도 <span class="h1-sub">v1.0.0 – v1.2.0</span></h1>
+    <p class="sub">열린 이슈와 선행 관계를 한 화면에서 봅니다. 노드를 클릭하면 선행·후속 사슬과 메모가 표시됩니다. 스냅샷: 2026-12-27 02:05 KST · develop <code>150dc47</code></p>
+    <ul class="stats" id="stats"></ul>
+  </div>
+</header>
+
+<nav class="toc wrap" aria-label="섹션 이동">
+  <a href="#plan">다음 작업 추천</a>
+  <a href="#graph-section">의존성 그래프</a>
+  <a href="#table">열린 이슈 목록</a>
+  <a href="#done">완료된 이슈</a>
+</nav>
+
+<main class="wrap">
+  <section id="plan">
+    <h2>다음 작업 추천 (v1.0.0)</h2>
+    <div class="rec-grid">
+      <article class="rec">
+        <div class="rec-top"><span class="rec-rank">1</span><span class="pill chain-pill" style="--c:#0ea5e9">타임존</span></div>
+        <h3>#221 타임존 체인</h3>
+        <p>#220 종료로 열렸습니다. #221 → #222 → #223. #224·#225·#226도 선행 없이 시작할 수 있습니다.</p>
+        <div class="chain-line">
+          <button class="chip" data-select="221">#221</button><span class="sep">→</span>
+          <button class="chip" data-select="222">#222</button><span class="sep">→</span>
+          <button class="chip" data-select="223">#223</button>
+        </div>
+        <div class="chain-line">
+          <button class="chip" data-select="224">#224</button>
+          <button class="chip" data-select="225">#225</button>
+          <button class="chip" data-select="226">#226</button>
+        </div>
+        <button class="btn" data-select="221">그래프에서 보기</button>
+      </article>
+
+      <article class="rec">
+        <div class="rec-top"><span class="rec-rank">2</span><span class="pill chain-pill" style="--c:#0f766e">진단·컨텍스트</span></div>
+        <h3>#197~#200 콘텍스트 캡처 후속</h3>
+        <p>#195·#196 종료로 열렸습니다. 네 갈래 모두 선행이 없습니다.</p>
+        <div class="chain-line">
+          <button class="chip" data-select="197">#197</button>
+          <button class="chip" data-select="198">#198</button>
+          <button class="chip" data-select="199">#199</button>
+          <button class="chip" data-select="200">#200</button>
+        </div>
+        <button class="btn" data-select="197">그래프에서 보기</button>
+      </article>
+
+      <article class="rec">
+        <div class="rec-top"><span class="rec-rank">3</span><span class="pill chain-pill" style="--c:#0891b2">다중 기기</span></div>
+        <h3>#32 다중 기기 동기화</h3>
+        <p>3/4로 남은 수용 기준이 1개입니다. v1.1.0 #42를 막습니다.</p>
+        <div class="chain-line">
+          <button class="chip" data-select="32">#32</button><span class="sep">→</span>
+          <span class="chip ext">#42 (v1.1.0)</span>
+        </div>
+        <button class="btn" data-select="32">그래프에서 보기</button>
+      </article>
+
+      <article class="rec">
+        <div class="rec-top"><span class="rec-rank">4</span><span class="pill chain-pill" style="--c:#64748b">단독</span></div>
+        <h3>#185·#193</h3>
+        <p>#185 Design TODO(8/33)와 #193(컨텍스트 내보내기 상위)입니다. 둘 다 선행·후속이 없습니다.</p>
+        <div class="chain-line">
+          <button class="chip" data-select="185">#185</button>
+          <button class="chip" data-select="193">#193</button>
+        </div>
+        <button class="btn" data-select="193">그래프에서 보기</button>
+      </article>
+    </div>
+
+    <p class="note-line">직전 스냅샷 이후 <b>#21</b>·<b>#31</b>·<b>#49</b>·<b>#50</b>·<b>#195</b>·<b>#196</b>·<b>#220</b>과 <b>#255</b>가 닫혔습니다. v1.0.0은 열림 13 / 완료 43이고, <b>#197~#200</b>·<b>#221</b>·<b>#224~#226</b>이 새로 시작 가능해졌습니다. v1.1.0 <b>#39</b>·<b>#52</b>도 시작 가능해졌습니다.</p>
+
+    <div class="callout info">
+      <strong>v1.1.0 · v1.2.0</strong>
+      <ul>
+        <li>v1.1.0: 열린 44개, 시작 가능 11개 —
+          <button class="chip" data-goto="9">#9</button>
+          <button class="chip" data-goto="36">#36</button>
+          <button class="chip" data-goto="39">#39</button>
+          <button class="chip" data-goto="51">#51</button>
+          <button class="chip" data-goto="52">#52</button>
+          <button class="chip" data-goto="53">#53</button>
+          <button class="chip" data-goto="61">#61</button>
+          <button class="chip" data-goto="125">#125</button>
+          <button class="chip" data-goto="126">#126</button>
+          <button class="chip" data-goto="142">#142</button>
+          <button class="chip" data-goto="229">#229</button>
+        </li>
+        <li>v1.2.0: 열린 16개, 시작 가능 3개 —
+          <button class="chip" data-goto="151">#151</button>
+          <button class="chip" data-goto="152">#152</button>
+          <button class="chip" data-goto="153">#153</button>
+        </li>
+      </ul>
+      <p>마일스톤 탭에서 해당 마일스톤의 그래프와 표를 볼 수 있습니다. 전체 보기는 73개 노드를 표시합니다.</p>
+    </div>
+
+    <p class="note-line"><b>완료 판정 기준</b> (AGENTS.md v1.3 §1.1, <code>docs/agents/general/requirements-traceability.md</code>): 이슈 인수 기준 체크만으로 완료를 선언하지 않고, 승인 요구사항별 검증 증거와 미검증 항목을 함께 확인합니다. 설정·기동·인증·저장소 의존성 변경은 신규 설치부터 재기동까지 전체 흐름으로 검증합니다.</p>
+  </section>
+
+  <section id="graph-section">
+    <h2>의존성 그래프</h2>
+    <div class="mstabs" id="mstabs" role="group" aria-label="마일스톤 선택"></div>
+    <div class="toolbar">
+      <div class="chips" id="filters" role="group" aria-label="필터"></div>
+      <div class="search">
+        <input id="search" type="search" placeholder="이슈 번호·제목 검색 (예: 메일, MCP)" aria-label="이슈 검색">
+      </div>
+      <div class="zoom" role="group" aria-label="확대·축소">
+        <button id="zoomOut" type="button" aria-label="축소">−</button>
+        <button id="zoomReset" type="button">초기화</button>
+        <button id="zoomIn" type="button" aria-label="확대">+</button>
+      </div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="graph-grid">
+      <div class="graph-card">
+        <svg id="graph" role="img" aria-label="마일스톤 의존성 그래프"></svg>
+      </div>
+      <aside class="detail" id="detail" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <section id="table">
+    <h2>열린 이슈 목록</h2>
+    <div class="table-wrap">
+      <div class="table-head">
+        <label>정렬
+          <select id="sort">
+            <option value="number">번호순</option>
+            <option value="ready">시작 가능 먼저</option>
+            <option value="progress">체크 진행률</option>
+          </select>
+        </label>
+        <span class="muted small">행을 클릭하면 그래프에서 선택합니다. 번호를 누르면 GitHub로 엽니다.</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>번호</th>
+            <th>제목</th>
+            <th>마일스톤</th>
+            <th>상태</th>
+            <th>수용 기준</th>
+            <th>열린 선행</th>
+            <th>여는 후속</th>
+          </tr>
+        </thead>
+        <tbody id="issue-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="done">
+    <details class="done">
+      <summary>완료된 이슈 (v1.0.0) <span id="done-count"></span></summary>
+      <div class="done-list" id="done-list"></div>
+    </details>
+  </section>
+
+  <footer>
+    <p>스냅샷: 2026-12-27 02:05 KST · <code>develop</code> <code>150dc47</code>. 이 페이지는 정적 스냅샷이며 자동 갱신되지 않습니다. 갱신하려면 아래 <code>DATA</code> 객체를 다시 채우면 됩니다.</p>
+    <ul>
+      <li>데이터: GitHub <code>CultrCamp/PDA</code> 마일스톤 v1.0.0·v1.1.0·v1.2.0 열린 이슈와 의존성 조회</li>
+      <li>문서: <code>docs/ROADMAP.md</code>, <code>docs/adrs/ADR-025.md</code>, <code>docs/adrs/ADR-026.md</code>, <code>AGENTS.md</code> v1.3 §1.1, <code>docs/agents/general/requirements-traceability.md</code></li>
+      <li>코드·머지: PR #263 (<code>150dc47</code>), PR #251 (<code>9c0c455</code>), PR #245 (<code>f676f7e</code>), 커밋 <code>ef28810</code>·<code>8f5c173</code></li>
+    </ul>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  const DATA = {
+    snapshot: "2026-12-27 02:05 KST",
+    commit: "150dc47",
+    milestones: {
+      "v1.0.0": { color: "#2563eb", open: 13, closed: 43 },
+      "v1.1.0": { color: "#d97706", open: 44, closed: 0 },
+      "v1.2.0": { color: "#7c3aed", open: 16, closed: 0 },
+    },
+    nodes: [
+      { n: 9, ms: "v1.1.0", short: "연속 대화·로컬 호출어", title: "연속 대화와 로컬 호출어로 음성 모드를 전환한다", done: 0, total: 2, blockedBy: [], blocking: [42] },
+      { n: 32, ms: "v1.0.0", short: "다중 기기 상태 동기화", title: "다중 기기 상태를 동기화한다", done: 3, total: 4, blockedBy: [], blocking: [42], note: "v1.1.0에서 v1.0.0으로 이동. PR #251 머지로 3/4. v1.1.0 #42를 막는다." },
+      { n: 35, ms: "v1.1.0", short: "배포 프로파일 설치·이전", title: "세 배포 프로파일에서 설치하고 비밀 없이 설정을 옮긴다", done: 0, total: 5, blockedBy: [4], blocking: [40], note: "마일스톤 밖 #4(OIDC)에 막혀 있다. #40을 연다." },
+      { n: 36, ms: "v1.1.0", short: "Redis·외부 장애 로컬 운영", title: "Redis·외부 연결 장애 중 로컬 운영을 유지한다", done: 0, total: 2, blockedBy: [], blocking: [41, 37], note: "선행 없음. #37·#41을 연다." },
+      { n: 37, ms: "v1.1.0", short: "PG 장애 → SQLite 전환", title: "PG 장애 시 암호화된 SQLite 최소 운영으로 전환한다", done: 0, total: 4, blockedBy: [36], blocking: [38], note: "PG 장애 시 암호화 SQLite로 전환. #38을 연다." },
+      { n: 38, ms: "v1.1.0", short: "저널 재생 → 정상 복귀", title: "저널을 재생해 효과 중복 없이 정상 운영으로 복귀한다", done: 0, total: 3, blockedBy: [37], blocking: [40], note: "저널 재생. #40을 연다." },
+      { n: 39, ms: "v1.1.0", short: "외부 Watchdog 장애 알림", title: "외부 Watchdog이 독립 경로로 장애와 복구를 알린다", done: 0, total: 2, blockedBy: [], blocking: [42], note: "선행 없음. #42를 막는다." },
+      { n: 40, ms: "v1.1.0", short: "암호화 백업 복원·삭제", title: "암호화 백업을 복원하고 삭제 기록을 다시 적용한다", done: 0, total: 3, blockedBy: [38, 35], blocking: [55, 42], note: "#35·#38 다음. #55와 #42를 연다." },
+      { n: 41, ms: "v1.1.0", short: "사용량·시스템 상태 화면", title: "사용량 한도와 작업·시스템 상태를 운영 화면에서 확인한다", done: 0, total: 3, blockedBy: [36], blocking: [42], note: "#36 다음. #42를 막는다." },
+      { n: 42, ms: "v1.1.0", short: "설치·비공개 릴리스 검증", title: "두 아키텍처에서 설치와 비공개 릴리스를 검증한다", done: 1, total: 8, blockedBy: [52, 51, 61, 54, 151, 144, 55, 125, 9, 39, 41, 32, 40], blocking: [], note: "v1.1.0 릴리스 검증. v1.0.0 #32와 v1.1.0·v1.2.0 이슈에 막혀 있다." },
+      { n: 51, ms: "v1.1.0", short: "캐릭터 설정 복제·패키지", title: "경험 없이 캐릭터 설정을 복제하고 패키지로 옮긴다", done: 0, total: 5, blockedBy: [], blocking: [42], note: "선행 없음. #42를 막는다." },
+      { n: 52, ms: "v1.1.0", short: "표현 습관·고급 매핑 조정", title: "표현 습관과 고급 매핑을 조정해 다음 발화에 적용한다", done: 0, total: 5, blockedBy: [], blocking: [42], note: "선행 없음. #42를 막는다." },
+      { n: 53, ms: "v1.1.0", short: "다른 실엔진 발화 계약", title: "다른 실엔진에도 같은 캐릭터 발화 계약을 적용한다", done: 0, total: 5, blockedBy: [], blocking: [54], note: "선행 없음. #54를 연다." },
+      { n: 54, ms: "v1.1.0", short: "블라인드 청취·지연 검증", title: "블라인드 청취와 구간별 지연으로 CSI 효과를 검증한다", done: 0, total: 6, blockedBy: [53], blocking: [42], note: "v1.1.0 #53 다음. #42를 막는다." },
+      { n: 55, ms: "v1.1.0", short: "비상 운영 캐릭터·기억", title: "비상 운영과 복원에서도 캐릭터와 기억 경계를 유지한다", done: 0, total: 5, blockedBy: [40], blocking: [42], note: "v1.1.0 #40 다음. #42를 막는다." },
+      { n: 61, ms: "v1.1.0", short: "MCP 목록·우선순위 확정", title: "필요한 MCP 목록과 우선순위를 확정한다", done: 0, total: 4, blockedBy: [], blocking: [42], note: "선행 없음. #42를 막는다." },
+      { n: 125, ms: "v1.1.0", short: "테마 → 의미론적 토큰", title: "Migrate the theme system from Catppuccin palettes to semantic design tokens", done: 0, total: 8, blockedBy: [], blocking: [42], note: "테마 시스템을 의미론적 토큰으로 이전하는 체인 시작. #126부터 이어진다. #42를 막는다." },
+      { n: 126, ms: "v1.1.0", short: "토큰 인벤토리·스키마", title: "현행 토큰 인벤토리 확정 및 의미론적 토큰 스키마 정의", done: 0, total: 5, blockedBy: [], blocking: [128, 127], note: "테마 체인 시작. #127·#128을 연다." },
+      { n: 127, ms: "v1.1.0", short: "스킨 모델·검증기", title: "신규 스킨 데이터 모델 및 검증기 구현", done: 0, total: 6, blockedBy: [126], blocking: [132, 131, 129, 128], note: "#126 다음. #128·#129·#131·#132를 연다." },
+      { n: 128, ms: "v1.1.0", short: "결정론적 Token Resolver", title: "결정론적 Token Resolver 구현", done: 0, total: 6, blockedBy: [126, 127], blocking: [137, 132, 131, 130, 129], note: "#126·#127 다음. #129·#130·#131·#132를 연다." },
+      { n: 129, ms: "v1.1.0", short: "Legacy Adapter·마이그레이션", title: "기존 Catppuccin 스킨 Legacy Adapter 및 마이그레이션 구현", done: 0, total: 6, blockedBy: [127, 128], blocking: [138, 132, 131, 130], note: "#127·#128 다음. #130·#131·#132를 연다." },
+      { n: 130, ms: "v1.1.0", short: "CSS 토큰·참조 구조 전환", title: "CSS 토큰 생성 및 UI 컴포넌트 참조 구조 전환", done: 0, total: 7, blockedBy: [129, 128], blocking: [138, 131], note: "#128·#129 다음. #131·#138을 연다." },
+      { n: 131, ms: "v1.1.0", short: "스킨 편집 UI 개편", title: "사용자 정의 스킨 편집 인터페이스 개편", done: 0, total: 8, blockedBy: [127, 129, 130, 128], blocking: [139, 138, 137], note: "#127·#128·#129·#130 다음. #137·#138·#139를 연다." },
+      { n: 132, ms: "v1.1.0", short: "Catppuccin 내장 프리셋", title: "Catppuccin 내장 프리셋 전환", done: 0, total: 6, blockedBy: [128, 127, 129], blocking: [139, 138, 137, 136, 135, 134, 133], note: "#127·#128·#129 다음. 프리셋 4종(#133~#136)을 연다." },
+      { n: 133, ms: "v1.1.0", short: "Rosé Pine 프리셋", title: "Rosé Pine 프리셋 추가", done: 0, total: 5, blockedBy: [132], blocking: [139, 138, 137] },
+      { n: 134, ms: "v1.1.0", short: "Flexoki 프리셋", title: "Flexoki 프리셋 추가", done: 0, total: 5, blockedBy: [132], blocking: [139, 138, 137] },
+      { n: 135, ms: "v1.1.0", short: "Tokyo Night 프리셋", title: "Tokyo Night 프리셋 추가", done: 0, total: 5, blockedBy: [132], blocking: [139, 138, 137] },
+      { n: 136, ms: "v1.1.0", short: "Kanagawa 프리셋", title: "Kanagawa 프리셋 추가", done: 0, total: 5, blockedBy: [132], blocking: [139, 138, 137] },
+      { n: 137, ms: "v1.1.0", short: "접근성·대비 검증", title: "접근성 및 대비 검증 구현", done: 0, total: 7, blockedBy: [134, 128, 136, 132, 135, 131, 133], blocking: [139, 138], note: "#131·#132·프리셋 4종 다음. #138·#139를 연다." },
+      { n: 138, ms: "v1.1.0", short: "마이그레이션·회귀·시각 테스트", title: "마이그레이션, 회귀 및 시각적 테스트 구현", done: 0, total: 7, blockedBy: [132, 134, 129, 131, 137, 133, 136, 130, 135], blocking: [], note: "테마 체인의 테스트 종료점. #137·#139와 함께 마무리된다." },
+      { n: 139, ms: "v1.1.0", short: "사용자 문서·라이선스 갱신", title: "사용자 문서 및 라이선스 고지 갱신", done: 0, total: 6, blockedBy: [134, 136, 133, 137, 132, 135, 131], blocking: [144], note: "#131·#132·프리셋 4종·#137 다음. #144를 연다." },
+      { n: 142, ms: "v1.1.0", short: "라이선스·출처 페이지", title: "인증 없이 열리는 라이선스·출처 페이지와 프로젝트·프론트엔드 라이브러리 고지를 만든다", done: 0, total: 6, blockedBy: [], blocking: [144, 143], note: "라이선스 페이지 체인 시작. #142 → #143 → #144 → #42." },
+      { n: 143, ms: "v1.1.0", short: "서버 런타임 라이선스 고지", title: "서버 런타임 라이브러리 고지를 라이선스 페이지에 추가한다", done: 0, total: 5, blockedBy: [142], blocking: [144], note: "#142 다음. #144를 연다." },
+      { n: 144, ms: "v1.1.0", short: "내장 스킴·캐릭터 고지", title: "라이선스 페이지에 내장 컬러 스킴·번들 캐릭터·업스트림 고지를 추가한다", done: 0, total: 5, blockedBy: [143, 139, 142], blocking: [42], note: "#139·#142·#143 체인 합류. #42를 막는다." },
+      { n: 151, ms: "v1.2.0", short: "Agentic Task 자율 실행", title: "사용자 작업(Agentic Task) 자율 실행", done: 0, total: 0, blockedBy: [], blocking: [42], note: "Agentic Task epic. 수용 기준 체크박스 없음. v1.1.0 #42를 막는다." },
+      { n: 152, ms: "v1.2.0", short: "durable 우선순위 scheduler", title: "durable 우선순위 scheduler 기반 (선행 prefactor)", done: 0, total: 5, blockedBy: [], blocking: [154], note: "선행 없는 prefactor. #154를 연다." },
+      { n: 153, ms: "v1.2.0", short: "작업 정의·버전·관리 화면", title: "작업 정의·버전·관리 화면", done: 0, total: 5, blockedBy: [], blocking: [161, 159, 154], note: "선행 없는 작업 정의·관리 화면. #154·#159·#161을 연다." },
+      { n: 154, ms: "v1.2.0", short: "수동 실행·읽기 도구 루프", title: "수동 실행과 읽기 도구 루프 (tracer bullet)", done: 0, total: 6, blockedBy: [152, 153], blocking: [194, 165, 164, 163, 162, 160, 157, 156, 155], note: "tracer bullet. #152·#153 다음. 이후 v1.2.0 대부분을 연다." },
+      { n: 155, ms: "v1.2.0", short: "체크포인트·재개·재시도", title: "체크포인트·재개·재시도와 실행 제어", done: 0, total: 5, blockedBy: [154], blocking: [160, 158] },
+      { n: 156, ms: "v1.2.0", short: "보고 정책·알림 등급", title: "보고 정책과 알림 등급·방해 금지", done: 0, total: 4, blockedBy: [154], blocking: [] },
+      { n: 157, ms: "v1.2.0", short: "auto-permission tier 3", title: "LLM auto-permission tier 3와 ESCALATE/backstop", done: 0, total: 6, blockedBy: [154], blocking: [164, 158] },
+      { n: 158, ms: "v1.2.0", short: "일회성 승인·재개", title: "일회성 승인과 체크포인트 재개", done: 0, total: 6, blockedBy: [157, 155], blocking: [] },
+      { n: 159, ms: "v1.2.0", short: "채팅으로 작업 생성", title: "채팅으로 작업 생성", done: 0, total: 4, blockedBy: [153], blocking: [161, 160] },
+      { n: 160, ms: "v1.2.0", short: "채팅으로 작업 상태 확인", title: "채팅으로 작업 상태 확인·수정·조정", done: 0, total: 3, blockedBy: [155, 154, 159], blocking: [] },
+      { n: 161, ms: "v1.2.0", short: "템플릿", title: "템플릿", done: 0, total: 3, blockedBy: [159, 153], blocking: [] },
+      { n: 162, ms: "v1.2.0", short: "스케줄 트리거·반복", title: "스케줄 트리거와 반복 의무형", done: 0, total: 4, blockedBy: [154], blocking: [] },
+      { n: 163, ms: "v1.2.0", short: "이벤트 트리거", title: "이벤트 트리거", done: 0, total: 3, blockedBy: [154], blocking: [] },
+      { n: 164, ms: "v1.2.0", short: "예산·자동 일시정지", title: "예산과 자동 일시정지", done: 0, total: 3, blockedBy: [157, 154], blocking: [] },
+      { n: 165, ms: "v1.2.0", short: "작업 공간·장기기억", title: "작업 공간·마일스톤·장기기억", done: 0, total: 4, blockedBy: [154], blocking: [] },
+      { n: 185, ms: "v1.0.0", short: "Design TODO", title: "Design TODO", done: 8, total: 33, blockedBy: [], blocking: [], note: "디자인 TODO 목록. 수용 기준 8/33. 선행·후속 없음." },
+      { n: 193, ms: "v1.0.0", short: "스트림별 컨텍스트 내보내기", title: "디버그를 위해 설정 화면에서 스트림별 콘텍스트를 내보낸다", done: 0, total: 19, blockedBy: [], blocking: [], note: "상위 이슈. #195·#196은 종료, #197~#200이 남았다." },
+      { n: 194, ms: "v1.2.0", short: "작업 스트림 컨텍스트 내보내기", title: "자율 작업 실행 스트림의 콘텍스트를 내보낸다", done: 0, total: 6, blockedBy: [154], blocking: [], note: "#154 다음. 자율 작업 실행 스트림 콘텍스트 내보내기." },
+      { n: 197, ms: "v1.0.0", short: "캡처 설정·보존·전체 삭제", title: "캡처 설정·보존 기간·저장량·전체 삭제를 설정 화면에서 다룬다", done: 0, total: 8, blockedBy: [], blocking: [], note: "선행 없음. #195 종료로 열림." },
+      { n: 198, ms: "v1.0.0", short: "삭제 시 캡처도 삭제", title: "대화·메시지·기억이 삭제되면 캡처도 삭제된다", done: 0, total: 6, blockedBy: [], blocking: [], note: "선행 없음. #195 종료로 열림." },
+      { n: 199, ms: "v1.0.0", short: "내보내기 캐시 금지·감사", title: "내보내기 응답을 캐시하지 않고 감사 기록을 남긴다", done: 0, total: 5, blockedBy: [], blocking: [], note: "선행 없음. #195 종료로 열림." },
+      { n: 200, ms: "v1.0.0", short: "크기 한도·미캡처 사유", title: "크기 한도와 캡처되지 않은 이유를 표시한다", done: 0, total: 7, blockedBy: [], blocking: [], note: "선행 없음. #195 종료로 열림." },
+      { n: 221, ms: "v1.0.0", short: "설정·앱 셸 타임존 연결", title: "서버 설정 화면과 앱 셸에 타임존을 연결한다", done: 0, total: 7, blockedBy: [], blocking: [222], note: "선행 없음. #222를 연다." },
+      { n: 222, ms: "v1.0.0", short: "웹 시각 표시 서버 타임존", title: "웹 화면의 시각 표시를 서버 타임존으로 바꾼다", done: 0, total: 5, blockedBy: [221], blocking: [223] },
+      { n: 223, ms: "v1.0.0", short: "이력 날짜 그룹·필터 TZ", title: "대화 이력 날짜 그룹과 기간 필터를 서버 타임존 경계로 바꾼다", done: 0, total: 8, blockedBy: [222], blocking: [] },
+      { n: 224, ms: "v1.0.0", short: "시계·달력 MCP 시간대", title: "번들 시계·달력 MCP 기본 시간대를 서비스 타임존으로 연결한다", done: 0, total: 6, blockedBy: [], blocking: [], note: "선행 없음." },
+      { n: 225, ms: "v1.0.0", short: "일정 MCP 시간대", title: "번들 일정 MCP에 기본 시간대와 timezone 생략을 지원한다", done: 0, total: 7, blockedBy: [], blocking: [], note: "선행 없음." },
+      { n: 226, ms: "v1.0.0", short: "방해 금지 시간 타임존", title: "알림 방해 금지 시간을 서비스 타임존으로 평가한다", done: 0, total: 6, blockedBy: [], blocking: [], note: "선행 없음." },
+      { n: 229, ms: "v1.1.0", short: "UI 언어 설정 기반", title: "UI 언어 설정 기반과 운영 중 서버 설정 전환", done: 0, total: 9, blockedBy: [], blocking: [238, 237, 236, 235, 234, 233, 232, 231, 230], note: "선행 없음. #230~#238을 연다." },
+      { n: 230, ms: "v1.1.0", short: "초기 설정·인증 다국어", title: "초기 설정·인증 화면 다국어와 브라우저 로케일 기본값", done: 0, total: 7, blockedBy: [229], blocking: [239] },
+      { n: 231, ms: "v1.1.0", short: "앱 셸·공통 UI 다국어", title: "앱 셸·설정 허브·공통 UI 다국어", done: 0, total: 5, blockedBy: [229], blocking: [239] },
+      { n: 232, ms: "v1.1.0", short: "대화·이력 다국어", title: "대화·이력 화면과 첨부·도구 오류 메시지 다국어", done: 0, total: 6, blockedBy: [229], blocking: [239] },
+      { n: 233, ms: "v1.1.0", short: "인박스·알림 다국어", title: "인박스·알림 화면과 알림 API 메시지 다국어", done: 0, total: 5, blockedBy: [229], blocking: [239] },
+      { n: 234, ms: "v1.1.0", short: "기억·지식 다국어", title: "기억·지식 화면과 관련 서버 메시지 다국어", done: 0, total: 4, blockedBy: [229], blocking: [239] },
+      { n: 235, ms: "v1.1.0", short: "캐릭터 설정 다국어", title: "캐릭터 설정 화면과 캐릭터·성격 API 메시지 다국어", done: 0, total: 4, blockedBy: [229], blocking: [239] },
+      { n: 236, ms: "v1.1.0", short: "음성·감정 다국어", title: "음성·감정·아바타 화면과 음성 API 메시지 다국어", done: 0, total: 4, blockedBy: [229], blocking: [239] },
+      { n: 237, ms: "v1.1.0", short: "Provider·보안 다국어", title: "Provider·화면 설정·보안 화면과 Provider API 메시지 다국어", done: 0, total: 4, blockedBy: [229], blocking: [239] },
+      { n: 238, ms: "v1.1.0", short: "연동·MCP 다국어", title: "연동·MCP 화면과 연동·메일 API 메시지, 번들 통합 라벨 다국어", done: 0, total: 4, blockedBy: [229], blocking: [239] },
+      { n: 239, ms: "v1.1.0", short: "5개 언어 통합 점검", title: "5개 언어 통합 점검과 누락 제거", done: 0, total: 5, blockedBy: [235, 238, 231, 230, 236, 232, 237, 233, 234], blocking: [], note: "#230~#238 다음. 5개 언어 통합 점검." }
+    ],
+    refs: {
+      "4": { title: "연결된 소유자가 OIDC로 로그인한다", milestone: null }
+    },
+    closed: [
+      [21, "푸시 실패를 독립 알림 채널로 전달한다", "12-27 02:01"],
+      [30, "전문 역할이 안전하게 작업을 양보하고 재개한다", "12-26 15:12"],
+      [31, "사용자 설정에 맞춰 브리핑과 능동 메시지를 보낸다", "12-26 21:29"],
+      [33, "첨부 문서와 이미지를 대화에서 분석한다", "12-26 02:57"],
+      [34, "명시적으로 켠 카메라·화면 공유에서 필요한 프레임만 분석한다", "12-26 18:11"],
+      [45, "공유 정보와 캐릭터별 경험을 나누어 조회하고 관리한다", "12-25 16:48"],
+      [46, "감정 상태로 캐릭터 발화 계획을 만들고 미리 듣는다", "12-26 00:43"],
+      [48, "표현 손실을 표시하고 설정된 음성이나 텍스트로 대체한다", "12-26 05:29"],
+      [49, "대화 음성과 Live2D를 같은 구절 계획으로 재생하고 중단한다", "12-26 22:41"],
+      [50, "모든 기기에서 캐릭터 묶음을 원자적으로 전환한다", "12-27 01:06"],
+      [58, "단일 MCP 관리자와 widget capability를 구현한다", "12-24 20:52"],
+      [59, "structured 응답과 위젯 엔진을 구현한다", "12-25 07:06"],
+      [60, "데이터소스별 독립 MCP 어댑터를 구현한다", "12-25 03:04"],
+      [83, "화면 설정에서 내장 레이아웃 프리셋을 선택한다", "12-24 22:27"],
+      [84, "Catppuccin 컬러 스킨을 선택해 앱 전체에 적용한다", "12-24 22:27"],
+      [85, "커스텀 컬러 스킨을 추가·편집·삭제하고 선택한다", "12-24 22:27"],
+      [92, "메일 계정·화이트리스트·용도 정책 저장과 관리", "12-24 17:25"],
+      [93, "비동기 메일 송수신 라이브러리 (SMTP/IMAP, 계정 모드 3종)", "12-25 21:41"],
+      [94, "메일 MCP 읽기 도구와 STDIO·Streamable HTTP 전송", "12-26 07:33"],
+      [95, "메일 MCP 발송 도구와 계정별 R/W·보안 정책 강제", "12-26 19:14"],
+      [96, "사이드채널 알림용 메일 송신 전용 경로", "12-26 19:37"],
+      [98, "MCP 입력 데이터를 디시전 모델로 필터링하는 프로바이더 어댑터 계층을 구현한다", "12-25 00:23"],
+      [103, "SQLAlchemy 2.x 전면 도입, 비동기 Alembic 마이그레이션, raw SQL 금지", "12-24 16:06"],
+      [105, "공용 요청 큐 패키지 추출: 동시성·버퍼 상한과 REQUEST_QUEUE_FULL", "12-24 20:55"],
+      [106, "디시전 프로바이더를 공용 요청 큐로 전환하고 REQUEST_QUEUE_FULL로 통일한다", "12-24 20:55"],
+      [107, "OpenAI-compatible LLM·Embedding 프로바이더에 공용 요청 큐를 적용한다", "12-24 20:55"],
+      [108, "프로바이더별 큐 설정을 외부화해 무중단 조정하고 큐 메트릭을 노출한다", "12-24 20:55"],
+      [112, "번들 MCP 개념과 목록을 ADR로 확정한다", "12-25 07:09"],
+      [113, "달력 MCP를 번들 MCP로 구현한다", "12-26 05:30"],
+      [114, "시계 MCP를 번들 MCP로 구현한다", "12-26 05:30"],
+      [115, "일정 MCP를 번들 MCP로 구현한다", "12-26 05:30"],
+      [120, "초기 설정에서 소유자·서버·Provider를 구성하고 설치용 YAML을 생성한다", "12-25 16:45"],
+      [121, "설치용 YAML로 서버를 기동한다", "12-25 16:45"],
+      [122, ".env와 설정 파일 위치 외 환경변수 사용을 서비스에서 전부 제거한다", "12-25 16:45"],
+      [168, "채팅 tool 실행 루프를 도구 정책·위젯 렌더 경로에 연결한다", "12-25 06:55"],
+      [169, "Main 채팅이 읽기 전용 MCP 도구 하나를 실행하고 최종 답변한다 (tracer bullet)", "12-25 06:55"],
+      [176, "tool 실행 실패·한도·취소·임시 대화 경계를 처리한다", "12-25 06:55"],
+      [177, "widget.render 도구 결과를 위젯 part로 저장·전송·재생한다", "12-25 06:55"],
+      [195, "대화 콘텍스트를 캡처해 설정 화면에서 내보낸다", "12-26 22:41"],
+      [196, "콘텍스트를 본문 가림으로 내보낸다", "12-27 00:41"],
+      [219, "초기 설정 시간대 기본값을 브라우저 시스템 타임존으로 채운다", "12-26 07:52"],
+      [220, "서버 타임존 저장·해석기·조회/변경 API를 만든다", "12-27 00:37"],
+      [255, "fix(persistence): 채팅 워커 PostgreSQL advisory lock 누수로 인한 chat_worker_lock_unavailable 반복 경고", "12-26 23:23"]
+    ]
+  };
+
+  const REPO = "https://github.com/CultrCamp/PDA/issues/";
+  const NS = "http://www.w3.org/2000/svg";
+  const NODE_W = 250, NODE_H = 72, GAP_Y = 14, COL_W = 306, PAD = 28;
+  const MS_ORDER = ["v1.0.0", "v1.1.0", "v1.2.0"];
+  const STATUS_LABEL = { ready: "시작 가능", closing: "마감 대기", blocked: "차단" };
+  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const nodes = DATA.nodes.slice().sort((a, b) => a.n - b.n);
+  const byN = new Map(nodes.map(n => [n.n, n]));
+  const refs = DATA.refs || {};
+  const MS = DATA.milestones;
+
+  let currentMs = "v1.0.0";
+  let selected = null;
+  let filter = "all";
+  let query = "";
+  let sortMode = "number";
+
+  function viewNodes() { return currentMs === "all" ? nodes : nodes.filter(n => n.ms === currentMs); }
+  function viewSet() { return new Set(viewNodes().map(n => n.n)); }
+
+  function statusOf(n) {
+    if (n.blockedBy.length === 0) return (n.total > 0 && n.done === n.total) ? "closing" : "ready";
+    return "blocked";
+  }
+  function inBlockersOf(n, vs) { return n.blockedBy.filter(b => vs.has(b)); }
+  function inBlockingOf(n, vs) { return n.blocking.filter(b => vs.has(b)); }
+  function outBlockersOf(n, vs) { return n.blockedBy.filter(b => !vs.has(b)); }
+  function outBlockingOf(n, vs) { return n.blocking.filter(b => !vs.has(b)); }
+
+  /* ---------- tiny DOM helpers ---------- */
+  function el(tag, attrs, ...children) {
+    const e = document.createElement(tag);
+    if (attrs) for (const k in attrs) {
+      const v = attrs[k];
+      if (v == null) continue;
+      if (k === "class") e.className = v;
+      else if (k === "text") e.textContent = v;
+      else e.setAttribute(k, v);
+    }
+    for (const c of children) {
+      if (c == null) continue;
+      e.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return e;
+  }
+  function svgEl(tag, attrs) {
+    const e = document.createElementNS(NS, tag);
+    if (attrs) for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+  function issueUrl(n) { return REPO + n; }
+  function msColor(ms) { return (MS[ms] && MS[ms].color) || "#475569"; }
+
+  /* ---------- header stats ---------- */
+  function renderStats() {
+    const ul = document.getElementById("stats");
+    ul.replaceChildren();
+    for (const m of MS_ORDER) {
+      const info = MS[m];
+      const li = el("li", { class: "st-ms", style: "border-top:3px solid " + info.color },
+        el("span", { class: "st-ms", text: m }),
+        el("b", { text: String(info.open) }),
+        el("span", { text: "열림 · 완료 " + info.closed }));
+      ul.appendChild(li);
+    }
+    const totalOpen = nodes.length;
+    const totalReady = nodes.filter(n => n.blockedBy.length === 0).length;
+    ul.appendChild(el("li", {}, el("b", { text: String(totalOpen) }), el("span", { text: "전체 열린 이슈" })));
+    ul.appendChild(el("li", {}, el("b", { text: String(totalReady) }), el("span", { text: "지금 시작 가능" })));
+  }
+
+  /* ---------- legend ---------- */
+  function renderLegend() {
+    const box = document.getElementById("legend");
+    box.replaceChildren();
+    for (const m of MS_ORDER) {
+      const lg = el("span", { class: "lg" });
+      lg.appendChild(el("span", { class: "swatch", style: "background:" + MS[m].color }));
+      lg.appendChild(document.createTextNode(m));
+      box.appendChild(lg);
+    }
+    const extra = [
+      ["box-swatch", "시작 가능"],
+      ["box-swatch gray", "차단"],
+      ["box-swatch red", "외부 blocker 있음"]
+    ];
+    for (const [cls, label] of extra) {
+      const lg = el("span", { class: "lg" });
+      lg.appendChild(el("span", { class: cls }));
+      lg.appendChild(document.createTextNode(label));
+      box.appendChild(lg);
+    }
+    const lg = el("span", { class: "lg" });
+    lg.appendChild(document.createTextNode("아래 막대 = 수용 기준 체크 · 화살표 = 선행 → 후속"));
+    box.appendChild(lg);
+  }
+
+  /* ---------- milestone tabs ---------- */
+  function renderTabs() {
+    const box = document.getElementById("mstabs");
+    box.replaceChildren();
+    const items = [{ id: "all", label: "전체", count: nodes.length, color: null }];
+    for (const m of MS_ORDER) items.push({ id: m, label: m, count: MS[m].open, color: MS[m].color });
+    for (const it of items) {
+      const b = el("button", { class: "mstab", type: "button", "aria-pressed": currentMs === it.id ? "true" : "false" });
+      if (it.color) b.appendChild(el("span", { class: "dot", style: "background:" + it.color }));
+      b.appendChild(document.createTextNode(it.label));
+      b.appendChild(el("span", { class: "cnt", text: String(it.count) }));
+      b.addEventListener("click", () => switchMs(it.id));
+      box.appendChild(b);
+    }
+  }
+
+  /* ---------- layout ---------- */
+  function wrapShort(text, max) {
+    max = max || 15;
+    if (text.length <= max) return [text];
+    const mid = Math.ceil(text.length / 2);
+    let best = -1;
+    for (let i = 1; i < text.length - 1; i++) {
+      const ch = text[i];
+      if (ch === "·" || ch === " " || ch === "→") {
+        if (best < 0 || Math.abs(i + 1 - mid) < Math.abs(best + 1 - mid)) best = i;
+      }
+    }
+    if (best > 0) {
+      const a = text.slice(0, best + 1).trim();
+      const b = text.slice(best + 1).trim();
+      if (a && b && a.length <= max + 2 && b.length <= max + 2) return [a, b];
+    }
+    return [text.slice(0, max), text.slice(max)];
+  }
+
+  function computeLayout(list) {
+    const set = new Set(list.map(n => n.n));
+    const memo = new Map();
+    function layerOf(n) {
+      if (memo.has(n)) return memo.get(n);
+      let l = 0;
+      for (const b of byN.get(n).blockedBy) {
+        if (set.has(b)) l = Math.max(l, layerOf(b) + 1);
+      }
+      memo.set(n, l);
+      return l;
+    }
+    list.forEach(n => layerOf(n.n));
+    const maxL = Math.max.apply(null, list.map(n => memo.get(n.n)));
+    const layers = Array.from({ length: maxL + 1 }, () => []);
+    list.forEach(n => layers[memo.get(n.n)].push(n.n));
+
+    const base = n => [MS_ORDER.indexOf(byN.get(n).ms), n];
+    layers.forEach(arr => arr.sort((a, b) => {
+      const A = base(a), B = base(b);
+      return A[0] - B[0] || A[1] - B[1];
+    }));
+
+    const idx = new Map();
+    const sync = () => layers.forEach(arr => arr.forEach((n, i) => idx.set(n, i)));
+    sync();
+    const avg = arr => arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 1e9;
+
+    for (let it = 0; it < 5; it++) {
+      for (let l = 1; l < layers.length; l++) {
+        layers[l].sort((a, b) => {
+          const pa = byN.get(a).blockedBy.filter(x => set.has(x)).map(x => idx.get(x));
+          const pb = byN.get(b).blockedBy.filter(x => set.has(x)).map(x => idx.get(x));
+          return avg(pa) - avg(pb) || idx.get(a) - idx.get(b);
+        });
+        layers[l].forEach((n, i) => idx.set(n, i));
+      }
+      for (let l = layers.length - 2; l >= 0; l--) {
+        layers[l].sort((a, b) => {
+          const sa = byN.get(a).blocking.filter(x => set.has(x)).map(x => idx.get(x));
+          const sb = byN.get(b).blocking.filter(x => set.has(x)).map(x => idx.get(x));
+          return avg(sa) - avg(sb) || idx.get(a) - idx.get(b);
+        });
+        layers[l].forEach((n, i) => idx.set(n, i));
+      }
+    }
+
+    const colHeights = layers.map(arr => arr.length * (NODE_H + GAP_Y) - GAP_Y);
+    const maxH = Math.max.apply(null, colHeights);
+    const W = PAD * 2 + maxL * COL_W + NODE_W;
+    const H = PAD * 2 + maxH;
+    const pos = new Map();
+    layers.forEach((arr, l) => {
+      const x = PAD + l * COL_W;
+      const offset = PAD + (maxH - colHeights[l]) / 2;
+      arr.forEach((n, i) => pos.set(n, { x: x, y: offset + i * (NODE_H + GAP_Y) }));
+    });
+    return { layers: layers, pos: pos, W: W, H: H };
+  }
+
+  /* ---------- graph ---------- */
+  const svg = document.getElementById("graph");
+  const nodeEls = new Map();
+  const edgeEls = [];
+  let viewport = null;
+  let view = { k: 1, x: 0, y: 0 };
+  let W = 0, H = 0;
+
+  function fitSvg() {
+    const card = document.querySelector(".graph-card");
+    const avail = Math.max(320, card.clientWidth - 2);
+    const fit = Math.min(1, avail / W);
+    const scale = Math.max(fit, 0.75);
+    svg.style.width = Math.round(W * scale) + "px";
+    svg.style.height = Math.round(H * scale) + "px";
+  }
+
+  function buildGraph() {
+    const list = viewNodes();
+    const set = new Set(list.map(n => n.n));
+    const layout = computeLayout(list);
+    W = layout.W; H = layout.H;
+    svg.replaceChildren();
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    nodeEls.clear();
+    edgeEls.length = 0;
+
+    const defs = svgEl("defs");
+    for (const [id, color] of [["arrow", "#94a3b8"], ["arrowHot", "#0f172a"]]) {
+      const marker = svgEl("marker", { id: id, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" });
+      marker.appendChild(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: color }));
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    viewport = svgEl("g", { id: "viewport" });
+    svg.appendChild(viewport);
+    const edgeLayer = svgEl("g", { id: "edges" });
+    const nodeLayer = svgEl("g", { id: "nodes" });
+    viewport.appendChild(edgeLayer);
+    viewport.appendChild(nodeLayer);
+
+    for (const n of list) {
+      for (const b of n.blockedBy) {
+        if (!set.has(b)) continue;
+        const p = layout.pos.get(b), c = layout.pos.get(n.n);
+        const sx = p.x + NODE_W, sy = p.y + NODE_H / 2;
+        const ex = c.x, ey = c.y + NODE_H / 2;
+        const dx = Math.max(36, (ex - sx) * 0.5);
+        const d = "M " + sx + " " + sy + " C " + (sx + dx) + " " + sy + ", " + (ex - dx) + " " + ey + ", " + ex + " " + ey;
+        const path = svgEl("path", { class: "edge", d: d, "marker-end": "url(#arrow)" });
+        edgeLayer.appendChild(path);
+        edgeEls.push({ from: b, to: n.n, el: path });
+      }
+    }
+
+    for (const n of list) {
+      const p = layout.pos.get(n.n);
+      const g = buildNode(n, p.x, p.y);
+      nodeLayer.appendChild(g);
+      nodeEls.set(n.n, g);
+    }
+
+    view = { k: 1, x: 0, y: 0 };
+    applyView();
+    fitSvg();
+  }
+
+  function buildNode(n, x, y) {
+    const color = msColor(n.ms);
+    const st = statusOf(n);
+    const vs = viewSet();
+    const out = outBlockersOf(n, vs);
+
+    const g = svgEl("g", { class: "node" + (st === "ready" ? " ready" : "") + (out.length ? " ext" : ""), transform: "translate(" + x + " " + y + ")", tabindex: "0", role: "button" });
+    g.setAttribute("aria-label", "#" + n.n + " " + n.title + " — " + STATUS_LABEL[st] + " · " + n.ms);
+
+    g.appendChild(svgEl("rect", { class: "node-box", x: 0, y: 0, width: NODE_W, height: NODE_H, rx: 12 }));
+    g.appendChild(svgEl("rect", { x: 0, y: 10, width: 5, height: NODE_H - 20, rx: 2.5, fill: color }));
+
+    const num = svgEl("text", { class: "node-num", x: 16, y: 21 });
+    num.textContent = "#" + n.n;
+    g.appendChild(num);
+
+    const stEl = svgEl("text", { class: "node-status " + (out.length ? "st-ext" : "st-" + st), x: NODE_W - 14, y: 21, "text-anchor": "end" });
+    stEl.textContent = out.length ? STATUS_LABEL[st] + " · 외부 " + out.length : STATUS_LABEL[st];
+    g.appendChild(stEl);
+
+    wrapShort(n.short, 15).slice(0, 2).forEach((line, i) => {
+      const t = svgEl("text", { class: "node-title", x: 16, y: 41 + i * 15 });
+      t.textContent = line;
+      g.appendChild(t);
+    });
+
+    const barW = NODE_W - 32;
+    g.appendChild(svgEl("rect", { class: "node-bar-bg", x: 16, y: NODE_H - 12, width: barW, height: 4, rx: 2 }));
+    if (n.total > 0 && n.done > 0) {
+      const frac = Math.max(0, Math.min(1, n.done / n.total));
+      g.appendChild(svgEl("rect", { x: 16, y: NODE_H - 12, width: Math.max(2, barW * frac), height: 4, rx: 2, fill: color }));
+    }
+
+    const title = svgEl("title");
+    title.textContent = "#" + n.n + " " + n.title + " — 수용 기준 " + n.done + "/" + n.total + " · " + n.ms;
+    g.appendChild(title);
+
+    g.addEventListener("click", ev => { ev.stopPropagation(); selectNode(n.n, false); });
+    g.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectNode(n.n, false); }
+    });
+    g.addEventListener("pointerenter", () => setHover(n.n));
+    g.addEventListener("pointerleave", () => clearHover());
+
+    return g;
+  }
+
+  /* ---------- view / pan / zoom ---------- */
+  function applyView() {
+    if (!viewport) return;
+    viewport.setAttribute("transform", "translate(" + view.x + " " + view.y + ") scale(" + view.k + ")");
+  }
+  function clientToViewBox(evt) {
+    const pt = svg.createSVGPoint();
+    pt.x = evt.clientX; pt.y = evt.clientY;
+    const ctm = svg.getScreenCTM();
+    return ctm ? pt.matrixTransform(ctm.inverse()) : { x: 0, y: 0 };
+  }
+  function zoomAt(p, factor) {
+    const k2 = Math.min(3, Math.max(0.5, view.k * factor));
+    const ratio = k2 / view.k;
+    view.x = p.x - (p.x - view.x) * ratio;
+    view.y = p.y - (p.y - view.y) * ratio;
+    view.k = k2;
+    applyView();
+  }
+
+  function bindPanZoom() {
+    svg.addEventListener("wheel", ev => {
+      ev.preventDefault();
+      zoomAt(clientToViewBox(ev), Math.exp(-ev.deltaY * 0.0015));
+    }, { passive: false });
+
+    let drag = null;
+    svg.addEventListener("pointerdown", ev => {
+      if (ev.target.closest && ev.target.closest(".node")) return;
+      if (ev.button !== 0) return;
+      drag = { id: ev.pointerId, start: clientToViewBox(ev), view0: { x: view.x, y: view.y }, moved: 0 };
+      svg.classList.add("dragging");
+      try { svg.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    svg.addEventListener("pointermove", ev => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      const p = clientToViewBox(ev);
+      const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
+      view.x = drag.view0.x + dx;
+      view.y = drag.view0.y + dy;
+      applyView();
+    });
+    const end = ev => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      drag = null;
+      svg.classList.remove("dragging");
+      if (moved < 5) selectNode(null, false);
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+
+    document.getElementById("zoomIn").addEventListener("click", () => zoomAt({ x: W / 2, y: H / 2 }, 1.25));
+    document.getElementById("zoomOut").addEventListener("click", () => zoomAt({ x: W / 2, y: H / 2 }, 0.8));
+    document.getElementById("zoomReset").addEventListener("click", () => { view = { k: 1, x: 0, y: 0 }; applyView(); });
+
+    let raf = null;
+    window.addEventListener("resize", () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => { if (W) fitSvg(); });
+    });
+  }
+
+  /* ---------- state & highlighting ---------- */
+  const FILTERS = [
+    { id: "all", label: "전체", test: () => true },
+    { id: "ready", label: "시작 가능", test: n => n.blockedBy.length === 0 },
+    { id: "blocked", label: "차단", test: n => n.blockedBy.length > 0 },
+    { id: "external", label: "외부 blocker", test: n => n.blockedBy.some(b => !viewSet().has(b)) }
+  ];
+
+  function relatedSet(n) {
+    const vs = viewSet();
+    const anc = new Set(), desc = new Set();
+    let stack = [n];
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const b of byN.get(cur).blockedBy) {
+        if (vs.has(b) && !anc.has(b)) { anc.add(b); stack.push(b); }
+      }
+    }
+    stack = [n];
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const b of byN.get(cur).blocking) {
+        if (vs.has(b) && !desc.has(b)) { desc.add(b); stack.push(b); }
+      }
+    }
+    return { anc: anc, desc: desc };
+  }
+
+  function matchesFilter(n) {
+    const f = FILTERS.find(x => x.id === filter) || FILTERS[0];
+    return f.test(n);
+  }
+
+  function applyState() {
+    const q = query.trim().toLowerCase();
+    const hotNodes = new Set();
+    let dimActive = false;
+
+    if (q) {
+      dimActive = true;
+      for (const n of viewNodes()) {
+        const hay = ("#" + n.n + " " + n.title + " " + n.short).toLowerCase();
+        if (hay.indexOf(q) !== -1) hotNodes.add(n.n);
+      }
+    } else if (selected != null) {
+      dimActive = true;
+      hotNodes.add(selected);
+      const r = relatedSet(selected);
+      r.anc.forEach(x => hotNodes.add(x));
+      r.desc.forEach(x => hotNodes.add(x));
+    } else if (filter !== "all") {
+      dimActive = true;
+      for (const n of viewNodes()) if (matchesFilter(n)) hotNodes.add(n.n);
+    }
+
+    for (const [n, g] of nodeEls) {
+      g.classList.toggle("dim", dimActive && !hotNodes.has(n));
+      g.classList.toggle("hot", dimActive && hotNodes.has(n) && n !== selected);
+      g.classList.toggle("sel", n === selected);
+    }
+    for (const e of edgeEls) {
+      const both = hotNodes.has(e.from) && hotNodes.has(e.to);
+      e.el.classList.toggle("dim", dimActive && !both);
+      e.el.classList.toggle("hot", dimActive && both);
+      e.el.setAttribute("marker-end", dimActive && both ? "url(#arrowHot)" : "url(#arrow)");
+    }
+
+    for (const tr of document.querySelectorAll("#issue-rows tr")) {
+      tr.classList.toggle("sel", Number(tr.dataset.n) === selected);
+    }
+    renderDetail();
+  }
+
+  function setHover(n) {
+    clearHover();
+    if (n == null || selected != null || query.trim()) return;
+    const r = relatedSet(n);
+    const set = new Set([n]);
+    r.anc.forEach(x => set.add(x));
+    r.desc.forEach(x => set.add(x));
+    for (const [k, g] of nodeEls) if (set.has(k)) g.classList.add("hov");
+    for (const e of edgeEls) {
+      if (set.has(e.from) && set.has(e.to)) {
+        e.el.classList.add("hov");
+        e.el.setAttribute("marker-end", "url(#arrowHot)");
+      }
+    }
+  }
+  function clearHover() {
+    for (const [, g] of nodeEls) g.classList.remove("hov");
+    for (const e of edgeEls) {
+      if (e.el.classList.contains("hov")) {
+        e.el.classList.remove("hov");
+        e.el.setAttribute("marker-end", e.el.classList.contains("hot") ? "url(#arrowHot)" : "url(#arrow)");
+      }
+    }
+  }
+
+  function selectNode(n, scroll) {
+    if (n != null && !viewSet().has(n)) return;
+    selected = n;
+    if (n != null) {
+      filter = "all";
+      query = "";
+      document.getElementById("search").value = "";
+      renderFilters();
+    }
+    applyState();
+    if (scroll && n != null) {
+      document.getElementById("graph-section").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+    }
+  }
+
+  function gotoNode(n) {
+    const node = byN.get(n);
+    if (!node) return;
+    if (currentMs !== "all" && node.ms !== currentMs) {
+      currentMs = node.ms;
+      selected = null;
+      filter = "all";
+      query = "";
+      document.getElementById("search").value = "";
+      buildGraph();
+      renderTabs();
+      renderFilters();
+      renderTable();
+    }
+    selectNode(n, true);
+  }
+
+  function switchMs(ms) {
+    if (currentMs === ms) return;
+    currentMs = ms;
+    selected = null;
+    filter = "all";
+    query = "";
+    document.getElementById("search").value = "";
+    buildGraph();
+    renderTabs();
+    renderFilters();
+    renderTable();
+    renderDetail();
+    applyState();
+  }
+
+  /* ---------- detail panel ---------- */
+  function nodeButton(n) {
+    const node = byN.get(n);
+    const b = el("button", { class: "link-item", type: "button", title: node.title });
+    b.appendChild(el("span", { class: "dot", style: "background:" + msColor(node.ms) }));
+    b.appendChild(el("span", { class: "lnum", text: "#" + n }));
+    b.appendChild(el("span", { class: "ltitle", text: node.short }));
+    const st = statusOf(node);
+    if (st === "ready") b.appendChild(el("span", { class: "lms", text: "시작 가능" }));
+    else if (st === "closing") b.appendChild(el("span", { class: "lms", text: "마감 대기" }));
+    b.addEventListener("click", () => selectNode(n, false));
+    return b;
+  }
+
+  function otherMsButton(n) {
+    const node = byN.get(n);
+    const b = el("button", { class: "link-item", type: "button", title: node.title });
+    b.appendChild(el("span", { class: "lnum", text: "#" + n }));
+    b.appendChild(el("span", { class: "ltitle", text: node.short }));
+    b.appendChild(el("span", { class: "lms ms", style: "--c:" + msColor(node.ms), text: node.ms }));
+    b.addEventListener("click", () => gotoNode(n));
+    return b;
+  }
+
+  function refLink(n) {
+    const info = refs[String(n)] || { title: "이슈 #" + n, milestone: null };
+    const a = el("a", { class: "link-item ext", href: issueUrl(n), target: "_blank", rel: "noopener", title: info.title });
+    a.appendChild(el("span", { class: "lnum", text: "#" + n }));
+    a.appendChild(el("span", { class: "ltitle", text: info.title }));
+    a.appendChild(el("span", { class: "lms", text: info.milestone || "마일스톤 없음" }));
+    return a;
+  }
+
+  function sectionList(title, inItems, outItems, emptyText) {
+    const frag = document.createDocumentFragment();
+    const total = inItems.length + outItems.length;
+    frag.appendChild(el("h4", { text: title + " (" + total + ")" }));
+    if (total === 0) {
+      frag.appendChild(el("p", { class: "muted small", text: emptyText }));
+      return frag;
+    }
+    const list = el("div", { class: "link-list" });
+    for (const b of inItems) list.appendChild(nodeButton(b));
+    for (const b of outItems) list.appendChild(byN.has(b) ? otherMsButton(b) : refLink(b));
+    frag.appendChild(list);
+    return frag;
+  }
+
+  function renderDetail() {
+    const box = document.getElementById("detail");
+    box.replaceChildren();
+    const vs = viewSet();
+
+    if (selected == null) {
+      box.appendChild(el("h3", { class: "detail-empty-title", text: "이슈를 선택하세요" }));
+      box.appendChild(el("p", { class: "muted small", text: "그래프 노드나 아래 표에서 이슈를 클릭하면 선행·후속 사슬과 메모가 표시됩니다. 배경을 클릭하면 선택이 풀립니다." }));
+      const ready = viewNodes().filter(n => n.blockedBy.length === 0);
+      box.appendChild(el("h4", { text: "지금 시작 가능 (" + ready.length + ")" }));
+      const quick = el("div", { class: "quick-list" });
+      for (const n of ready) quick.appendChild(nodeButton(n.n));
+      box.appendChild(quick);
+      return;
+    }
+
+    const n = byN.get(selected);
+    const st = statusOf(n);
+    const inB = inBlockersOf(n, vs), outB = outBlockersOf(n, vs);
+    const inK = inBlockingOf(n, vs), outK = outBlockingOf(n, vs);
+
+    const head = el("div", { class: "detail-head" });
+    head.appendChild(el("span", { class: "pill chain-pill", style: "--c:" + msColor(n.ms), text: n.ms }));
+    head.appendChild(el("span", { class: "pill st-pill st-" + (outB.length ? "ext" : st), text: STATUS_LABEL[st] }));
+    if (outB.length) head.appendChild(el("span", { class: "pill st-pill st-ext", text: "외부 blocker " + outB.length }));
+    const close = el("button", { class: "detail-close", type: "button", text: "선택 해제 ✕" });
+    close.addEventListener("click", () => selectNode(null, false));
+    head.appendChild(close);
+    box.appendChild(head);
+
+    box.appendChild(el("h3", { class: "detail-title", text: "#" + n.n + " " + n.title }));
+
+    if (n.total > 0) {
+      const prog = el("div", { class: "prog" });
+      const pct = Math.round(100 * n.done / n.total);
+      prog.appendChild(el("span", { style: "width:" + pct + "%" }));
+      box.appendChild(prog);
+      box.appendChild(el("p", { class: "muted small", text: "수용 기준 " + n.done + "/" + n.total + " 체크" }));
+    } else {
+      box.appendChild(el("p", { class: "muted small", text: "수용 기준 체크 없음" }));
+    }
+
+    if (n.note) box.appendChild(el("p", { class: "note", text: n.note }));
+
+    box.appendChild(sectionList("선행 · 열린 blocker", inB, outB, "없음 — 바로 시작할 수 있습니다."));
+    box.appendChild(sectionList("후속 · 이 이슈가 여는 열린 이슈", inK, outK, "없음"));
+
+    const foot = el("div", { class: "detail-foot" });
+    foot.appendChild(el("a", { class: "btn ghost", href: issueUrl(n.n), target: "_blank", rel: "noopener", text: "GitHub에서 열기 ↗" }));
+    box.appendChild(foot);
+  }
+
+  /* ---------- filters / search ---------- */
+  function renderFilters() {
+    const box = document.getElementById("filters");
+    box.replaceChildren();
+    const list = viewNodes();
+    for (const f of FILTERS) {
+      const cnt = list.filter(f.test).length;
+      const b = el("button", { class: "fchip", type: "button", "aria-pressed": filter === f.id ? "true" : "false" });
+      b.appendChild(document.createTextNode(f.label));
+      b.appendChild(el("span", { class: "cnt", text: String(cnt) }));
+      b.addEventListener("click", () => {
+        filter = f.id;
+        selected = null;
+        query = "";
+        document.getElementById("search").value = "";
+        renderFilters();
+        applyState();
+      });
+      box.appendChild(b);
+    }
+  }
+
+  function bindSearch() {
+    const input = document.getElementById("search");
+    input.addEventListener("input", () => {
+      query = input.value;
+      selected = null;
+      applyState();
+    });
+  }
+
+  /* ---------- table ---------- */
+  function renderTable() {
+    const tbody = document.getElementById("issue-rows");
+    tbody.replaceChildren();
+    const list = viewNodes();
+    const rows = list.slice().sort((a, b) => {
+      if (sortMode === "ready") {
+        const ra = a.blockedBy.length === 0 ? 0 : 1, rb = b.blockedBy.length === 0 ? 0 : 1;
+        return ra - rb || a.n - b.n;
+      }
+      if (sortMode === "progress") {
+        const pa = a.total ? a.done / a.total : 0, pb = b.total ? b.done / b.total : 0;
+        return pb - pa || a.n - b.n;
+      }
+      return a.n - b.n;
+    });
+    const vs = new Set(list.map(n => n.n));
+
+    for (const n of rows) {
+      const st = statusOf(n);
+      const outB = outBlockersOf(n, vs), outK = outBlockingOf(n, vs);
+      const tr = el("tr", { "data-n": n.n, tabindex: "0" });
+
+      const tdNum = el("td", { class: "col-num" });
+      const a = el("a", { href: issueUrl(n.n), target: "_blank", rel: "noopener", text: "#" + n.n });
+      a.addEventListener("click", ev => ev.stopPropagation());
+      tdNum.appendChild(a);
+      tr.appendChild(tdNum);
+
+      tr.appendChild(el("td", { text: n.title }));
+
+      const tdMs = el("td", { class: "cell-ms" });
+      tdMs.appendChild(el("span", { class: "dot", style: "background:" + msColor(n.ms) }));
+      tdMs.appendChild(document.createTextNode(n.ms));
+      tr.appendChild(tdMs);
+
+      const tdSt = el("td", { class: "nowrap" });
+      tdSt.appendChild(el("span", { class: "pill st-pill st-" + (outB.length ? "ext" : st), text: STATUS_LABEL[st] + (outB.length ? " · 외부 " + outB.length : "") }));
+      tr.appendChild(tdSt);
+
+      const tdProg = el("td", { class: "cell-prog" });
+      if (n.total > 0) {
+        tdProg.appendChild(el("span", { text: n.done + "/" + n.total }));
+        const bar = el("div", { class: "mini-bar" });
+        bar.appendChild(el("span", { style: "width:" + Math.round(100 * n.done / n.total) + "%" }));
+        tdProg.appendChild(bar);
+      } else {
+        tdProg.appendChild(el("span", { class: "muted", text: "—" }));
+      }
+      tr.appendChild(tdProg);
+
+      const pre = inBlockersOf(n, vs).length;
+      tr.appendChild(el("td", { class: "nowrap", text: pre + (outB.length ? " (+" + outB.length + " 외부)" : "") }));
+      const post = inBlockingOf(n, vs).length;
+      tr.appendChild(el("td", { class: "nowrap", text: String(post + (outK.length ? " (+" + outK.length + " 외부)" : "")) }));
+
+      tr.addEventListener("click", () => selectNode(n.n, true));
+      tr.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectNode(n.n, true); }
+      });
+      tbody.appendChild(tr);
+    }
+    applyState();
+  }
+
+  /* ---------- closed list ---------- */
+  function renderClosed() {
+    document.getElementById("done-count").textContent = "(" + DATA.closed.length + ")";
+    const box = document.getElementById("done-list");
+    box.replaceChildren();
+    for (const [n, title, when] of DATA.closed) {
+      const item = el("span", { class: "done-item" + (n === 46 || n === 93 ? " recent" : "") });
+      item.appendChild(el("b", { text: "#" + n }));
+      item.appendChild(document.createTextNode(" " + title + " · " + when));
+      box.appendChild(item);
+    }
+  }
+
+  /* ---------- boot ---------- */
+  function boot() {
+    renderStats();
+    renderLegend();
+    renderTabs();
+    bindPanZoom();
+    buildGraph();
+    renderFilters();
+    bindSearch();
+    renderTable();
+    renderClosed();
+
+    document.getElementById("sort").addEventListener("change", ev => {
+      sortMode = ev.target.value;
+      renderTable();
+    });
+
+    document.addEventListener("click", ev => {
+      const t = ev.target.closest ? ev.target.closest("[data-select],[data-goto]") : null;
+      if (!t) return;
+      if (t.dataset.goto) gotoNode(Number(t.dataset.goto));
+      else gotoNode(Number(t.dataset.select));
+    });
+
+    document.addEventListener("keydown", ev => {
+      if (ev.key === "Escape" && selected != null) selectNode(null, false);
+    });
+
+    applyState();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>

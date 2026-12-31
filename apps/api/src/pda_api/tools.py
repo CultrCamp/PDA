@@ -1,7 +1,6 @@
 """Authenticated tool boundary; effects are provided only by server adapters."""
 
-import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, Request
@@ -9,13 +8,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, JsonValue
 from starlette.exceptions import HTTPException
 
-from pda_api.auth import AuthService
+from pda_api.auth import AuthFailure, AuthService, digest, utc_now
+from pda_api.source_tools import owner_source_service
 from pda_security.service import ToolService
 from pda_security.tools import (
     TOOL_ERROR_FALLBACK,
     TOOL_ERROR_MESSAGES,
     ExecutionReceipt,
     Identifier,
+    MailSendPolicy,
     Principal,
     ToolCall,
     ToolError,
@@ -40,30 +41,46 @@ def install_tools(
     auth: AuthService,
     store: ToolStore | None = None,
     registry: ToolRegistry | None = None,
+    mail_send: MailSendPolicy | None = None,
 ) -> ToolService:
     existing = getattr(app.state, "tools", None)
     if isinstance(existing, ToolService):
         existing.repository = store
         existing.registry = registry or ToolRegistry()
+        existing.mail_send = mail_send
         return existing
-    service = ToolService(store, registry or ToolRegistry())
+    service = ToolService(store, registry or ToolRegistry(), mail_send=mail_send)
     app.state.tools = service
 
-    async def principal(request: Request, *, revalidate: bool = False) -> Principal:
-        owner_id = await auth.authorize(request, revalidate=revalidate)
+    async def principal(
+        request: Request,
+        *,
+        revalidate: bool = False,
+        operation: Literal["prepare", "execute", "read"],
+    ) -> Principal:
+        owner_id = await auth.authorize(request, revalidate=revalidate, purpose="tool")
         failure = None
         identity = None
         async with auth.transaction() as tx:
-            now = time.time()
+            now_dt = utc_now()
             try:
                 if not revalidate:
-                    auth.rate(tx.state, "tools", now)
+                    allowed = await tx.credentials.try_record_attempt(
+                        bucket_hash=digest(f"tool:{owner_id}:{operation}"),
+                        now=now_dt,
+                        limit=auth.settings.tool_limit,
+                        window_seconds=auth.settings.tool_window,
+                    )
+                    if not allowed:
+                        raise AuthFailure(429, "rate_limited")
                 session_id = None
                 if auth.settings.mode == "enforce":
-                    session = auth.session(tx.state, request, now)
+                    session = await auth.resolve_session(
+                        tx, request, now_dt, revalidate=revalidate
+                    )
                     if request.method not in ("GET", "HEAD"):
                         auth.csrf(session, request)
-                    session_id = session.id
+                    session_id = session.session_id
                 identity = Principal(
                     owner_id=owner_id,
                     session_id=session_id,
@@ -72,8 +89,8 @@ def install_tools(
                 )
             except HTTPException as exc:
                 failure = exc
-                tx.audit.append(
-                    auth.audit_record(tx.state, request, "session_access", now, exc)
+                await tx.append_audit(
+                    await auth.audit_record(tx, request, "session_access", now_dt, exc)
                 )
         if failure:
             raise failure
@@ -92,14 +109,21 @@ def install_tools(
             status_code=exc.status,
         )
 
+    async def resolve_service(request: Request, tool_id: str) -> ToolService:
+        if tool_id in service.registry.tools or "." not in tool_id:
+            return service
+        owner = await auth.authorize(request, purpose="tool")
+        return await owner_source_service(app, service, owner, tool_id)
+
     @app.post("/api/v1/tools/calls", status_code=201)
     async def prepare(
         request: Request, body: ToolRequest, idempotency_key: Annotated[UUID, Header()]
     ) -> ToolProposal:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="prepare")
 
-        call = await service.prepare(
+        bound = await resolve_service(request, body.tool_id)
+        call = await bound.prepare(
             reader,
             Trace(
                 correlation_id=request.state.trace_id,
@@ -110,7 +134,9 @@ def install_tools(
             body.arguments,
             idempotency_key,
         )
-        _, normalized, _ = service.resolve(body.tool_id, body.arguments, call.principal)
+        _, normalized, _ = await bound.resolve_async(
+            body.tool_id, body.arguments, call.principal
+        )
         return ToolProposal(
             **call.model_dump(), normalized_arguments=normalized.model_dump(mode="json")
         )
@@ -120,14 +146,15 @@ def install_tools(
         call_id: UUID, body: ToolRequest, request: Request
     ) -> ExecutionReceipt:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="execute")
 
-        return await service.execute(reader, call_id, body.tool_id, body.arguments)
+        bound = await resolve_service(request, body.tool_id)
+        return await bound.execute(reader, call_id, body.tool_id, body.arguments)
 
     @app.get("/api/v1/tools/calls/{call_id}")
     async def get(call_id: UUID, request: Request) -> ToolCall:
         async def reader(*, revalidate: bool = False) -> Principal:
-            return await principal(request, revalidate=revalidate)
+            return await principal(request, revalidate=revalidate, operation="read")
 
         return await service.get(reader, call_id)
 

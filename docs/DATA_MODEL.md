@@ -1,8 +1,10 @@
 # Data Model and Event Contracts
-v1.1 / 2026-12-21 KST | 설계 명세(실제 DDL은 구현 시 작성)
-시간은 UTC timestamptz, UI에서 사용자 timezone(기본 시스템 설정) 표시. ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
+v1.3 / 2026-12-26 KST | 설계 명세(실제 DDL은 구현 시 작성)
+시간은 UTC timestamptz로 저장하고, 서버 전역 IANA 타임존 설정(초기 기본값은 브라우저 시스템 타임존)으로 달력 날짜·자정 경계·현지 시각을 계산·표시한다([ADR-033](adrs/ADR-033.md)). ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
 
-캐릭터 결합·기억 경계·CSI의 기준은 [SRS](SRS.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013/014](ADR.md) 및 [CSI 명세](PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
+영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
+
+캐릭터 결합·기억 경계·CSI의 기준은 [SRS](srs/README.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md) 및 [CSI 명세](specs/PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
 
 ## 1. 논리 관계
 ```mermaid
@@ -10,6 +12,16 @@ erDiagram
   OWNER ||--o{ AUTH_IDENTITY : links
   OWNER ||--o{ SESSION : has
   OWNER ||--o{ PASSKEY_CREDENTIAL : registers
+  OWNER ||--o{ DEVICE : registers
+  DEVICE ||--o{ DEVICE_KEY : owns
+  DEVICE |o--o{ SESSION : binds
+  PASSKEY_CREDENTIAL |o--o{ SESSION : initially_authenticates
+  SESSION ||--o{ SESSION_TOKEN : rotates
+  SESSION ||--o{ CHALLENGE : binds
+  DEVICE ||--o{ CHALLENGE : binds
+  OWNER ||--o{ RECOVERY_CODE : holds
+  OWNER ||--o{ AUTH_AUDIT : records
+  OWNER ||--o{ AUTH_REVOCATION : tombstones
   OWNER ||--o{ PUSH_SUBSCRIPTION : registers
   OWNER ||--o{ CHARACTER : owns
   OWNER ||--|| ACTIVE_CHARACTER : selects
@@ -46,20 +58,36 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 ### 2.1 계정·구성
 | 테이블 | 주요 속성/제약 |
 |---|---|
-| owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
-| auth_identity | owner_id, type(OIDC/passkey association), issuer, subject, linked_at, active; (issuer,subject) unique for OIDC |
-| passkey_credential | owner_id, credential_id unique, public_key, sign_count, transports, flags, label, revoked_at |
-| oidc_provider | provider_key unique, issuer, client_id, credential_ref, scopes, enabled, discovery metadata version; redirect config |
-| session | owner_id, session_hash unique, device_id, auth_method, issued_at, expires_at, revoked_at, last_seen |
-| recovery_code | owner_id, salted_hash, expires_at, used_at, generation |
-| device | owner_id, label, device_type, last_seen, revoked_at |
+| owner | id, singleton(unique), display_name(nullable), preferences, event_sequence, created_at, updated_at(nullable) |
+| auth_identity | (OIDC 범위 제외 — 2026-12-31 #461로 테이블을 두지 않는다) |
+| passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
+| oidc_provider | (OIDC 범위 제외 — 2026-12-31 #461) |
+| device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
+| device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
+| auth_session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
+| session_token | id, session_id, token_hash unique, csrf_hash, issued_at, retired_at, grace_expires_at, revoked_at; 세션당 현재 토큰 1개 부분 unique |
+| auth_challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
+| recovery_code | id, owner_id, generation, salt, digest, created_at, expires_at, used_at, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
-| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key) |
-| provider | provider_key unique per owner, adapter_type(openai_compatible 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision), capability_models(jsonb schema_version), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
+| auth_attempt | id(bigint identity), bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
+| auth_proof_jti | jti_hash(PK, jti의 SHA-256 hex), device_id(FK device.id ON DELETE RESTRICT), occurred_at, expires_at; CHECK expires_at > occurred_at, index(expires_at); 5분(300초) 보존 후 60초 주기 배치 정리 |
+| auth_audit | id(bigint identity), event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
+| auth_revocation | id(bigint identity), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
+| auth_meta | singleton, schema_version, revocation_high_water, restore_guard_at |
+| settings | scope,key,value/schema_version, updated_by, version; unique(scope,key). 서버 전역 IANA 타임존은 scope=`server`, key=`timezone` 행에 저장하고 설치용 YAML `server.timezone`과 함께 유지한다 |
+| provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
 | secret_ref | logical secret identifier, key_version, encrypted blob or external ref, rotated_at; not exposed in DTO |
 | usage_policy | provider_id, metric/unit, window, mode(unlimited/soft/hard), nullable threshold, on_limit, version |
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
+
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리한다. 기존 단일 `auth_state` JSONB 집계는 Alembic `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)가 정규화 테이블로 이관하고 검증한 뒤 같은 트랜잭션에서 삭제하므로 호환 기간을 두지 않는다(2026-12-31 #461; 롤백은 마이그레이션 전 PostgreSQL 백업 복원으로만 가능). 정규화 테이블이 인증 상태의 유일 권위다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표의 인증 DDL은 Alembic `0045_normalized_auth_schema`(revision `c4a9e2f7b1d6`)로 작성하며, OIDC `auth_identity`·`oidc_provider` 테이블은 #461 범위로 보류한다. 요청별 Device Proof의 `jti` 재전송 기록은 `0046_auth_proof_jti`(revision `9f3b7c2e5a81`)의 `auth_proof_jti` 테이블에 SHA-256 해시만 저장하고 원문 `jti`는 저장·로그하지 않는다. `auth_proof.py`의 검증기는 PostgreSQL 재전송 저장소와 함께 JWS ES256 헤더·키·Device 신뢰·세션 바인딩·서명·요청 바인딩·`iat`·Challenge를 순서대로 검증하고 저장소 장애 시 Fail-closed로 거부한다. 디바이스 신뢰 등록은 세션·동작(`sha256("device-register")`)에 바인딩된 `device_register` Challenge(`state.device_id`, 기본 120초 TTL)를 원자적으로 소비하고 `device`(`trusted`, `assurance_level=1`, `trust_expires_at` 기본 180일)와 `device_key`(ES256 공개 JWK)를 같은 트랜잭션에서 생성한 뒤 이전 세션을 폐기하고 `binding_level=1`·`device_id`가 설정된 새 세션을 발급한다. `binding_level>=1` 세션의 인증된 API·인증 명령·도구 요청은 `X-PDA-Device-Proof` JWS(`aud`·`htm`·`htu`·`iat`·`jti`·`did`·`sid`)를 요구하고 `auth_proof_jti`에 `jti` SHA-256 해시를 기록하며, `binding_level=0` 세션은 쿠키 전용 예외를 유지한다.
+
+민감 작업 Step-up(#483)은 `auth_challenge`의 `reauth` 행에 `session_id`·`device_id`·현재 세션 토큰 해시(`binding_id`)·`origin`(`state.origin`)·선택 동작(`action_hash=sha256(f"{origin}:{action}")`)을 바인딩하고 단일 사용·TTL을 적용하며, 성공 시 `session_token` 회전과 `last_verified_at` 갱신만 수행하고 `absolute_expires_at`을 연장하지 않는다. 복구(#484)는 한 트랜잭션에서 모든 세션·디바이스·디바이스 키·Challenge·복구 코드·Passkey Credential을 폐기하고 `auth_revocation`에 기록한 뒤 `auth_method=recovery`·`binding_level=0`·`recovery=true`·`reauth_seconds` 수명의 제한 세션을 발급한다. 새 Passkey 등록(UV) 전에 중단하면 Credential과 복구 코드가 0개가 되므로 운영자 DB 백업 복원이 필요하다. `device-retrust`(#482)는 `device_id` 없는 Level 0 세션도 요청 본문 `device_id`·유효한 Device Proof·최근 UV로 신뢰를 갱신하고 기존 Level 0 세션을 폐기한 뒤 Level 1 세션을 발급한다.
+
+`auth_session.last_activity_at`은 `pda_api.auth.is_user_activity_request`가 서버에서 분류한 실제 사용자 활동 요청(채팅 제출, 실제 음성·PTT, 사용자 UI·설정 mutation, 인증된 voice WebSocket의 사용자 음성 frame)에서만 갱신한다. GET/HEAD/OPTIONS 조회·polling, SSE 연결·재연결, WebSocket handshake·keepalive, `/api/v1/auth/*` 증명·회전·목록·재발급 명령, 도구·내부 작업은 갱신하지 않으며 클라이언트 제공 활동 flag·시각은 무시한다. 갱신은 `record_activity`의 조건부 단일 행 UPDATE로 세션·`activity_write_interval_seconds`(기본 60초) 주기당 한 번의 행 쓰기로 제한된다.
+
+정규화 인증 저장소 연산은 세 계약 슬라이스로 나뉜다. `auth_sessions.py`는 `auth_session`과 `session_token` 패밀리(현재 토큰, Grace 이전 토큰, 폐기)를, `auth_credentials.py`는 Challenge·Passkey credential·복구 코드·Setup Token·rate-limit 시도를, `auth_devices.py`는 Owner·`auth_meta`·`auth_audit`·`auth_revocation` 폐기 원장과 Device·Device Key를 다룬다. 각 슬라이스는 PostgreSQL 연산과 동일한 계약의 인메모리 구현을 제공하며(운영 대체 아님), 모든 시간 비교는 호출자가 전달한 UTC 시각을 사용하고 저장소 오류는 `AuthUnavailable`로 변환한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |
@@ -89,11 +117,13 @@ persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 
 | 테이블 | 필드 |
 |---|---|
 | conversation | owner_id, character_id, title, status, created_at, last_activity, retention_policy_id; persistent only, 생성 캐릭터 귀속 불변 |
+| chat_submission | owner_id(UUID, FK owner.id, NOT NULL), idempotency_key(UUID, NOT NULL), conversation_id(UUID, nullable), turn_id(UUID, nullable), request_hash(bytea, NOT NULL), created_at(timestamptz, NOT NULL, default now()); PK(owner_id, idempotency_key); owner 범위 제출 멱등 영수증. 0036·0042 마이그레이션은 기존 chat_job을 빈 request_hash 센티널로 백필하며(기존 영수증·tombstone 보존), 대화 삭제 시 기존 영수증과 레거시 chat_job 모두 tombstone으로 정리(conversation_id·turn_id=NULL, request_hash=빈 bytea), 보존 TTL 만료(created_at <= cutoff) 시 삭제 |
+| chat_outbox | event_id, conversation_id, stream_id, seq, schema_version, type, occurred_at, trace_id, content_cipher(nullable), key_version(nullable), error_code(nullable); unique(conversation_id, seq), index(stream_id, seq)(0039), type별 payload·content_cipher/key_version 쌍 제약 |
 | message | conversation_id, seq unique per conversation, role, content_cipher, status, created_at, expires_at, trace_id; optional provenance |
 | message_attachment | message_id, ref, content_hash, mime, size, ttl, consent/persistence flag |
 | retention_policy | scope, retention_days, archive_rule, version |
-| memory | owner_id, scope_kind(owner_shared/character), character_id(nullable), area, type, current_revision_id, importance, confidence, pinned, status, last_accessed, expires_at(nullable), version |
-| memory_revision | memory_id, parent_id, content_cipher, fact_kind(explicit/inferred/verified_external), confidence, valid_from/to, reason, created_at, actor |
+| memory | owner_id, scope_kind(owner_shared/character), character_id(nullable), area, type, layer, current_revision_id, importance, confidence, pinned, status, content_cipher(bytea, nullable), key_version(integer, nullable), normalized_content_hash(text, length 64), last_accessed, expires_at(nullable), version; (content_cipher IS NULL) = (key_version IS NULL), (status = 'deleted') = (content_cipher IS NULL), key_version IS NULL OR key_version > 0. 삭제 시 content_cipher·key_version을 NULL로 scrub하고 normalized_content_hash tombstone만 유지한다 |
+| memory_revision | memory_id, parent_id, content_cipher(bytea, NOT NULL), key_version(integer, NOT NULL, > 0), fact_kind(explicit/inferred/verified_external), confidence, valid_from/to, reason, created_at, actor; 기억 삭제 시 revision 제거 |
 | memory_source | memory_revision_id, source_kind, source_character_id(nullable), optional message/document/event pointer, source_time, citation_label, source_deleted; source text minimized, source ACL 유지 |
 | memory_link | from_memory_id,to_memory_id, kind(contradicts/merges/supersedes/related) |
 | knowledge_document | owner_id, area, connector_id, external_id, uri, title, content_hash, version, last_seen, expires_at, access_scope, status |
@@ -118,13 +148,17 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 ### 2.5 도구·작업
 | 테이블 | 필드 |
 |---|---|
-| integration | kind(mcp_stdio/mcp_http/native), enabled, widget_enabled, config_schema, secret_ref, server fingerprint; 데이터소스별 독립 MCP, 단일 MCP 관리자 |
+| integration | kind(mcp_stdio/mcp_http/native), source(bundled/user), cwd, auth_type(none/bearer/oauth2/header/query), auth_header, auth_query_param, oauth2_flow(client_credentials/authorization_code), oauth2_authorization_url, oauth2_token_url, oauth2_client_id(최대 2048자, CIMD HTTPS URL 포함), oauth2_scope, enabled, config_schema, secret_ref, server fingerprint; 비밀값·OAuth2 토큰·DCR 클라이언트 비밀값은 secret_ref 테이블에 write-only 암호화 저장(ADR-030). OAuth2 자동 검색 결과는 기존 OAuth2 컬럼에, 검증된 issuer와 issuer 필수 여부는 `config_schema.oauth_discovery`에 저장하며 DB 스키마 변경은 없다. 데이터소스별 독립 MCP, 단일 MCP 관리자. 번들 MCP(시계·달력·일정)는 source=bundled로 기본 등록. `widget_enabled` 컬럼은 0043에서 제거(ADR-042) |
+| integration_tool | integration_id, name, description, schema_hash, input_schema(JSONB, nullable), output_schema(JSONB, nullable), effect(default server_write), enabled; schema_hash는 서버가 저장된 input_schema/output_schema에서 계산. 스키마가 없는 기존 행은 다음 refresh 전까지 모델 도구 목록에서 제외(fail closed). effect DB 기본값은 IntegrationTool 모델 기본값 server_write와 일치(0041). 기존 저장 행(레거시 server_read 포함)은 재작성하지 않으며, USER 통합 권한 판정은 classify_tool_effect가 저장값을 무시하고 server_write로 fail closed, BUNDLED 통합은 서버 소유 reported/config_schema 값을 사용 |
+| integration_prompt | integration_id, name(PK), title, description, arguments(JSONB 배열: name·description·required, 최대 32개·중복 금지), enabled; MCP `prompts/list`에서 발견한 프롬프트 템플릿(0044, ADR-045). 서버가 프롬프트를 지원하지 않으면 빈 목록 |
+| integration_resource | integration_id, uri(PK), name, title, description, mime_type(nullable), enabled; MCP `resources/list`에서 발견한 정적 리소스(0044, ADR-045) |
+| integration_resource_template | integration_id, uri_template(PK), name, title, description, mime_type(nullable), enabled; MCP `resources/templates/list`에서 발견한 URI 템플릿(0044, ADR-045). RFC 6570 단순 표현식 부분집합만 허용 |
 | mail_account | owner_id, label, mode(smtp_imap/smtp/imap), enabled, access_read, access_write, smtp/imap host·port·tls, username_cipher, password_cipher, created_at/updated_at |
 | mail_recipient_allowlist | owner_id, address(normalized), created_at; unique(owner_id, address) |
 | tool_registry | integration_id, tool_name, schema_hash, effect_class, resource_type, capabilities, enabled |
-| widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline_cipher, template_hash, params_schema, placement, enabled |
-| message_part | message_id, position, part_type(text/widget), text_or_ref_cipher, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
-| widget_instance | message_part_id, widget_id(optional), template_hash, render_mode, sanitized_html_cipher, source_cipher, data_cipher, created_at |
+| widget_registry | integration_id, widget_id, version, mode(template/guideline), template_or_guideline, template_hash, params_schema, enabled, tool_name(nullable, unique per integration), origin(mcp/neutral), schema_fingerprint; origin=neutral은 tool_name 필수·mode=template, origin=mcp은 tool_name 없음(0043, ADR-042) |
+| message_part | id, message_id, position, part_type(text/widget), text_or_ref_cipher, key_version, rendered_html_cipher, source_spec_cipher, data_cipher, widget_version, fetched_at, render_status |
+| widget_instance | message_part_id, widget_id(optional), template_hash, render_mode(template/guideline/generated), sanitized_html_cipher, source_cipher, data_cipher, key_version, created_at |
 | policy_rule | role, tool_id, resource_scope, decision, immutable, version |
 | job | kind, origin_character_id(nullable), scope_kind(owner_shared/character), generation_id(nullable), bundle_version(nullable), priority_base/effective, status, idempotency_key unique, due_at, attempts, lease_owner/epoch, deadline, budget, checkpoint_ref, created_at |
 | job_attempt | job_id, attempt_no unique per job, worker_id, started/ended, error_code, usage |
@@ -134,7 +168,10 @@ raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별.
 | outbox | event_id unique, topic, payload/schema_version, trace_id, created_at, published_at, retry_state |
 | inbox_consumption | consumer, event_id, processed_at; unique(consumer,event_id) |
 | gateway_request | request_id unique, key_scope_hash, lifecycle_state, remote_id, started/ended, owner_epoch, unknown_status |
-MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구분하며 ON이어도 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
+MCP 위젯 지원은 수동 `widget_enabled` 플래그 없이 등록·업데이트·재발견 때 `widgets/list` 제공 여부와 `outputSchema` 도구 유무로 자동 판단한다(ADR-042). MCP 프롬프트·리소스·리소스 템플릿은 연동별로 `integration_prompt`·`integration_resource`·`integration_resource_template`에 저장하며 연동 삭제 시 CASCADE로 함께 삭제한다. 모델에는 활성 연동별 읽기 전용 `<scope>.prompt.get`·`<scope>.resource.read` 도구로 노출하고 결과는 불신 데이터로 제한한다(ADR-045). MCP가 `widgets/list`로 제공한 위젯은 `origin=mcp`, `tool_name` 없음으로 저장하고, `outputSchema` 도구마다 중립 모델이 생성한 템플릿은 `origin=neutral`, `tool_name`, `schema_fingerprint`로 도구와 1:1 저장한다. 위젯 지원 여부와 무관하게 일반 도구는 유지된다(ADR-016). 위젯 정의·메시지 part·인스턴스는 템플릿/가이드라인, 데이터, 정제 HTML을 모두 보존해 다른 기기에서 렌더링한다(ADR-015). `widget_registry.template_or_guideline`은 평문으로 저장하고, `message_part`·`widget_instance`의 렌더링 payload(정제 HTML·source·data)는 암호화해 저장한다. 캐릭터별 작업은 intake 시 origin_character_id/버전을 고정하고 실행/커밋 시 다시 검증한다. 전환 때문에 과거 결과를 새 캐릭터 경험으로 재귀속하거나 외부 효과를 재실행하지 않는다. 공유 일정/알림 등 owner 작업은 캐릭터 전환과 독립적이며 idempotency·상위 DENY를 유지한다.
+
+번들 일정 MCP의 일정·할 일(VTODO)·리마인더는 DB 테이블이 아니라 설치 설정 YAML의 `server.mcp_schedule_data_dir`(기본 `./deploy/.smoke-secrets/schedule`) 아래 리소스별 JSON 파일(`<resource>.json`, `version: 1`)에 저장된다. 파일에는 개인 일정 원문이 애플리케이션 암호화 없이 들어가므로 파일 권한·볼륨 보호·백업 정책을 적용한다. 기존 `schedule` 테이블은 스케줄러 작업용이며 번들 일정 MCP 저장소와 구분한다.
+
 ### 2.6 알림 및 감사
 | 테이블 | 필드 |
 |---|---|
@@ -144,6 +181,19 @@ MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구�
 | audit_event | event_id, time, actor/scope, action, object_ref, outcome, trace_id, policy_version, sanitized_metadata |
 | worker_heartbeat | instance_id/role, observed_at, status, schema_version; no secrets |
 외부 시스템에는 generic push payload + notification id, message content는 authenticated fetch. SMTP/Webhook/MQTT channel effect dedup/timeout. Push 404/410 등 영구 실패 구독 비활성화(실제 Provider 규격에 따름).
+
+### 2.7 디버그 콘텍스트 캡처
+| 테이블 | 필드 |
+|---|---|
+| context_capture | id, owner_id, stream_kind(`conversation`/`agentic_task_run`), stream_id, turn_id, trace_id, request_id, model, provider_id/provider_key, core_prompt_version, prompt_hash, character_id/character_name/bundle_version, outcome(`succeeded`/`failed`/`cancelled`), error_code, started_at/ended_at, input_tokens/output_tokens/total_tokens, usage_measured, pricing_version, components_cipher, key_version, recalled_memory_ids, created_at, deleted_at |
+
+`context_capture`는 [ADR-032](adrs/ADR-032.md)과 FR-13.30~33에 따른 소유자 전용 암호화 디버그 데이터다. 로그·추적 데이터와 분리해 저장하며, NFR-10의 로그 비밀 미노출 규칙은 그대로 유지한다. 캡처 단위는 모델 요청 하나(모델 단계)이고, 스트림은 LLM 요청을 묶는 실행 단위다. 대화의 한 턴이 도구 호출로 여러 모델 요청을 만들면 각 요청을 별도 단계로 기록하고 같은 `turn_id`·`trace_id`로 묶는다.
+
+캡처는 모든 LLM 요청이 지나는 단일 LLM Gateway의 요청 경계에서만 수행한다. 호출자가 LLM 요청에 스트림 참조(종류·스트림 ID·소유자)를 넘긴 요청만 대상으로 하며, 스트림 참조가 없는 요청(캐릭터 카드 채우기, 중립 보정 등), 임시 대화, 비상 모드 요청은 기록하지 않는다. 캡처는 기본으로 켜져 있고 소유자 설정(`diagnostics`/`context_capture`, 기본 `enabled: true`)으로 끌 수 있으며 변경은 다음 모델 요청부터 적용한다. 기록은 요청이 끝난 뒤 성공·실패·취소 모두 한 번만 쓰고, Provider 슬롯을 해제한 뒤 수행한다. 캡처 쓰기가 실패하면 오류 코드만 로그에 남기고 대화와 작업 실행은 계속하며, 캡처가 Gateway 슬롯 점유나 LLM 호출 수를 바꾸지 않는다.
+
+`components_cipher`에는 `schema_version: 1`인 JSON을 암호화해 저장한다. 구성 요소는 모델에 보낸 입력의 송신 순서(요청 메시지 순서, 그다음 도구 정의 순서)대로 빈 조각을 제외해 담으며, 각 항목은 `location`(`system`/`tools`/`messages`), `kind`(핵심 프롬프트 `core_prompt`, 말투 `tone`, 캐릭터 카드 `character_card`, 성격 표현 `personality_expression`, 기억 회상 `memory_recall`, 대화 이력 `conversation_history`, 도구 정의 `tool_definition`, 도구 호출 `tool_call`, 도구 결과 `tool_result`), `chars`, `tokens`, `token_measured`, `token_offset`, `ref`(턴·메시지·도구 호출·도구 인덱스), `body`를 가진다. 모델 출력과 내부 추론 원문, Provider의 추론 필드, 비밀 값, 인증 헤더, 비밀 참조 값은 저장하지 않는다. 회상에 포함된 기억 ID 목록은 `recalled_memory_ids`에 따로 기록해 삭제 전파에 사용한다.
+
+구성 요소 본문은 대화 메시지와 같은 방식으로 기록별 데이터 키와 버전이 있는 마스터 키로 암호화하고, 데이터 키 없이는 읽을 수 없다. 스트림·단계·본문 조회와 내보내기는 소유자 인증과 소유권 필터를 통과해야 하며 응답은 캐시하지 않는다(`no-store`). 내보내기 파일은 형식 버전(`format_version: 1`), 내보낸 시각(UTC), 가림 여부(`redacted`), 스트림 정보(종류·ID·원래 캐릭터·기간·단계 수), 단계 목록(메타데이터·캡처 당시 설정 버전·구성 요소)을 담는다. 가림 내보내기, 보존 기간 자동 삭제, 대화·메시지·기억 삭제 전파, 크기 상한과 감사 기록은 후속 이슈 #196~#200에서 같은 저장소·API·화면·형식 계약을 확장한다.
 
 ## 3. 상태·데이터 일관성
 체크포인트는 안전하게 재시작 가능한 단계 결과/다음 step/side-effect receipt를 기록. job lease, epoch, idempotency key, outbox append를 트랜잭션에 포함. 외부 효과에는 exactly-once를 가정하지 않으며, 상대 API 지원 시 idempotency key. 실패 후 성공 여부 불명(UNKNOWN)은 조회/검토 전 반복 금지. 스케줄 발생 키 schedule_id+due_utc, 알림 key incident+transition+channel+recipient. 모델 출력은 스키마 검증 실패 시 효과 실행하지 않음.
@@ -164,7 +214,7 @@ MCP별 `widget_enabled`는 같은 관리자 아래 일반 MCP/위젯 MCP를 구�
 발화마다 character/bundle/persona/speech configuration/mapping/실제 binding version을 고정한다. 일반 설정 변경은 다음 발화부터 적용한다. 이미 재생된 구절은 확정하며 늦은 감정 제안이나 장애로 재합성하지 않는다. 부분 재생 후 오류는 음성 중단·남은 텍스트·중단 표시로 처리하며 terminal event는 한 번만 발행한다. 오디오 재생 중단과 원격 요청 종료/과금 종료는 구분한다.
 
 ## 4. API 및 실시간 계약 (초기 제안)
-REST /api/v1: /auth/passkey/{options,verify}, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음.
+REST /api/v1: /auth/passkey/{options,verify}, /auth/device/{options,register}, /auth/device-proof/{options,complete}, /auth/device-key/rotate, /auth/devices, /auth/revoke-device, /auth/connection-ticket, /widgets, /widgets/{id}, /messages/{id}/parts, /auth/oidc/{provider}/{login,callback}, /auth/sessions, /auth/logout, /setup/{status,complete}; /conversations, /messages, /memories, /knowledge, /characters, /characters/{id}/versions, /characters/{id}/activate, /characters/{id}/duplicate, /characters/{id}/speech, /characters/{id}/speech/preview, /characters/{id}/package, /characters/import, /avatars, /incidents, /targets, /jobs, /notifications, /subscriptions, /settings, /providers, /integrations, /policies, /usage, /ops, /backup, /diagnostics/context/streams, /diagnostics/context/streams/{stream_kind}/{stream_id}/steps, /diagnostics/context/streams/{stream_kind}/{stream_id}/steps/{step_id}, /diagnostics/context/streams/{stream_kind}/{stream_id}/export. 실제 method/schema는 OpenAPI에서 확정하며 예시 경로는 구현 완료를 뜻하지 않는다. 성격/외형/음성 수정은 캐릭터 묶음 하위 계약이며 독립 persona/avatar 선택 API로 결합을 우회하지 않는다. 활성화/수정은 expected version과 idempotency를 검증한다. preview도 비용이 발생할 수 있는 합성이므로 허용된 Provider/동의/예산 검증을 통과한다. OIDC callback은 GET redirect 규약, state/PKCE 검증. POST/DELETE/PATCH은 CSRF/권한/validation. 목록 cursor paging, error {code,message,trace_id}, 비밀 반환 없음. 진단 콘텍스트 조회·내보내기는 소유자 인증을 요구하고 응답을 캐시하지 않는다.
 Event envelope:
 ```json
 {
@@ -183,7 +233,9 @@ Event envelope:
 payload는 typed/auth-scoped이며 character 변경 같은 영속 상태 이벤트는 cursor/catch-up으로 복구한다. 일시 mic/audio chunk·오디오 결합 timing/표정 연출은 durable outbox/REST 이력/로그/백업에 넣지 않고 재연결·재시작 시 재생하지 않는다. 텍스트 턴 speech ephemeral 오디오는 인메모리 follower가 생성하며, API 재시작 시 진행 중 턴의 잔여 오디오는 생성되지 않는다(비영속 트레이드오프). 필요한 사용량/terminal metadata만 원문·오디오 없이 기록한다. 실제 오디오 재생 클록으로 Live2D를 동기화하며 이전 generation이나 버전의 연출을 폐기한다. 비상 mode/state freshness와 불러올 수 없는 자산·기능은 명시한다.
 ## 5. 인덱스/마이그레이션
 
-FK 및 unique constraints, character(owner,id), active_character(owner unique), character_version(character,version), 1:1 구성 소유권, message(conversation,seq), memory(owner,scope_kind,character,area,status), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별이며 원문과 같은 scope 경계를 적용한다. Migration version 명시, forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.
+FK 및 unique constraints, character(owner,id), active_character(owner unique), character_version(character,version), 1:1 구성 소유권, message(conversation,seq), memory(owner,scope_kind,character,area,status), context_capture(owner,stream_kind,stream_id,started_at), context_capture(owner,request_id), incident(fingerprint,status), job(status,priority,due_at), outbox(created_at,published_at), usage(provider,period), notification(owner,read_at,created_at) 등. vector index는 embedding_space/model/dimension별이며 원문과 같은 scope 경계를 적용한다. 스키마 이력은 Alembic `alembic_version`이 유일한 기준이며 별도의 `schema_version` 테이블을 두지 않는다. 기존 SQL 마이그레이션은 원본 파일 이름의 해시를 revision ID로 사용하는 Alembic revision으로 전환하고, 이후 새 마이그레이션은 Alembic이 생성한다. 레거시 DB에 연속된 `schema_version` 이력이 있으면 최대 버전에 해당하는 Alembic revision으로 승계한 뒤 head까지 업그레이드하고, 레거시 테이블은 삭제하지 않는다. Alembic 이력도 `schema_version` 이력도 없는 DB는 자동으로 채택하지 않는다. 마이그레이션 중 이미 존재하거나 없는 객체 오류는 경고로 처리하되 타입 불일치 등 실제 오류는 실패로 남긴다. Alembic 마이그레이션 내부의 DDL SQL은 raw SQL 금지의 예외다. forward/backward compatibility window, SQLite migration 별도, backup before destructive change. 필요 데이터·검색·큐 상태의 schema validation이 실패하면 fail safely.
+
+위젯 placement 제거 마이그레이션(`0038_drop_widget_placement`)은 `widget_instance`와 `widget_registry`에서 `placement` 컬럼과 `placement IN ('inline', 'screen')` 체크 제약을 제거하며, 기존 위젯의 정제 HTML·템플릿·가이드라인·source·data는 그대로 보존한다. 롤백은 Alembic downgrade로 두 테이블의 `placement` 컬럼과 체크 제약을 기본값 `inline`으로 복원하는 방식이다. 기존 placement 값은 복구하지 않으며 새 WidgetRail 전용 표시 계약에는 필요하지 않다(ADR-038).
 
 이번 동기화는 DDL/config migration을 실행하지 않는다. 기존 persona/avatar/voice·memory 데이터가 있으면 실제 구현 브랜치에서 소유권과 참조를 조사하고 expand → 명시적 backfill/검증 → caller 전환 → contract 순서와 롤백을 설계한다. 확인된 기존 persona의 경험은 지정 캐릭터에 보존하며 불명확한 기억을 임의 공유·복제·삭제하지 않는다. 새 저장 형태로 작성된 데이터가 있다면 구버전으로의 무손실 롤백 가능 여부를 별도 검증한다. 최소 비상 저장소/저널·tombstone·검색 인덱스도 scope와 version을 함께 이행한다.
 

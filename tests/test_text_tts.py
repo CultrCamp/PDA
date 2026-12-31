@@ -117,10 +117,14 @@ class _FixedReplyProvider:
         return CancelResult.CONFIRMED
 
 
-def start_turn(client, text: str, *, speech: bool | None = None):
+def start_turn(
+    client, text: str, *, speech: bool | None = None, mode: str | None = None
+):
     body: dict[str, object] = {"text": text}
     if speech is not None:
         body["speech"] = speech
+    if mode is not None:
+        body["mode"] = mode
     return client.post(
         "/api/v1/turns",
         json=body,
@@ -319,9 +323,7 @@ def test_voice_turn_strips_emoji_from_tts_and_keeps_chat_event_text(tmp_path):
     assert "".join(deltas) == reply
 
 
-def test_text_turn_filters_math_and_code_fences_from_tts_only(
-    tmp_path, caplog
-):
+def test_text_turn_filters_math_and_code_fences_from_tts_only(tmp_path, caplog):
     tts = RecordingTTS()
     deltas = (
         "리만 제타 함수는 정수론의 핵심이에요.\n\n$$",
@@ -332,9 +334,7 @@ def test_text_turn_filters_math_and_code_fences_from_tts_only(
         "정리하면 🌙 수식과 코드는 목소리로 읽지 않아요.",
     )
     reply = "".join(deltas)
-    app, _auth, _chat = fixture(
-        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
-    )
+    app, _auth, _chat = fixture(tmp_path, tts=tts, provider=_FixedReplyProvider(deltas))
     with (
         caplog.at_level(logging.DEBUG, logger="pda_api.speech_output"),
         TestClient(app, base_url=ORIGIN) as client,
@@ -376,9 +376,7 @@ def test_text_turn_unclosed_code_fence_is_suppressed_and_turn_completes(tmp_path
     tts = RecordingTTS()
     deltas = ("먼저 읽어요.\n```py", "thon\nprint(1)\n")
     reply = "".join(deltas)
-    app, _auth, _chat = fixture(
-        tmp_path, tts=tts, provider=_FixedReplyProvider(deltas)
-    )
+    app, _auth, _chat = fixture(tmp_path, tts=tts, provider=_FixedReplyProvider(deltas))
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
@@ -796,6 +794,7 @@ def test_text_speech_events_stream_over_sse_without_cursor_ids(tmp_path):
                     break
             assert first == ": keepalive"
 
+
 def test_text_turn_applies_emotion_voice_style_only_when_supported(tmp_path):
     from datetime import UTC, datetime
 
@@ -869,3 +868,45 @@ def test_text_turn_omits_emotion_voice_style_when_intensity_is_zero(tmp_path):
         assert turn.status_code == 202
         receive_until(socket, "speech.completed")
     assert tts.styles == [None, None]
+
+
+def test_text_turn_sfw_mode_skips_server_tts_even_when_speech_true(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = start_turn(client, "SFW 응답 요청", speech=True, mode="sfw")
+        assert response.status_code == 202
+        for _ in range(30):
+            messages = client.get("/api/v1/messages").json()["items"]
+            assistant = [m for m in messages if m["role"] == "assistant"]
+            if assistant and assistant[-1]["state"] == "succeeded":
+                break
+            time.sleep(0.1)
+        assert assistant[-1]["text"] == "모의 응답입니다. 메시지를 받았어요."
+        events = client.get("/api/v1/events?after=0").json()["items"]
+        assert any(event["type"] == "chat.completed" for event in events)
+        assert all(event["type"].startswith("chat.") for event in events)
+    assert tts.requests == []
+
+
+def test_text_turn_normal_mode_with_speech_enabled_still_speaks(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(SOLO_WS, headers={"Origin": ORIGIN}) as socket,
+    ):
+        response = start_turn(client, "일반 모드 확인", speech=True, mode="normal")
+        assert response.status_code == 202
+        events = receive_until(socket, "speech.completed")
+    assert any(event["type"] == "speech.chunk" for event in events)
+    assert len(tts.requests) == 2
+
+
+def test_text_turn_rejects_unknown_mode_without_starting_tts(tmp_path):
+    tts = RecordingTTS()
+    app, _auth, _chat = fixture(tmp_path, tts=tts)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = start_turn(client, "잘못된 모드", speech=True, mode="unsafe")
+        assert response.status_code == 422
+    assert tts.requests == []

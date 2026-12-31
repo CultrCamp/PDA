@@ -1,22 +1,27 @@
 """Notification inbox, policy settings, Web Push subscriptions, and test delivery (FR-09/13/18).
 
-Durable inbox state is the source of truth. Realtime streams receive
-``notification.created/read/ack`` hints from an in-process hub; reconnecting
-clients catch up through ``GET /api/v1/notifications``.
+Durable inbox state is the source of truth. Notification transitions append
+``notification.created/read/ack`` events to the owner realtime event stream in
+the same transaction; reconnecting clients catch up through
+``GET /api/v1/notifications``.
 """
 
 import asyncio
 import logging
-from collections import deque
+import traceback
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from datetime import UTC, datetime, time
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
+from pda_mail.sidechannel import SidechannelMailDispatcher, SidechannelMailOutcome
+from pda_notifications.channels.config import ChannelKind
+from pda_notifications.delivery import NotificationDeliveryOrchestrator
 from pda_notifications.model import (
     DeliveryRecord,
     Notification,
@@ -31,6 +36,7 @@ from pda_notifications.policy import (
     QuietHours,
     RoutingDecision,
     Severity,
+    TimezoneSource,
 )
 from pda_notifications.push import PushDispatcher, build_subscription_keys
 from pda_notifications.service import NotificationService
@@ -40,79 +46,10 @@ from pda_notifications.store import (
     NotificationMissing,
 )
 from pda_notifications.webpush import VapidKeys
+from pda_persistence.notifications import NotificationUnavailable
+from pda_persistence.server_timezone import ServerTimezoneResolver
 
 logger = logging.getLogger(__name__)
-
-
-class NotificationEventHub:
-    """In-memory fan-out of transient notification hints per owner."""
-
-    def __init__(self) -> None:
-        self._subscriptions: dict[UUID, list[_HubSubscription]] = {}
-
-    def subscribe(self, owner_id: UUID) -> _HubSubscription:
-        subscription = _HubSubscription()
-        self._subscriptions.setdefault(owner_id, []).append(subscription)
-        return subscription
-
-    def unsubscribe(self, owner_id: UUID, subscription: _HubSubscription) -> None:
-        subscriptions = self._subscriptions.get(owner_id)
-        if not subscriptions:
-            return
-        with suppress(ValueError):
-            subscriptions.remove(subscription)
-        if not subscriptions:
-            self._subscriptions.pop(owner_id, None)
-
-    def publish(self, owner_id: UUID, event: dict[str, Any]) -> None:
-        for subscription in list(self._subscriptions.get(owner_id, ())):
-            subscription.push(event)
-
-
-class _HubSubscription:
-    def __init__(self) -> None:
-        self._events: deque[dict[str, Any]] = deque(maxlen=256)
-        self._wakeup = asyncio.Event()
-
-    def push(self, event: dict[str, Any]) -> None:
-        self._events.append(event)
-        self._wakeup.set()
-
-    def drain(self) -> list[dict[str, Any]]:
-        self._wakeup.clear()
-        items = list(self._events)
-        self._events.clear()
-        return items
-
-    async def wait(self, timeout: float) -> None:
-        if self._events:
-            return
-        with suppress(TimeoutError):
-            await asyncio.wait_for(self._wakeup.wait(), timeout=timeout)
-
-
-def notification_event(
-    owner_id: UUID,
-    kind: str,
-    notification: Notification,
-    *,
-    trace_id: UUID | None = None,
-) -> dict[str, Any]:
-    return {
-        "event_id": str(uuid4()),
-        "schema_version": 1,
-        "type": kind,
-        "occurred_at": datetime.now(UTC).isoformat(),
-        "trace_id": str(trace_id if trace_id is not None else uuid4()),
-        "stream_id": str(owner_id),
-        "seq": 0,
-        "payload": {
-            "notification_id": str(notification.id),
-            "severity": notification.severity,
-            "status": notification.status,
-            "deep_link": notification.deep_link,
-        },
-    }
 
 
 class _Input(BaseModel):
@@ -173,12 +110,26 @@ class NotificationTestInput(_Input):
     severity: Severity = "NORMAL"
     summary: str = Field(default="테스트 알림입니다.", min_length=1, max_length=2000)
     deep_link: str | None = None
+    mail_account_id: UUID | None = None
+    mail_to: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _mail_delivery_pair(self) -> NotificationTestInput:
+        if (self.mail_account_id is None) != (not self.mail_to):
+            raise ValueError("mail_account_id and mail_to must be provided together")
+        return self
 
 
 class NotificationTestResult(_Input):
     notification: Notification
     routing: RoutingDecision
     push: dict[str, int]
+    mail: SidechannelMailOutcome | None = None
+    scheduled_channels: list[ChannelKind] = Field(default_factory=list)
+
+
+class NotificationMailUnavailable(RuntimeError):
+    """Sidechannel mail delivery was requested but is not configured."""
 
 
 def _parse_time(value: str) -> time:
@@ -255,8 +206,6 @@ class NotificationPolicyStore:
 def install_notifications(
     app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]
 ) -> None:
-    hub = NotificationEventHub()
-    app.state.notification_hub = hub
     app.state.notification_policy_store = NotificationPolicyStore()
 
     def service(request: Request) -> NotificationService:
@@ -267,7 +216,15 @@ def install_notifications(
         if store is None:
             store = InMemoryNotificationStore()
             request.app.state.notification_store = store
-        value = NotificationService(store)
+        resolver = getattr(request.app.state, "server_timezone_resolver", None)
+        timezone: TimezoneSource = None
+        if isinstance(resolver, ServerTimezoneResolver):
+
+            def live_timezone() -> ZoneInfo | None:
+                return resolver.zoneinfo if resolver.initialized else None
+
+            timezone = live_timezone
+        value = NotificationService(store, timezone=timezone)
         request.app.state.notifications = value
         return value
 
@@ -277,6 +234,16 @@ def install_notifications(
     def dispatcher(request: Request) -> PushDispatcher | None:
         value = getattr(request.app.state, "push_dispatcher", None)
         return value if isinstance(value, PushDispatcher) else None
+
+    def sidechannel_mail(request: Request) -> SidechannelMailDispatcher | None:
+        value = getattr(request.app.state, "sidechannel_mail", None)
+        return value if isinstance(value, SidechannelMailDispatcher) else None
+
+    def notification_orchestrator(
+        request: Request,
+    ) -> NotificationDeliveryOrchestrator | None:
+        value = getattr(request.app.state, "notification_orchestrator", None)
+        return value if isinstance(value, NotificationDeliveryOrchestrator) else None
 
     def vapid_keys(request: Request) -> VapidKeys | None:
         value = getattr(request.app.state, "vapid_keys", None)
@@ -289,6 +256,9 @@ def install_notifications(
     async def apply_policy(request: Request, owner_id: UUID) -> NotificationPolicy:
         policy, _version = await policy_store(request).get(owner_id)
         service(request).set_policy(policy)
+        orchestrator = notification_orchestrator(request)
+        if orchestrator is not None:
+            orchestrator.service.set_policy(policy)
         return policy
 
     def error_response(request: Request, status: int, code: str, message: str):
@@ -313,6 +283,32 @@ def install_notifications(
             409,
             "notification_policy_conflict",
             "알림 설정 버전을 확인해 주세요.",
+        )
+
+    @app.exception_handler(NotificationMailUnavailable)
+    async def notification_mail_unavailable(
+        request: Request, _exc: NotificationMailUnavailable
+    ):
+        return error_response(
+            request,
+            503,
+            "mail_unavailable",
+            "메일 발송 경로를 사용할 수 없습니다.",
+        )
+
+    @app.exception_handler(NotificationUnavailable)
+    async def notification_unavailable(request: Request, exc: NotificationUnavailable):
+        exception_class, reason = classify_exception(exc)
+        logger.error(
+            "notification_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
+            getattr(request.state, "trace_id", None),
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
+        )
+        return error_response(
+            request, 503, "storage_unavailable", "알림 저장소에 연결할 수 없습니다."
         )
 
     Owner = Annotated[UUID, Depends(authorize)]
@@ -359,34 +355,22 @@ def install_notifications(
         request: Request, notification_id: UUID, owner_id: Owner
     ) -> Notification:
         await apply_policy(request, owner_id)
-        updated = await service(request).mark_read(owner_id, notification_id)
-        hub.publish(
+        return await service(request).mark_read(
             owner_id,
-            notification_event(
-                owner_id,
-                "notification.read",
-                updated,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
+            notification_id,
+            trace_id=getattr(request.state, "trace_id", None),
         )
-        return updated
 
     @app.post("/api/v1/notifications/{notification_id}/ack")
     async def ack_notification(
         request: Request, notification_id: UUID, owner_id: Owner
     ) -> Notification:
         await apply_policy(request, owner_id)
-        updated = await service(request).ack(owner_id, notification_id)
-        hub.publish(
+        return await service(request).ack(
             owner_id,
-            notification_event(
-                owner_id,
-                "notification.ack",
-                updated,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
+            notification_id,
+            trace_id=getattr(request.state, "trace_id", None),
         )
-        return updated
 
     @app.get("/api/v1/settings/notifications")
     async def notification_policy(
@@ -473,6 +457,9 @@ def install_notifications(
             validate_deep_link(body.deep_link)
         except ValueError:
             raise HTTPException(422) from None
+        mail_dispatcher = sidechannel_mail(request)
+        if body.mail_account_id is not None and mail_dispatcher is None:
+            raise NotificationMailUnavailable
         svc = service(request)
         notification = await svc.create(
             owner_id,
@@ -484,31 +471,48 @@ def install_notifications(
                 dedup_key=f"test:{uuid4()}",
                 deep_link=body.deep_link,
             ),
+            trace_id=getattr(request.state, "trace_id", None),
         )
         routing = svc.routing(notification.severity)
-        hub.publish(
-            owner_id,
-            notification_event(
-                owner_id,
-                "notification.created",
-                notification,
-                trace_id=getattr(request.state, "trace_id", None),
-            ),
-        )
         push_counts = {"sent": 0, "failed": 0, "deactivated": 0}
         dispatcher_instance = dispatcher(request)
         if dispatcher_instance is not None:
-            outcome = await dispatcher_instance.deliver(owner_id, notification.id)
+            outcome = await dispatcher_instance.deliver(
+                owner_id, notification.id, routing=routing
+            )
             push_counts = {
                 "sent": outcome.sent,
                 "failed": outcome.failed,
                 "deactivated": outcome.deactivated,
             }
             notification = await svc.get(owner_id, notification.id)
+        mail_outcome = None
+        if mail_dispatcher is not None and body.mail_account_id is not None:
+            mail_outcome = await mail_dispatcher.deliver(
+                owner_id,
+                notification.id,
+                account_id=body.mail_account_id,
+                recipients=body.mail_to,
+                subject=f"[PDA] {notification.severity} 알림",
+                body=notification.summary,
+                correlation_id=getattr(request.state, "trace_id", None),
+            )
+            notification = await svc.get(owner_id, notification.id)
+        scheduled_channels: list[ChannelKind] = []
+        orchestrator = notification_orchestrator(request)
+        if orchestrator is not None:
+            scheduled_channels = await orchestrator.schedule_after_push(
+                owner_id,
+                notification.id,
+                push_sent=push_counts["sent"],
+                trace_id=getattr(request.state, "trace_id", None),
+            )
         return NotificationTestResult(
             notification=notification,
             routing=routing,
             push=push_counts,
+            mail=mail_outcome,
+            scheduled_channels=scheduled_channels,
         )
 
     @app.get("/api/v1/notifications/{notification_id}/deliveries")

@@ -1,13 +1,13 @@
 {
-  "name": "AI Companion",
-  "short_name": "Companion",
-  "description": "개인 AI 동반자 및 홈랩 운영 보조 PWA",
+  "name": "Personal Digital Affection",
+  "short_name": "PDA",
+  "description": "Personal Digital Affection",
   "lang": "ko",
   "start_url": "/app",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#eef1ed",
-  "theme_color": "#255443",
+  "background_color": "#0e0d18",
+  "theme_color": "#161425",
   "icons": [
     {
       "src": "/icons/icon-192.png",

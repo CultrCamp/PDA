@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ChatRequestError, chatRequest } from "./chat";
+import { ChatRequestError } from "./chat";
 import { notifyAuthDenied } from "./navigation";
-import type { CharacterBundle } from "./characters";
+import { useActiveCharacter } from "./activeCharacter";
 import {
   areaLabels, formatIndexBannerState, formatProvenanceMeta, isExpiringSoon, knowledgeApi, scopeLabels,
   normalizeScopeForArea,
@@ -11,6 +11,9 @@ import type {
   DocumentSummary, EmbeddingSpace, IndexStatus, KnowledgeArea, KnowledgeDocument, KnowledgeScope,
   ScopeMode, SearchHit, SearchResult, Target, TargetInput,
 } from "./knowledge";
+import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { formatDateTimeInZone } from "./serverTimezoneFormat";
+import { Button } from "./ui/primitives";
 
 const areaOptions = Object.entries(areaLabels) as [KnowledgeArea, string][];
 const scopeOptions = Object.entries(scopeLabels) as [KnowledgeScope, string][];
@@ -22,7 +25,6 @@ const conflictLabels = { contradicts: "충돌", supersedes: "대체", merges: "�
 const dependencyLabels = {
   depends_on: "의존", routes_to: "라우팅", backs_up: "백업", monitors: "감시", hosted_on: "호스팅",
 };
-const dateFormat = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 const tokenBudget = 2400;
 
 type Failure = { state: "error" | "permission_denied"; message: string };
@@ -37,44 +39,35 @@ function failure(error: unknown, fallback: string): Failure {
 }
 
 export function useKnowledgeCharacter(enabled: boolean) {
+  const active = useActiveCharacter(enabled);
   const [context, setContext] = useState<{ id: string | null; error: Failure | null }>();
   useEffect(() => {
     if (!enabled) {
       setContext(undefined);
       return;
     }
-    const controller = new AbortController();
-    let refreshing = false;
-    async function refresh() {
-      if (refreshing || document.hidden) return;
-      refreshing = true;
-      try {
-        const character = await chatRequest<CharacterBundle>("/characters/active", { signal: controller.signal });
-        if (!controller.signal.aborted) setContext({ id: character.id, error: null });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (error instanceof ChatRequestError && (error.status === 404 || error.code === "character_mapping_required")) {
-          setContext({ id: null, error: null });
-        } else {
-          const problem = failure(error, "활성 캐릭터를 확인하지 못했습니다.");
-          if (problem.state === "permission_denied") notifyAuthDenied();
-          setContext({ id: null, error: problem });
-        }
-      } finally {
-        refreshing = false;
+    if (active.error) {
+      if (active.error instanceof ChatRequestError && (active.error.status === 404 || active.error.code === "character_mapping_required")) {
+        setContext({ id: null, error: null });
+        return;
       }
+      const problem = failure(active.error, "활성 캐릭터를 확인하지 못했습니다.");
+      if (problem.state === "permission_denied") {
+        notifyAuthDenied();
+        setContext({ id: active.bundle?.id ?? null, error: problem });
+      } else if (active.bundle) {
+        setContext({ id: active.bundle.id, error: null });
+      } else {
+        setContext({ id: null, error: problem });
+      }
+      return;
     }
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 4000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [enabled]);
+    if (active.bundle) {
+      setContext({ id: active.bundle.id, error: null });
+    } else if (!active.loading) {
+      setContext({ id: null, error: null });
+    }
+  }, [enabled, active.bundle, active.error, active.loading]);
   return context;
 }
 
@@ -82,8 +75,8 @@ function FailureMessage({ problem }: { problem: Failure }) {
   return <p className="provider-error" role="alert" data-async-state={problem.state}>{problem.message}</p>;
 }
 
-function SearchCard({ hit, targets, onOpen, disabled }: {
-  hit: SearchHit; targets: Target[]; onOpen: () => void; disabled: boolean;
+function SearchCard({ hit, targets, onOpen, disabled, timeZone }: {
+  hit: SearchHit; targets: Target[]; onOpen: () => void; disabled: boolean; timeZone: string | null;
 }) {
   const meta = formatProvenanceMeta(hit);
   const expiresAt = hit.provenance.expires_at;
@@ -99,7 +92,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
         {expiresAt && (
           <span data-warning={expiringSoon}>
             {expiringSoon ? "만료 임박" : "만료"}{" "}
-            <time dateTime={expiresAt}>{dateFormat.format(new Date(expiresAt))}</time>
+            <time dateTime={expiresAt}>{formatDateTimeInZone(expiresAt, timeZone)}</time>
           </span>
         )}
         {hit.conflicts.map((conflict) => (
@@ -110,7 +103,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
         ))}
       </div>
       <p className="provider-meta">
-        {meta.source} · {meta.timestampLabel} <time dateTime={meta.timestamp}>{dateFormat.format(new Date(meta.timestamp))}</time>
+        {meta.source} · {meta.timestampLabel} <time dateTime={meta.timestamp}>{formatDateTimeInZone(meta.timestamp, timeZone)}</time>
       </p>
       <p className="provider-meta">FTS {hit.fts_rank ?? "—"} · 벡터 {hit.vector_rank ?? "—"} · RRF {hit.rrf_score.toFixed(4)}</p>
       {hit.area === "infrastructure" && (
@@ -122,7 +115,7 @@ function SearchCard({ hit, targets, onOpen, disabled }: {
           ])}
         </div>
       )}
-      <button type="button" disabled={disabled} onClick={onOpen}>문서 열기</button>
+      <Button type="button" size="sm" hug disabled={disabled} onClick={onOpen}>문서 열기</Button>
     </article>
   );
 }
@@ -133,6 +126,7 @@ const initialDraft = {
 };
 
 export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string | null }) {
+  const timeZone = useDisplayTimezone();
   const [documents, setDocuments] = useState<DocumentSummary[]>();
   const [targets, setTargets] = useState<Target[]>([]);
   const [status, setStatus] = useState<IndexStatus>();
@@ -342,7 +336,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
         {loadError && (
           <>
             <FailureMessage problem={loadError} />
-            <button type="button" onClick={() => setRevision((value) => value + 1)}>다시 불러오기</button>
+            <Button type="button" size="sm" hug onClick={() => setRevision((value) => value + 1)}>다시 불러오기</Button>
           </>
         )}
         <div aria-live="polite" data-async-state={reindexState === "building" ? "reindexing" : status ? "success" : loadError?.state ?? "loading"}>
@@ -363,7 +357,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
           <label>임베딩 차원 <input type="number" min={1} max={16000} required
             value={dimensions ?? activeSpace?.dimensions ?? ""} disabled={reindexState === "building"}
             onChange={(event) => setDimensions(event.target.value)} /></label>
-          <button disabled={!status || reindexState === "building"}>재색인</button>
+          <Button type="submit" variant="primary" size="sm" disabled={!status || reindexState === "building"}>재색인</Button>
         </form>
       </section>
 
@@ -386,7 +380,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
               <option value="character_only" disabled={!activeCharacterId}>캐릭터만</option>
             </select>
           </label>
-          <button disabled={searching || !query.trim() || !areas.length}>검색</button>
+          <Button type="submit" variant="primary" size="sm" disabled={searching || !query.trim() || !areas.length}>검색</Button>
         </form>
         <fieldset className="knowledge-controls">
           <legend>검색 영역</legend>
@@ -403,7 +397,8 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
         {result?.degraded && <p data-async-state="degraded" role="status">벡터 검색을 사용할 수 없어 전문 검색 결과만 표시합니다.</p>}
         {result?.hits.length === 0 && <p data-async-state="empty" role="status">검색 결과가 없습니다.</p>}
         {result?.hits.map((hit) => <SearchCard key={hit.chunk_id} hit={hit} targets={targets}
-          disabled={Boolean(operation)} onOpen={() => void openDocument(hit.document_id)} />)}
+          disabled={Boolean(operation)} timeZone={timeZone}
+          onOpen={() => void openDocument(hit.document_id)} />)}
       </section>
 
       <section className="provider-section memory-panel" aria-label="문서 관리">
@@ -418,12 +413,12 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
             }}>
               <option value="">새 문서</option>
               {documents.map((item) => <option key={item.id} value={item.id}>
-                {documentNames[item.id] ?? [areaLabels[item.area], scopeLabels[item.scope_kind], dateFormat.format(new Date(item.updated_at)), item.id.slice(0, 8)].join(" · ")}
+                {documentNames[item.id] ?? [areaLabels[item.area], scopeLabels[item.scope_kind], formatDateTimeInZone(item.updated_at, timeZone), item.id.slice(0, 8)].join(" · ")}
               </option>)}
             </select>
           </label>
         )}
-        <form ref={documentForm} className="memory-search knowledge-editor" onSubmit={save}>
+        <form ref={documentForm} className="knowledge-editor" onSubmit={save}>
           <label>제목 <input required value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
           <label>문서 영역
             <select value={draft.area} disabled={Boolean(editing)} onChange={(event) => setDraft({
@@ -451,8 +446,10 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
           <label className="knowledge-wide">인용
             <input value={draft.citation} onChange={(event) => setDraft({ ...draft, citation: event.target.value })} />
           </label>
-          <button disabled={!normalized || Boolean(operation)}>{editing ? "변경 저장" : "문서 등록"}</button>
-          {editing && <button type="button" disabled={Boolean(operation)} onClick={() => void remove()}>문서 삭제</button>}
+          <div className="knowledge-editor-actions">
+            <Button type="submit" variant="primary" size="sm" disabled={!normalized || Boolean(operation)}>{editing ? "변경 저장" : "문서 등록"}</Button>
+            {editing && <Button type="button" variant="ghost" size="sm" disabled={Boolean(operation)} onClick={() => void remove()}>문서 삭제</Button>}
+          </div>
         </form>
         <form className="knowledge-controls" aria-label="인프라 대상 등록" onSubmit={registerTarget}>
           <label>대상 이름 <input required value={targetName} onChange={(event) => setTargetName(event.target.value)} /></label>
@@ -461,7 +458,7 @@ export function KnowledgeView({ activeCharacterId }: { activeCharacterId: string
               {Object.entries(targetKinds).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select>
           </label>
-          <button disabled={Boolean(operation)}>대상 등록</button>
+          <Button type="submit" variant="primary" size="sm" disabled={Boolean(operation)}>대상 등록</Button>
         </form>
         {operation && <p data-async-state="loading" role="status">문서 관리 요청을 처리 중입니다.</p>}
         {notice && <p role="status">{notice}</p>}

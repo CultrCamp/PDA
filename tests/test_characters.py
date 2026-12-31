@@ -39,13 +39,24 @@ def test_character_api_fails_closed_and_uses_typed_responses():
         assert (
             client.post(
                 f"/api/v1/characters/{uuid4()}/activate",
-                headers={"Origin": "http://testserver"},
+                headers={
+                    "Origin": "http://testserver",
+                    "Idempotency-Key": str(uuid4()),
+                },
+                json={"expected_version": 1, "expected_epoch": 1},
             ).status_code
             == 503
         )
     with TestClient(create_app()) as anonymous:
         assert anonymous.get("/api/v1/characters").status_code == 401
-        assert anonymous.post(f"/api/v1/characters/{uuid4()}/activate").status_code == 401
+        assert (
+            anonymous.post(
+                f"/api/v1/characters/{uuid4()}/activate",
+                headers={"Idempotency-Key": str(uuid4())},
+                json={"expected_version": 1, "expected_epoch": 1},
+            ).status_code
+            == 401
+        )
 
 
 def test_bundle_rejects_components_owned_by_another_character():

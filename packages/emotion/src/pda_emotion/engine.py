@@ -7,6 +7,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from pda_emotion.events import (
+    flush_transition_logging,
+    record_state_transition,
+    transition_logging,
+)
 from pda_emotion.model import (
     EXPRESSION_IDS,
     IDLE_STYLES,
@@ -62,6 +67,12 @@ def _finite(value: float) -> float:
     return value if math.isfinite(value) else 0.0
 
 
+def clamp_expression_intensity(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("expression intensity must be finite")
+    return float(max(0.0, min(1.0, value)))
+
+
 def decay_emotion(
     emotion: EmotionState,
     limits: EmotionLimits,
@@ -106,9 +117,7 @@ def validate_hint(hint: ExpressionHint | None) -> ExpressionHint | None:
     return normalized
 
 
-def _derive_expression(
-    emotion: EmotionState, relationship: RelationshipState
-) -> str:
+def _derive_expression(emotion: EmotionState, relationship: RelationshipState) -> str:
     valence = emotion.valence
     arousal = emotion.arousal
     dominance = emotion.dominance
@@ -184,12 +193,10 @@ def expression_plan(
     if expression == "neutral":
         intensity = 0.0
     else:
-        intensity = min(limits.max_expression_intensity, _intensity(emotion, relationship))
-    motion = (
-        validated.motion
-        if validated and validated.motion is not None
-        else "idle"
-    )
+        intensity = min(
+            limits.max_expression_intensity, _intensity(emotion, relationship)
+        )
+    motion = validated.motion if validated and validated.motion is not None else "idle"
     gaze_preset = (
         validated.gaze if validated and validated.gaze is not None else "center"
     )
@@ -272,7 +279,8 @@ def apply_emotion(
     window = previous.window
     if (
         window.started_at is None
-        or (now - window.started_at).total_seconds() >= limits.relationship_window_seconds
+        or (now - window.started_at).total_seconds()
+        >= limits.relationship_window_seconds
         or (now - window.started_at).total_seconds() < 0
     ):
         window = RelationshipWindow(started_at=now)
@@ -283,9 +291,7 @@ def apply_emotion(
         requested = _finite(getattr(delta, name))
         step = limits.relationship_max_step[name]
         bounded = clamp(requested, -step, step)
-        accumulated = (
-            affection_delta if name == "affection" else familiarity_delta
-        )
+        accumulated = affection_delta if name == "affection" else familiarity_delta
         remaining = max(0.0, limits.relationship_window_max[name] - accumulated)
         applied = clamp(bounded, -remaining, remaining)
         low, high = _DOMAINS[name]
@@ -314,7 +320,11 @@ def apply_emotion(
         version=previous.version + 1,
         updated_at=now,
     )
-    return Transition(stored=stored, validated_delta=validated_delta, hint=hint)
+    transition = Transition(
+        stored=stored, validated_delta=validated_delta, hint=hint
+    )
+    record_state_transition(previous, stored)
+    return transition
 
 
 class EmotionEngine:
@@ -347,18 +357,24 @@ class EmotionEngine:
         context_ref: UUID | None = None,
         temporary: bool = False,
         now: datetime | None = None,
+        trace_id: UUID | None = None,
     ) -> ApplyOutcome:
-        return await self.store.apply(
-            persona_id,
-            event_id,
-            proposal,
-            source=source,
-            context_ref=context_ref,
-            temporary=temporary,
-            limits=self.limits,
-            instance_id=self.instance_id,
-            now=now or self._clock(),
-        )
+        with transition_logging(trigger=source, temporary=temporary) as collector:
+            outcome = await self.store.apply(
+                persona_id,
+                event_id,
+                proposal,
+                source=source,
+                context_ref=context_ref,
+                temporary=temporary,
+                limits=self.limits,
+                instance_id=self.instance_id,
+                now=now or self._clock(),
+                trace_id=trace_id,
+            )
+            if outcome.applied:
+                flush_transition_logging(collector)
+            return outcome
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
         return await self.store.snapshot(persona_id)
@@ -380,7 +396,9 @@ class EmotionEngine:
         return await self.store.get_expression_intensity(owner_id)
 
     async def set_expression_intensity(self, owner_id: UUID, value: float) -> float:
-        return await self.store.set_expression_intensity(owner_id, value)
+        return await self.store.set_expression_intensity(
+            owner_id, clamp_expression_intensity(value)
+        )
 
 
 def default_stored(now: datetime) -> StoredEmotion:

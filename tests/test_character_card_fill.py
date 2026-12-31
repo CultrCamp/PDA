@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import json
 import secrets
+from importlib.resources import files
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -8,8 +10,12 @@ import httpx2
 import pytest
 
 from pda_agent_runtime.character_card import (
+    FILL_PROMPT_BUNDLE,
+    FILL_SYSTEM_PROMPT,
     CharacterCardFillError,
     build_character_card_fill_request,
+    load_fill_prompt,
+    load_fill_prompt_bundle,
     parse_character_card_fill,
 )
 from pda_agent_runtime.llm_slot import LLMSlotStore
@@ -237,3 +243,60 @@ def test_character_card_fill_reports_missing_provider_and_invalid_output(
             assert invalid.json()["code"] == "invalid_model_output"
 
     asyncio.run(run())
+
+
+def test_character_card_fill_prompt_manifest_and_hash_are_verified(
+    tmp_path: Path,
+) -> None:
+    root = files("pda_agent_runtime").joinpath("prompts", "character_card_fill")
+    manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+    prompt_bytes = root.joinpath("prompt.md").read_bytes()
+    normalized = prompt_bytes.replace(b"\r\n", b"\n")
+    prompt_text = normalized.decode("utf-8")
+
+    assert manifest["role"] == "character_card_fill"
+    assert manifest["prompt_version"] == 1
+    assert manifest["prompt_file"] == "prompt.md"
+    assert manifest["prompt_sha256"] == hashlib.sha256(normalized).hexdigest()
+    assert manifest["input_schema"] == "CharacterCardFillInput"
+    assert manifest["output_schema"] == "CharacterCardFill"
+    assert manifest["allowed_tool_classes"] == []
+    assert manifest["execution_mode"] == "llm"
+    assert FILL_SYSTEM_PROMPT == prompt_text
+    assert load_fill_prompt() == prompt_text
+    assert FILL_PROMPT_BUNDLE.role == "character_card_fill"
+    assert FILL_PROMPT_BUNDLE.prompt_version == manifest["prompt_version"]
+    assert FILL_PROMPT_BUNDLE.prompt_file == manifest["prompt_file"]
+    assert FILL_PROMPT_BUNDLE.prompt_sha256 == manifest["prompt_sha256"]
+    assert FILL_PROMPT_BUNDLE.input_schema == "CharacterCardFillInput"
+    assert FILL_PROMPT_BUNDLE.output_schema == "CharacterCardFill"
+    assert FILL_PROMPT_BUNDLE.allowed_tool_classes == ()
+    assert FILL_PROMPT_BUNDLE.execution_mode == "llm"
+    assert FILL_PROMPT_BUNDLE.prompt_text == prompt_text
+    assert load_fill_prompt_bundle() == FILL_PROMPT_BUNDLE
+
+    def write_case(
+        name: str, *, prompt: bytes = prompt_bytes, **changes: object
+    ) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "prompt.md").write_bytes(prompt)
+        data = dict(manifest)
+        data.update(changes)
+        (directory / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("bad-hash", prompt_sha256="0" * 64))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("bad-role", role="main"))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("tools", allowed_tool_classes=["server_read"]))
+    with pytest.raises(ValueError):
+        load_fill_prompt(write_case("traversal", prompt_file="../prompt.md"))
+    missing = write_case("missing")
+    data = dict(manifest)
+    del data["prompt_version"]
+    (missing / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_fill_prompt(missing)
