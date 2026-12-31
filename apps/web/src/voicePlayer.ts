@@ -145,6 +145,14 @@ export class VoicePlayer {
 
   /** Stops any in-flight audio and prepares the player for a new turn. */
   begin(): void {
+    if (
+      this.generationId !== null &&
+      !this.feedbackSent &&
+      (this.played || this.hadAudio || this.held.length > 0)
+    ) {
+      // Report the interrupted generation before resetting its state.
+      this.stop();
+    }
     this.stopSources();
     this.clearHeld();
     this.stopLipSync();

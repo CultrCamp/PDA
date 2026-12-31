@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { VoicePlayer } from "../src/voicePlayer.ts";
 import type { ScheduledChunk, VoiceChunkMeta } from "../src/voicePlayer.ts";
@@ -1178,6 +1180,95 @@ test("VoicePlayer barge-in stop reports partial playback feedback once with stop
     barge_in_stopped_ms: 80,
     late_chunks_dropped: 0,
   });
+  session.cancel();
+});
+
+test("Voice stop aborts playback before cancelling the session so barge-in feedback is sent", () => {
+  const context = new FakeAudioContext();
+  const frames: string[] = [];
+  const session = new VoiceSession(frame => frames.push(frame), () => {});
+  const player = new VoicePlayer(() => {}, context as unknown as AudioContext);
+  player.prepare();
+  const performance = new SpeechPerformance({ player, owner: "voice" });
+  const generationId = session.start({ sample_rate: 24000 });
+  performance.beginGeneration(generationId);
+  player.play(pcmChunk(4800, 1), 24000, { generationId, segmentId: "seg-1" });
+  context.currentTime = 0.08;
+  // Mirror VoiceControls.stop(): abort playback while the session listener is
+  // still subscribed, then cancel the session.
+  performance.abort("stopped");
+  session.cancel();
+
+  const parsed = frames.map(
+    frame => JSON.parse(frame) as { type: string; payload?: Record<string, unknown> },
+  );
+  const feedbackIndex = parsed.findIndex(frame => frame.type === "voice.playback_feedback");
+  const cancelIndex = parsed.findIndex(frame => frame.type === "voice.cancel");
+  assert.ok(feedbackIndex >= 0, "barge-in feedback must be emitted");
+  assert.ok(
+    cancelIndex > feedbackIndex,
+    "voice.playback_feedback must be sent before voice.cancel",
+  );
+  assert.deepEqual(parsed[feedbackIndex]!.payload, {
+    generation: 1,
+    played_chunks: 1,
+    playback_completed: false,
+    playback_started_ms: 0,
+    barge_in_stopped_ms: 80,
+    late_chunks_dropped: 0,
+  });
+});
+
+test("VoiceControls.stop aborts performance before cancelling the session", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/VoiceControls.tsx"),
+    "utf8",
+  );
+  const abortIndex = source.indexOf("active.performance.abort");
+  const cancelIndex = source.indexOf("active.session.cancel");
+  assert.ok(abortIndex >= 0, "stop() must abort the performance");
+  assert.ok(cancelIndex >= 0, "stop() must cancel the session");
+  assert.ok(
+    abortIndex < cancelIndex,
+    "performance.abort() must run before session.cancel()",
+  );
+});
+
+test("VoicePlayer begin reports an interrupted generation before starting the next one", () => {
+  const context = new FakeAudioContext();
+  const frames: string[] = [];
+  const session = new VoiceSession(frame => frames.push(frame), () => {});
+  const player = new VoicePlayer(() => {}, context as unknown as AudioContext);
+  player.prepare();
+  const generationId = session.start({ sample_rate: 24000 });
+  player.begin();
+  player.play(pcmChunk(4800, 1), 24000, { generationId, segmentId: "seg-1" });
+  context.currentTime = 0.08;
+  // A new generation starts while the previous one is still in flight.
+  player.begin();
+
+  const feedback = () =>
+    frames
+      .map(frame => JSON.parse(frame) as { type: string; payload: Record<string, unknown> })
+      .filter(frame => frame.type === "voice.playback_feedback");
+  assert.equal(feedback().length, 1);
+  assert.deepEqual(feedback()[0]!.payload, {
+    generation: 1,
+    played_chunks: 1,
+    playback_completed: false,
+    playback_started_ms: 0,
+    barge_in_stopped_ms: 80,
+    late_chunks_dropped: 0,
+  });
+
+  // Repeating begin() with no new generation must not resend feedback.
+  player.begin();
+  assert.equal(feedback().length, 1);
+  player.play(pcmChunk(480, 2), 24000, {
+    generationId: "next-generation",
+    segmentId: "seg-2",
+  });
+  assert.equal(feedback().length, 1);
   session.cancel();
 });
 
