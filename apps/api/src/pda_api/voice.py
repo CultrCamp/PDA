@@ -22,6 +22,7 @@ from pda_api.speech_pipeline import (
     SpeechUtteranceRunner,
     TerminalGuard,
     active_character_context,
+    record_request_failure,
 )
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
@@ -32,6 +33,7 @@ from pda_persistence.chat import (
 )
 from pda_persistence.providers import ProviderUnavailable
 from pda_providers.speech import AudioSource, SpeechProviderError
+from pda_speech import STTRequestTracker, VoiceTurnOutcome, VoiceTurnTracker
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +119,8 @@ class VoiceSession:
         self.character_generation_id: UUID | None = None
         self.character_epoch: int | None = None
         self.has_character_context = False
+        self.turn_tracker: VoiceTurnTracker | None = None
+        self._turn_audio_emitted = False
         self.send_lock = asyncio.Lock()
 
     async def authorize(self) -> None:
@@ -126,10 +130,59 @@ class VoiceSession:
         ):
             raise HTTPException(401)
 
+    def _begin_turn_tracker(self, generation: UUID) -> None:
+        self.turn_tracker = VoiceTurnTracker(turn_id=str(generation))
+        self._turn_audio_emitted = False
+
+    def _mark_synth_started(self) -> None:
+        if self.turn_tracker is not None:
+            self.turn_tracker.mark_synth_started()
+
+    def _finish_turn_tracker(self, **kwargs: Any) -> None:
+        tracker = self.turn_tracker
+        if tracker is None:
+            return
+        self.turn_tracker = None
+        tracker.finish(**kwargs)
+
+    def _observe_voice_event(self, kind: str, payload: dict[str, Any]) -> None:
+        tracker = self.turn_tracker
+        if tracker is None:
+            return
+        if kind == "speech.chunk":
+            if not self._turn_audio_emitted:
+                self._turn_audio_emitted = True
+                tracker.mark_first_audio()
+            return
+        if kind == "speech.completed":
+            skipped = bool(payload.get("skipped"))
+            text_fallback = bool(payload.get("text_fallback")) or skipped
+            self._finish_turn_tracker(
+                outcome=(
+                    VoiceTurnOutcome.FALLBACK if text_fallback else VoiceTurnOutcome.OK
+                ),
+                text_fallback=text_fallback,
+            )
+            return
+        if kind == "speech.stopped":
+            tracker.mark_barge_in()
+            tracker.mark_stopped()
+            self._finish_turn_tracker(barge_in=True)
+            return
+        if kind == "voice.failed":
+            stage = payload.get("stage")
+            raw_reason = payload.get("code")
+            reason = raw_reason if isinstance(raw_reason, str) else None
+            if stage == "tts" and not self._turn_audio_emitted:
+                self._finish_turn_tracker(text_fallback=True, reason=reason)
+            else:
+                self._finish_turn_tracker(failed=True, reason=reason)
+
     async def emit(self, generation: UUID, kind: str, **payload: Any) -> None:
         async with self.send_lock:
             if self.generation != generation:
                 return
+            self._observe_voice_event(kind, payload)
             data = dict(payload)
             if self.has_character_context and kind in {
                 "voice.plan",
@@ -164,6 +217,9 @@ class VoiceSession:
         self.generation = None
         self.audio.clear()
         self.stage = "idle"
+        if self.turn_tracker is not None:
+            self.turn_tracker.mark_stopped()
+            self._finish_turn_tracker(barge_in=True)
         if self.task:
             task, self.task = self.task, None
             await _settle_cancelled(task)
@@ -273,11 +329,17 @@ class VoiceSession:
             if self.stage != "recording" or not self.audio or data:
                 raise ValueError("invalid_commit")
             self.stage = "transcribing"
+            self._begin_turn_tracker(generation)
             audio = bytes(self.audio)
             self.audio.clear()
             self.task = asyncio.create_task(self.transcribe(generation, audio))
 
     async def transcribe(self, generation: UUID, pcm: bytes) -> None:
+        tracker = STTRequestTracker(
+            audio_duration_ms=max(0, round(len(pcm) * 1000 / (SAMPLE_RATE * 2)))
+        )
+        tracker.started()
+        tracker.record_chunk(pcm)
         try:
             provider = await self.provider("stt")
             with io.BytesIO() as buffer:
@@ -294,15 +356,23 @@ class VoiceSession:
                 char.isalnum() for char in stripped
             ):
                 raise SpeechProviderError("empty_transcript")
+            tracker.finished(transcript=text)
             if self.generation != generation:
                 return
         except (SpeechProviderError, TimeoutError, ProviderUnavailable) as exc:
+            record_request_failure(tracker, exc)
             if self.generation == generation:
                 self.stage = "failed"
             await self.emit(
                 generation, "voice.failed", stage="stt", code=error_code(exc)
             )
             return
+        except asyncio.CancelledError:
+            tracker.failed(reason="cancelled")
+            raise
+        except Exception as exc:
+            record_request_failure(tracker, exc)
+            raise
         del pcm, source
         await self.submit_transcript(generation, text.strip())
 
@@ -358,6 +428,7 @@ class VoiceSession:
         )
         self.runner = runner
         self.guard = runner.guard
+        self._mark_synth_started()
         try:
             await runner.run()
         finally:

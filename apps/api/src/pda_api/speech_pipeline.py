@@ -54,6 +54,8 @@ from pda_speech import (
     SpeechDirector,
     SpeechIR,
     SpeechPlan,
+    STTRequestTracker,
+    TTSRequestTracker,
     VocalizationEvent,
     VocalizationSegment,
     default_profile,
@@ -117,6 +119,17 @@ def error_code(exc: Exception) -> str:
     if isinstance(exc, TimeoutError):
         return "timeout"
     return "provider_unavailable"
+
+
+def record_request_failure(
+    tracker: STTRequestTracker | TTSRequestTracker,
+    exc: BaseException,
+) -> None:
+    """Record a failed speech request with a sanitized reason only."""
+    if isinstance(exc, SpeechProviderError):
+        tracker.failed(reason=exc.code)
+        return
+    tracker.failed(error=exc)
 
 
 async def resolve_emotion_voice_style(app: FastAPI, owner_id: UUID) -> str | None:
@@ -1011,6 +1024,14 @@ class PhraseSynthesizer:
         emitted = 0
         plan_emitted = False
         provider = cast(TTSProvider, target.provider)
+        estimated_audio_duration_ms = int(plan_payload["plan"]["duration_ms"])
+        tracker = TTSRequestTracker(audio_duration_ms=estimated_audio_duration_ms)
+        tracker.started()
+
+        def actual_audio_duration_ms() -> int:
+            if emitted > 0 and capabilities.audio_format == "pcm_s16le":
+                return round(emitted / (capabilities.sample_rate * 2) * 1000)
+            return estimated_audio_duration_ms
 
         async def attempt() -> str:
             nonlocal emitted, plan_emitted
@@ -1032,22 +1053,43 @@ class PhraseSynthesizer:
                             await emit_plan(plan_payload)
                             plan_emitted = True
                         audio_state["emitted"] = True
+                        chunk = audio[start : start + MAX_CHUNK_BYTES]
                         await emit_chunk(
                             _chunk_payload(
                                 snapshot,
-                                audio=audio[start : start + MAX_CHUNK_BYTES],
+                                audio=chunk,
                                 sample_rate=capabilities.sample_rate,
                                 segment_id=segment_id,
                                 segment_index=segment_index,
                             )
                         )
+                        tracker.record_chunk(chunk)
             if cancelled is not None and cancelled():
                 return "cancelled"
             if not emitted:
                 raise SpeechProviderError("empty_audio")
             return "ok"
 
-        return await asyncio.wait_for(attempt(), timeout=TTS_PHRASE_TIMEOUT_SECONDS)
+        try:
+            result = await asyncio.wait_for(
+                attempt(), timeout=TTS_PHRASE_TIMEOUT_SECONDS
+            )
+        except asyncio.CancelledError:
+            tracker.set_audio_duration_ms(actual_audio_duration_ms())
+            tracker.failed(reason="cancelled")
+            raise
+        except Exception as exc:
+            tracker.set_audio_duration_ms(actual_audio_duration_ms())
+            record_request_failure(tracker, exc)
+            raise
+        tracker.set_audio_duration_ms(actual_audio_duration_ms())
+        if result == "ok":
+            tracker.finished(
+                speech_ir=phrase.plan.ir if phrase.plan is not None else None
+            )
+        else:
+            tracker.failed(reason="cancelled")
+        return result
 
 
 class TerminalGuard:
