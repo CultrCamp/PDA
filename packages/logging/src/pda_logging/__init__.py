@@ -19,6 +19,15 @@ from pda_logging.audit_view import (
     LoggingAuditViewResult,
     OperationalLogRingBuffer,
 )
+from pda_logging.audit_view import (
+    KNOWN_LOG_COMPONENTS as KNOWN_LOG_COMPONENTS,
+)
+from pda_logging.audit_view import (
+    OperationalLogQueryResult as OperationalLogQueryResult,
+)
+from pda_logging.audit_view import (
+    query_operational_logs as query_operational_logs,
+)
 from pda_logging.content import (
     CONTENT_SINK_FAILED_EVENT,
     CONTENT_SINK_FAILED_REASON,
