@@ -1,6 +1,6 @@
 # 이슈 #96 사이드채널 알림용 메일 송신 전용 경로 — 인계
 
-[이슈 #96](https://github.com/CultrCamp/PDA/issues/96) 작업 인계 기록입니다. 부모 #61, [ADR-021](../adrs/ADR-021.md), [메일 MCP 명세](../mail-mcp-spec.md), [FR-16](../srs/FR-16.md), [FR-18](../srs/FR-18.md), [SECURITY §4](../SECURITY.md)에 대응합니다.
+[이슈 #96](https://github.com/CultrCamp/PDA/issues/96) 작업 인계 기록입니다. 부모 #61, [ADR-021](../adrs/ADR-021.md), [메일 MCP 명세](../specs/mail-mcp-spec.md), [FR-16](../srs/FR-16.md), [FR-18](../srs/FR-18.md), [SECURITY §4](../SECURITY.md)에 대응합니다.
 
 **상태: 구현·검증 완료.**
 

@@ -2,7 +2,7 @@
 v1.1 / 2026-12-21 KST | FR-03/04/06/07/09/10/12/13/14/15/18/19/20/21/23/24/25/26/27
 이 문서는 목표 토폴로지 및 운영 절차이며 현재 구현된 Compose 파일을 의미하지 않는다. 실제 도메인/주소/비밀/용량/포트는 사용자 환경에 맞춰 설정한다.
 
-캐릭터/CSI 운영은 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 수만큼 agent-worker/Gateway를 생성하지 않으며 Live2D·성격·음성 1:1:1 묶음 중 하나만 전역 활성화한다. 문서 동기화가 실 운영 배포/마이그레이션을 허용하거나 완료한 것은 아니다.
+캐릭터/CSI 운영은 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](specs/PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 수만큼 agent-worker/Gateway를 생성하지 않으며 Live2D·성격·음성 1:1:1 묶음 중 하나만 전역 활성화한다. 문서 동기화가 실 운영 배포/마이그레이션을 허용하거나 완료한 것은 아니다.
 
 ## 1. 토폴로지
 ```text
@@ -90,7 +90,7 @@ providers: []
 
 **로그 파일·회전·보존(`server.logging.file`):** 선택적 `server.logging.file`을 설정하면 서버는 콘솔과 같은 이벤트를 해당 파일에 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않습니다. 로그 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고, 회전된 파일(`<file>.1` … `<file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 운영 로그는 `server.logging.max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.logging.backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(backup_count + 1) × max_bytes`로 제한됩니다. 운영 로그에는 `retention_days`를 적용하지 않습니다. 파일 sink를 열 수 없으면 예외를 요청 처리 경로로 전파하지 않고 파일 로그 없이 콘솔 로그로 계속 기동합니다. sink 쓰기 실패는 `SafeSink`가 격리해 `logging_sink_failed` 대체 기록과 실패 집계만 남깁니다. `server.logging.file`이 `null`이면 운영 로그는 콘솔에만 출력합니다. 대화 원문은 운영 로그 파일이 아니라 아래의 격리 content sink에만 기록됩니다.
 
-**통합 로깅 설정(`server.logging.*`, ADR-046 구현됨):** [ADR-046](adrs/ADR-046.md)과 [로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md)에 따라 로깅 설정은 `server.logging` 아래 중첩 구조를 사용합니다. `schema_version`은 1을 유지하며, 설치 YAML의 `server`는 `extra="forbid"`로 검증합니다. 키와 기본값은 다음과 같습니다.
+**통합 로깅 설정(`server.logging.*`, ADR-046 구현됨):** 2026-12-31 승인된 [ADR-046](adrs/ADR-046.md)과 [로깅 시스템 전면 개선 스펙](specs/logging-system-overhaul-spec.md)에 따라 로깅 설정은 `server.logging` 아래 중첩 구조를 사용합니다. `schema_version`은 1을 유지하며, 설치 YAML의 `server`는 `extra="forbid"`로 검증합니다. 키와 기본값은 다음과 같습니다.
 
 | 키 | 기본값 | 허용 값·비고 |
 |---|---|---|
@@ -283,9 +283,36 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 - Emergency snapshot/journal is not full backup. Periodic PG logical/physical backup according to existing infrastructure and tested version, config encrypted export, asset manifests/permitted assets, credential key custody/recovery material separate. SQLite consistent backup via supported API rather than raw copy active DB. Redis transient state reconstructable from durable jobs/outbox.
 - Encrypt at rest/in transit, least privileges, offline/offsite backup chosen by operator, integrity checksum, restore-test schedules. Time based retention/Tombstones deletion reapply. Do not restore user-deleted data into active system.
 - Restore into isolated environment; verify schema, auth recovery, identity mappings, secrets rotation, data version, index rebuild, job state and no duplicate external execution before switching ingress. Document RPO/RTO and recovery limitations.
-- 인증 상태 복원: [ADR-036](adrs/ADR-036.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 기존 `auth_state` JSONB 호환 데이터는 전환 후 호환 기간 동안만 보존한다.
+- 인증 상태 복원: [ADR-036](adrs/ADR-036.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 정규화 인증 테이블이 유일 권위이며 기존 `auth_state` JSONB는 `0047` 마이그레이션에서 삭제된다. 삭제 이후 복원은 마이그레이션 전 PostgreSQL 백업으로만 수행한다.
 - Configuration export can be redacted; complete encrypted backup only explicit operator action.
 - Character configuration packages and full personal-data backups are separate artifacts under the existing backup process. A full backup preserves multiple character IDs/versions, single active selection, shared/character memory scope, provenance, execution records and tombstones. Restore validates 1:1:1 ownership and prevents experience copying or deleted-item resurrection. Default packages contain neither personal memories nor secrets. Validate asset redistribution rights and reference-audio consent separately.
+
+**인증 저장소 0047 마이그레이션(#463, #470):** 기존 `auth_state` JSONB를 정규화 인증 테이블로 옮기는 `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)를 적용하기 전에 PostgreSQL 전체 백업을 의무적으로 수행한다. 이 마이그레이션은 인증 쓰기를 중지한 유지보수 창에서 실행한다. `upgrade()`는 `migrate_auth_state_to_normalized(op.get_bind(), revision="0047")`로 Owner·Credential·유효 복구 코드·Setup Token을 이관하고, 검증이 끝나면 같은 트랜잭션에서 `auth_state`를 삭제한다. Owner ID, Credential 수·ID·공개키·counter·flags·label·폐기 상태, 복구 코드 해시·만료, Setup Token, 감사 행 수가 이관 전후 일치하지 않으면 트랜잭션이 전체 롤백되고 기존 상태가 보존된다. `0047`의 `downgrade()`는 `RuntimeError`를 발생시키며 `auth_state`를 다시 만들지 않는다. 롤백은 마이그레이션 전 백업 복원으로만 수행하고, 복원 후에는 모든 세션 폐기와 재인증 절차를 따른다. 정규화 인증 테이블이 인증 상태의 유일 권위이며 `auth_state` 호환 기간은 두지 않는다.
+
+### 인증 백업 매니페스트·복원 대조·restore guard 운영 절차 (#485)
+
+1. **백업 전 매니페스트 기록:** PostgreSQL 백업과 같은 시점의 `auth_meta.revocation_high_water`, `schema_version`, `auth_audit` 전체 행 수, `auth_revocation` 원장 전체 행을 백업 산출물과 함께 보관한다. `capture_auth_backup_manifest(tx)`가 같은 스냅샷을 반환한다.
+   ```sql
+   SELECT schema_version, revocation_high_water, restore_guard_at FROM auth_meta;
+   SELECT count(*) FROM auth_audit;
+   SELECT id, entity_type, entity_id, revoked_at, reason, actor, trace_id
+   FROM auth_revocation ORDER BY id;
+   ```
+2. **격리 환경 복원 및 대조:** 백업을 격리 환경에 복원하고 스키마 마이그레이션을 맞춘 뒤, 백업 이후의 폐기 원장 항목을 `external_revocations`로 준비해 같은 트랜잭션에서 `verify_and_apply_auth_restore(tx, known_high_water=..., external_revocations=..., expected_audit_count=..., now=..., trace_id=..., actor="operator")`를 실행한다. 원장 완전성이 확인되면 폐기 항목을 멱등 재적용하고 누락된 외부 원장을 `auth_revocation`에 추가하며 `auth_meta.revocation_high_water`를 전진시키고 `auth.restore_verified`를 감사한다.
+3. **restore guard 진입 시:** 복원된 `revocation_high_water`가 알려진 값보다 낮고 외부 원장이 이를 보완하지 못하거나, `known_high_water`·원장 완전성을 증명할 수 없거나, `auth_audit` 행 수가 회귀한 경우 함수는 `restore_guard`를 활성화한다. 모든 세션·디바이스·디바이스 키·Challenge·미소비 Setup Token이 무효화되고 `auth.restore_guard_activated`가 감사된다. 기존 Owner와 `passkey_credential` 행은 보존되며 새 Setup Token 발급과 Owner 재생성은 허용되지 않는다.
+4. **restore guard 해제:** Owner가 기존 Passkey로 최근 UV 인증을 완료한 뒤에만 `clear_restore_guard_after_uv(tx, owner_id=..., session_id=..., now=..., trace_id=...)`를 호출한다. `session_id`는 필수이며 최근 UV가 신선한(기본 300초) 살아 있는 비복구 Owner 세션이어야 한다. 기존 Owner와 활성 Passkey Credential이 확인되어야 하며 `restore_guard_at`이 지워지고 `auth.restore_guard_cleared`가 감사된다. 이후 Owner는 각 디바이스와 디바이스 키를 정상 UV 등록 절차로 재등록한다.
+5. **트래픽 전환 전 확인:** `auth_meta.restore_guard_at`이 NULL인지, `revocation_high_water`가 매니페스트 이상인지, `auth_revocation` 누락 항목과 `auth.restore_verified`·`auth.restore_guard_cleared` 감사 기록을 확인한다. 활성 세션이나 신뢰 디바이스가 예상 밖으로 남아 있지 않은지 점검한 뒤 ingress를 전환한다.
+
+### 영속 디바이스 바인딩 세션 전환 배포 체크리스트 (#487, FR-12.122/FR-12.128)
+
+1. **사전 백업:** PostgreSQL 전체 백업과 같은 시점의 인증 백업 매니페스트(`capture_auth_backup_manifest`: `auth_meta`, `auth_audit` 행 수, `auth_revocation` 원장)를 보관한다. 백업 없이 `0047`을 적용하지 않는다.
+2. **유지보수 창:** 인증 쓰기를 중지하고 구버전 API·클라이언트 트래픽을 차단한 상태에서 `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)를 포함한 마이그레이션을 적용한다. `upgrade`는 `auth_state` 이관·검증·삭제를 같은 트랜잭션으로 수행하고 검증 불일치 시 전체 롤백한다.
+3. **마이그레이션 확인:** `auth_state` 테이블이 없고 `alembic_version`이 head이며 Owner·Passkey Credential·유효 복구 코드·Setup Token·기존 `auth_audit`가 보존됐는지 확인한다. `downgrade()`는 실패하므로 실행하지 않는다.
+4. **롤백:** 문제가 있으면 `0047` downgrade 대신 마이그레이션 전 PostgreSQL 백업으로 복원한다. 복원 후에는 `verify_and_apply_auth_restore`로 폐기 원장을 대조하고 필요 시 위 restore guard 절차를 따른다.
+5. **기존 세션 폐기:** 마이그레이션은 기존 `auth_state` 세션·Challenge·시도 기록을 이관하지 않고 폐기한다. 이전 세션 Cookie는 첫 요청부터 401이며 신뢰 디바이스로 승격되지 않는다.
+6. **재로그인·디바이스 등록:** 각 기기에서 기존 Passkey로 한 번 로그인(Level 0)하고 최근 UV Step-up 후 명시적으로 `device-register-options`/`device-register`를 수행해 Level 1 디바이스 바인딩 세션과 Device Key를 등록한다. 기존 Passkey 재등록은 요구하지 않는다.
+7. **구클라이언트 차단:** API·도구·WS/SSE/음성은 새 클라이언트 계약과 함께 배포한다. Level 1 세션은 `X-PDA-Device-Proof`가 없으면 401 `device_proof_required`, 장기 연결은 단일 사용 `connection-ticket`이 없으면 401 `connection_ticket_required`로 차단된다.
+8. **전환 후 확인:** Passkey 로그인·UV Step-up·디바이스 등록·Device Proof API 호출·장기 연결 티켓·폐기 전파·복구 코드 복구·민감 경로 Step-up을 실제 서버에서 확인한 뒤 트래픽을 전환한다.
 
 ## 9. 운영 점검 및 릴리스
 Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.

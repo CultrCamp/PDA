@@ -14,7 +14,7 @@ from pda_api.auth import AuthService, AuthSettings, install_auth
 from pda_api.providers import ProviderAPISettings, install_providers
 from pda_api.setup_token import announce_setup_token
 from pda_emotion import EmotionEngine
-from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.auth_store import PostgresNormalizedAuthStore
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.providers import PostgresProviderStore
@@ -47,7 +47,7 @@ def configured_app(path: Path) -> FastAPI:
         )
         sessions = create_sessionmaker(engine)
         try:
-            app.state.auth.store = PostgresAuthStore(sessions)
+            app.state.auth.store = PostgresNormalizedAuthStore(sessions)
             app.state.emotion = EmotionEngine(PostgresEmotionStore(sessions))
             app.state.tools.repository = PostgresToolStore(sessions)
             app.state.tools.ttl = settings.tool_call_ttl
@@ -86,7 +86,7 @@ async def bootstrap(config: Path) -> None:
     )
     try:
         sessions = create_sessionmaker(engine)
-        service = AuthService(settings, PostgresAuthStore(sessions))
+        service = AuthService(settings, PostgresNormalizedAuthStore(sessions))
         token = secrets.token_urlsafe(32)
         await service.bootstrap(token, time.time() + 600)
     finally:

@@ -4,7 +4,7 @@ v1.3 / 2026-12-26 KST | 설계 명세(실제 DDL은 구현 시 작성)
 
 영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
 
-캐릭터 결합·기억 경계·CSI의 기준은 [SRS](srs/README.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md) 및 [CSI 명세](PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
+캐릭터 결합·기억 경계·CSI의 기준은 [SRS](srs/README.md) FR-03/04/06/10/13/15/21/22, NFR-11/12, [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md) 및 [CSI 명세](specs/PDA_CSI_Research_Specification.md)다. 아래 테이블과 API는 이 결정을 구체화한 논리 계약이며 구현/마이그레이션 완료를 뜻하지 않는다.
 
 ## 1. 논리 관계
 ```mermaid
@@ -58,20 +58,21 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 ### 2.1 계정·구성
 | 테이블 | 주요 속성/제약 |
 |---|---|
-| owner | id, singleton_key(unique), display_name, preferences, created_at, updated_at |
+| owner | id, singleton(unique), display_name(nullable), preferences, event_sequence, created_at, updated_at(nullable) |
 | auth_identity | (OIDC 범위 제외 — 2026-12-31 #461로 테이블을 두지 않는다) |
 | passkey_credential | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
 | oidc_provider | (OIDC 범위 제외 — 2026-12-31 #461) |
 | device | id, owner_id, name, client_type, assurance_level, trust_state(pending/trusted/expired/revoked), trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities(jsonb), revoked_at, revoked_reason, version |
 | device_key | id, device_id, key_id unique, public_key_jwk, algorithm, protection(software_non_extractable/browser_managed/hardware_backed/unknown), created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
-| session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
+| auth_session | id(public), owner_id, device_id(nullable), initial_credential_id(nullable), auth_method(passkey/oidc/device_renewal/recovery), binding_level(0/1/2), issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery(bool), version |
 | session_token | id, session_id, token_hash unique, csrf_hash, issued_at, retired_at, grace_expires_at, revoked_at; 세션당 현재 토큰 1개 부분 unique |
-| challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
+| auth_challenge | id, purpose(setup/login/register/reauth/device_register/device_proof/device_key_rotate/recovery/connection_ticket), challenge_hash unique, state(jsonb), binding_type, binding_id, session_id(nullable), device_id(nullable), action_hash(nullable), created_at, expires_at, consumed_at |
 | recovery_code | id, owner_id, generation, salt, digest, created_at, expires_at, used_at, revoked_at |
 | setup_token | token_hash, expires_at, consumed_at; only setup_pending state |
-| auth_attempt | bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
-| auth_audit | id, event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
-| auth_revocation | id(bigserial), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
+| auth_attempt | id(bigint identity), bucket_hash, occurred_at; 실패 인증 시도 rate limit 인덱스 |
+| auth_proof_jti | jti_hash(PK, jti의 SHA-256 hex), device_id(FK device.id ON DELETE RESTRICT), occurred_at, expires_at; CHECK expires_at > occurred_at, index(expires_at); 5분(300초) 보존 후 60초 주기 배치 정리 |
+| auth_audit | id(bigint identity), event, outcome, trace_id, occurred_at, actor_id, session_id, target_id, status_code, error_code, device_id(nullable), credential_id(nullable), key_id(nullable), assurance_level(nullable), reason(nullable); append-only |
+| auth_revocation | id(bigint identity), entity_type, entity_id, revoked_at, reason, actor, trace_id; append-only 폐기 원장 |
 | auth_meta | singleton, schema_version, revocation_high_water, restore_guard_at |
 | settings | scope,key,value/schema_version, updated_by, version; unique(scope,key). 서버 전역 IANA 타임존은 scope=`server`, key=`timezone` 행에 저장하고 설치용 YAML `server.timezone`과 함께 유지한다 |
 | provider | provider_key unique per owner, adapter_type(openai_compatible·typecast·rest_decisions_v1·typesafe_systemone_v1 등 검증된 Adapter), endpoint, capabilities[](llm/stt/tts/embedding/vision/decision), capability_models(jsonb schema_version; models, settings, queue, decision), secret_ref_id, key_scope_hash(unique for llm), max_concurrent_requests=1, capability(jsonb schema_version), timeout_seconds, is_default, enabled, allow_fallback, fallback_order, policy_version |
@@ -80,7 +81,13 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 | usage_ledger | provider_id, request_id, measured vs estimated quantities, unit, period_utc, pricing_version, cost/currency, outcome |
 | provider_audit | append-only event_id, owner_id, provider_id, action, occurred_at, record(jsonb schema_version); no secrets |
 
-인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리하며, 현재 구현의 단일 `auth_state` JSONB 집계는 전환 마이그레이션 트랜잭션에서 즉시 삭제한다(호환 기간 보존 없음, 2026-12-31 #461; 롤백은 마이그레이션 전 DB 백업 복원으로만). 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표는 논리 설계이며 실제 DDL은 구현 시 Alembic 마이그레이션으로 작성한다.
+인증 저장소는 [ADR-036](adrs/ADR-036.md)와 [인증 아키텍처 재설계](design/specs/auth-architecture.md)에 따라 정규화된 PostgreSQL 테이블로 관리한다. 기존 단일 `auth_state` JSONB 집계는 Alembic `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)가 정규화 테이블로 이관하고 검증한 뒤 같은 트랜잭션에서 삭제하므로 호환 기간을 두지 않는다(2026-12-31 #461; 롤백은 마이그레이션 전 PostgreSQL 백업 복원으로만 가능). 정규화 테이블이 인증 상태의 유일 권위다. 토큰·Challenge·Setup Token·복구 코드는 해시만 저장하고 Device 개인키는 서버에 저장하지 않는다. 세션 토큰은 `session_token` 패밀리(현재 토큰 + 제한 Grace 이전 토큰)로 관리하며 로그아웃·폐기 시 전체를 무효화한다. 폐기는 `auth_revocation` append-only 원장에 남겨 백업 복원 후 부활을 막는다. 위 표의 인증 DDL은 Alembic `0045_normalized_auth_schema`(revision `c4a9e2f7b1d6`)로 작성하며, OIDC `auth_identity`·`oidc_provider` 테이블은 #461 범위로 보류한다. 요청별 Device Proof의 `jti` 재전송 기록은 `0046_auth_proof_jti`(revision `9f3b7c2e5a81`)의 `auth_proof_jti` 테이블에 SHA-256 해시만 저장하고 원문 `jti`는 저장·로그하지 않는다. `auth_proof.py`의 검증기는 PostgreSQL 재전송 저장소와 함께 JWS ES256 헤더·키·Device 신뢰·세션 바인딩·서명·요청 바인딩·`iat`·Challenge를 순서대로 검증하고 저장소 장애 시 Fail-closed로 거부한다. 디바이스 신뢰 등록은 세션·동작(`sha256("device-register")`)에 바인딩된 `device_register` Challenge(`state.device_id`, 기본 120초 TTL)를 원자적으로 소비하고 `device`(`trusted`, `assurance_level=1`, `trust_expires_at` 기본 180일)와 `device_key`(ES256 공개 JWK)를 같은 트랜잭션에서 생성한 뒤 이전 세션을 폐기하고 `binding_level=1`·`device_id`가 설정된 새 세션을 발급한다. `binding_level>=1` 세션의 인증된 API·인증 명령·도구 요청은 `X-PDA-Device-Proof` JWS(`aud`·`htm`·`htu`·`iat`·`jti`·`did`·`sid`)를 요구하고 `auth_proof_jti`에 `jti` SHA-256 해시를 기록하며, `binding_level=0` 세션은 쿠키 전용 예외를 유지한다.
+
+민감 작업 Step-up(#483)은 `auth_challenge`의 `reauth` 행에 `session_id`·`device_id`·현재 세션 토큰 해시(`binding_id`)·`origin`(`state.origin`)·선택 동작(`action_hash=sha256(f"{origin}:{action}")`)을 바인딩하고 단일 사용·TTL을 적용하며, 성공 시 `session_token` 회전과 `last_verified_at` 갱신만 수행하고 `absolute_expires_at`을 연장하지 않는다. 복구(#484)는 한 트랜잭션에서 모든 세션·디바이스·디바이스 키·Challenge·복구 코드·Passkey Credential을 폐기하고 `auth_revocation`에 기록한 뒤 `auth_method=recovery`·`binding_level=0`·`recovery=true`·`reauth_seconds` 수명의 제한 세션을 발급한다. 새 Passkey 등록(UV) 전에 중단하면 Credential과 복구 코드가 0개가 되므로 운영자 DB 백업 복원이 필요하다. `device-retrust`(#482)는 `device_id` 없는 Level 0 세션도 요청 본문 `device_id`·유효한 Device Proof·최근 UV로 신뢰를 갱신하고 기존 Level 0 세션을 폐기한 뒤 Level 1 세션을 발급한다.
+
+`auth_session.last_activity_at`은 `pda_api.auth.is_user_activity_request`가 서버에서 분류한 실제 사용자 활동 요청(채팅 제출, 실제 음성·PTT, 사용자 UI·설정 mutation, 인증된 voice WebSocket의 사용자 음성 frame)에서만 갱신한다. GET/HEAD/OPTIONS 조회·polling, SSE 연결·재연결, WebSocket handshake·keepalive, `/api/v1/auth/*` 증명·회전·목록·재발급 명령, 도구·내부 작업은 갱신하지 않으며 클라이언트 제공 활동 flag·시각은 무시한다. 갱신은 `record_activity`의 조건부 단일 행 UPDATE로 세션·`activity_write_interval_seconds`(기본 60초) 주기당 한 번의 행 쓰기로 제한된다.
+
+정규화 인증 저장소 연산은 세 계약 슬라이스로 나뉜다. `auth_sessions.py`는 `auth_session`과 `session_token` 패밀리(현재 토큰, Grace 이전 토큰, 폐기)를, `auth_credentials.py`는 Challenge·Passkey credential·복구 코드·Setup Token·rate-limit 시도를, `auth_devices.py`는 Owner·`auth_meta`·`auth_audit`·`auth_revocation` 폐기 원장과 Device·Device Key를 다룬다. 각 슬라이스는 PostgreSQL 연산과 동일한 계약의 인메모리 구현을 제공하며(운영 대체 아님), 모든 시간 비교는 호출자가 전달한 UTC 시각을 사용하고 저장소 오류는 `AuthUnavailable`로 변환한다.
 
 ### 2.2 인격 및 감정
 | 테이블 | 필드 |

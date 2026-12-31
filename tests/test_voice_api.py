@@ -22,10 +22,10 @@ from local_chat_preview import PreviewChat
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
-from pda_api.auth import AuthSettings, install_auth
+from pda_api.auth import AuthSettings, install_auth, utc_now
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.characters import CharacterBundle
 from pda_persistence.providers import (
     InMemoryProviderStore,
@@ -99,16 +99,20 @@ def fixture(
     provider=None,
     inject_speech=True,
 ):
-    auth_store = MemoryAuthStore()
-    auth_store.state.owner_id = uuid4()
+    auth_store = MemoryNormalizedAuthStore()
+    owner_id = uuid4()
+    if enforce:
+        auth_store.pending_owner_id = owner_id
+    else:
+        asyncio.run(auth_store.seed_owner(owner_id, now=utc_now()))
     gateway = LLMGateway(
         provider or SmokeProvider(),
         slot_store=LLMSlotStore.initialize(
-            tmp_path / "slot", subscription_id=auth_store.state.owner_id
+            tmp_path / "slot", subscription_id=owner_id
         ),
         timeout_seconds=4,
     )
-    chat = chat_type(MainAgent(gateway, MODEL), owner_id=auth_store.state.owner_id)
+    chat = chat_type(MainAgent(gateway, MODEL), owner_id=owner_id)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -121,9 +125,6 @@ def fixture(
                 await task
 
     app = create_app(origin=ORIGIN, lifespan=lifespan)
-    if enforce:
-        auth_store.state.pending_owner_id = auth_store.state.owner_id
-        auth_store.state.owner_id = None
     service = install_auth(
         app,
         AuthSettings(origin=ORIGIN, mode="enforce" if enforce else "disabled"),
@@ -290,7 +291,7 @@ def test_registry_tts_not_configured_reports_tts_failure_and_text_fallback(tmp_p
     )
     register_speech_provider(
         store,
-        auth.state.owner_id,
+        auth.owner_id,
         capabilities=["stt"],
         models={"stt": "custom-stt"},
     )
@@ -314,7 +315,7 @@ def test_registry_tts_ignores_models_listing_and_omits_unset_voice(tmp_path):
     app, auth, store, requests = speech_registry(
         tmp_path, speech_handler(speech_response=pcm_audio_response)
     )
-    register_speech_provider(store, auth.state.owner_id)
+    register_speech_provider(store, auth.owner_id)
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(
@@ -347,10 +348,10 @@ def test_registry_tts_uses_configured_character_voice_binding(tmp_path):
     app, auth, store, requests = speech_registry(
         tmp_path, speech_handler(speech_response=pcm_audio_response)
     )
-    provider_id = register_speech_provider(store, auth.state.owner_id)
+    provider_id = register_speech_provider(store, auth.owner_id)
     attach_character(
         app,
-        auth.state.owner_id,
+        auth.owner_id,
         provider_id,
         voice="custom-voice",
         style="warm",
@@ -390,7 +391,7 @@ def test_registry_tts_http_error_codes_surface_as_voice_failed(tmp_path, status,
     app, auth, store, _requests = speech_registry(
         tmp_path, speech_handler(speech_response=failed_response)
     )
-    register_speech_provider(store, auth.state.owner_id)
+    register_speech_provider(store, auth.owner_id)
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(
@@ -423,7 +424,7 @@ def test_registry_tts_rejects_non_pcm_audio_response(tmp_path):
     app, auth, store, _requests = speech_registry(
         tmp_path, speech_handler(speech_response=mp3_response)
     )
-    register_speech_provider(store, auth.state.owner_id)
+    register_speech_provider(store, auth.owner_id)
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(
@@ -704,7 +705,7 @@ def test_idle_voice_revalidates_owner_and_fails_closed(tmp_path):
     ):
         socket.send_json(frame("voice.start", str(uuid4()), 0))
         assert socket.receive_json()["type"] == "voice.ready"
-        auth.state.owner_id = None
+        asyncio.run(auth.clear_owner())
         with pytest.raises(WebSocketDisconnect) as result:
             socket.receive_json()
         assert result.value.code == 1008
@@ -858,7 +859,7 @@ def test_saved_provider_stt_language_and_character_voice_drive_recognition_and_p
     app.state.providers_store = store
     provider_id = asyncio.run(
         store.create_provider(
-            auth.state.owner_id,
+            auth.owner_id,
             ProviderCreateRecord(
                 provider_key="speech",
                 adapter_type="openai_compatible",
@@ -879,7 +880,7 @@ def test_saved_provider_stt_language_and_character_voice_drive_recognition_and_p
             ),
         )
     ).id
-    attach_character(app, auth.state.owner_id, provider_id, voice="echo")
+    attach_character(app, auth.owner_id, provider_id, voice="echo")
     with (
         TestClient(app, base_url=ORIGIN) as client,
         client.websocket_connect(
@@ -1195,10 +1196,10 @@ def test_voice_events_include_active_character_generation_and_epoch(tmp_path) ->
     app, auth, store, _requests = speech_registry(
         tmp_path, speech_handler(speech_response=pcm_audio_response)
     )
-    provider_id = register_speech_provider(store, auth.state.owner_id)
-    attach_character(app, auth.state.owner_id, provider_id, voice="custom-voice")
+    provider_id = register_speech_provider(store, auth.owner_id)
+    attach_character(app, auth.owner_id, provider_id, voice="custom-voice")
     base = app.state.characters
-    original = asyncio.run(base.active(auth.state.owner_id))
+    original = asyncio.run(base.active(auth.owner_id))
     generation = uuid4()
     state = ActiveCharacterState(
         character=original,
@@ -1214,11 +1215,11 @@ def test_voice_events_include_active_character_generation_and_epoch(tmp_path) ->
 
     class ActiveStorage:
         async def active(self, owner_id):
-            assert owner_id == auth.state.owner_id
+            assert owner_id == auth.owner_id
             return original
 
         async def active_state(self, owner_id):
-            assert owner_id == auth.state.owner_id
+            assert owner_id == auth.owner_id
             return state
 
     app.state.characters = ActiveStorage()

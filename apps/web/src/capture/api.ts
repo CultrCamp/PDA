@@ -1,3 +1,4 @@
+import { authenticatedFetch } from "../authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "../sessionExpiry.ts";
 
 export const VISION_FRAME_TIMEOUT_MS = 12_000;
@@ -71,12 +72,17 @@ export async function readVisionCapabilities(
   signal?: AbortSignal,
 ): Promise<VisionCapabilities> {
   try {
-    const response = await fetchImpl("/api/v1/vision/capabilities", {
-      method: "GET",
-      cache: "no-store",
-      headers: csrfHeaders(),
-      signal,
-    });
+    const url = "/api/v1/vision/capabilities";
+    const response = await authenticatedFetch(
+      url,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: csrfHeaders(),
+        signal,
+      },
+      { fetchImpl },
+    );
     if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return { available: false };
     const data = (await response.json()) as Partial<VisionCapabilities> | null;
@@ -109,13 +115,18 @@ export async function analyzeFrame(
 
   let response: Response;
   try {
-    response = await fetchImpl("/api/v1/vision/frames", {
-      method: "POST",
-      cache: "no-store",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-      signal: combined,
-    });
+    const url = "/api/v1/vision/frames";
+    response = await authenticatedFetch(
+      url,
+      {
+        method: "POST",
+        cache: "no-store",
+        headers: csrfHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload),
+        signal: combined,
+      },
+      { fetchImpl },
+    );
   } catch (error) {
     const code = signal?.aborted
       ? "aborted"
@@ -147,12 +158,17 @@ export async function cancelCaptureSession(
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
   try {
-    const response = await fetchImpl(`/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
-      cache: "no-store",
-      keepalive: true,
-      headers: csrfHeaders(),
-    });
+    const url = `/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`;
+    const response = await authenticatedFetch(
+      url,
+      {
+        method: "DELETE",
+        cache: "no-store",
+        keepalive: true,
+        headers: csrfHeaders(),
+      },
+      { fetchImpl },
+    );
     if (isSessionExpiredStatus(response.status)) expireSession();
   } catch {
     // Best-effort cleanup: never retried.

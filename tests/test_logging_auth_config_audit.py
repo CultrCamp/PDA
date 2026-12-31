@@ -271,7 +271,7 @@ def test_auth_denied_request_keeps_denial_when_audit_storage_is_down() -> None:
     app, store, token = fixture()
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
-        audit_before = len(store.audit)
+        audit_before = len(store.audit_records)
         store.available = False
         response = client.post(
             "/api/v1/auth/revoke-all",
@@ -279,7 +279,7 @@ def test_auth_denied_request_keeps_denial_when_audit_storage_is_down() -> None:
             headers={"Origin": "https://evil.test"},
         )
         assert response.status_code == 403
-        assert len(store.audit) == audit_before
+        assert len(store.audit_records) == audit_before
 
     events = capture.find(event="audit.write_failed")
     assert len(events) == 1
@@ -312,7 +312,7 @@ def test_auth_flow_bridges_committed_records_to_audit_events() -> None:
     assert complete_event.outcome == "ok"
     assert complete_event.fields["bridge_depth"] == 1
     assert complete_event.fields["source"] == AUDIT_BRIDGE_SOURCE
-    assert complete_event.fields["actor_scope"] == f"owner:{store.state.owner_id}"
+    assert complete_event.fields["actor_scope"] == f"owner:{store.owner_id}"
     assert complete_event.fields["policy_version"] == AUTH_POLICY_VERSION
     assert complete_event.trace is not None
     assert complete_event.trace.get("trace_id")
@@ -332,7 +332,7 @@ def test_auth_flow_bridges_committed_records_to_audit_events() -> None:
             "revoke-all",
             "recovery-codes",
         }
-        for row in store.audit
+        for row in store.audit_records
     )
     auth_bridge = app.state.auth.audit_bridge.logging_bridge
     assert auth_bridge.emitted_count >= 4

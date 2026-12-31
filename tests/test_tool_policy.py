@@ -24,7 +24,15 @@ from pda_security.tools import (
     ToolDefinition,
     ToolRegistry,
 )
-from test_auth import ORIGIN, Authenticator, fixture, setup
+from test_auth import (
+    ORIGIN,
+    Authenticator,
+    attempt_count,
+    complete,
+    fixture,
+    post,
+    setup,
+)
 
 
 class Arguments(ToolArguments):
@@ -253,9 +261,10 @@ def test_execution_rechecks_current_authority_and_binding(change, monkeypatch):
             later = time.time() + 301
             monkeypatch.setattr("pda_security.service.time.time", lambda: later)
         else:
-            from test_auth import post
-
-            assert post(client, "rotate").status_code == 200
+            assert post(client, "logout").status_code == 200
+            login = post(client, "login-options")
+            assert login.status_code == 200
+            assert complete(client, login.json(), device).status_code == 200
         assert tool_post(client, f"/{call_id}/execution", body).status_code in (
             403,
             409,
@@ -418,7 +427,7 @@ def mail_fixture(
     service.mail_send = MailPolicyBridge(mail_service)
 
     async def seed() -> str:
-        owner_id = auth_store.state.owner_id
+        owner_id = auth_store.owner_id
         assert owner_id is not None
         account = await mail_service.create_account(
             owner_id,
@@ -537,7 +546,7 @@ def test_mail_send_policy_enforces_mcp_payload_arguments():
     service.mail_send = MailPolicyBridge(mail_service)
 
     async def seed() -> str:
-        owner_id = auth_store.state.owner_id
+        owner_id = auth_store.owner_id
         assert owner_id is not None
         account = await mail_service.create_account(
             owner_id,
@@ -617,9 +626,9 @@ def test_tool_rate_limit_uses_tool_bucket_not_auth_attempt_limit():
         for _ in range(5):
             assert tool_post(client).status_code == 201
         assert tool_post(client).status_code == 429
-        owner_id = auth_store.state.owner_id
-        assert len(auth_store.state.attempts[f"tool:{owner_id}:prepare"]) == 5
-        assert auth_store.state.attempts.get("auth", []) == []
+        owner_id = auth_store.owner_id
+        assert attempt_count(auth_store, f"tool:{owner_id}:prepare") == 5
+        assert attempt_count(auth_store, "auth") == 0
         assert calls == []
 
 

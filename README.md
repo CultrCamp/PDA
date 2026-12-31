@@ -254,8 +254,8 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 - [Roadmap and exit criteria](docs/ROADMAP.md)
 - [Security model and threat model](docs/SECURITY.md)
 - [Deployment and disaster recovery](docs/DEPLOYMENT.md)
-- [Data model](docs/DATA_MODEL.md), [Agent spec](docs/AGENT_SPEC.md), [IA](docs/IA.md)
-- [CSI research specification](docs/PDA_CSI_Research_Specification.md)
+- [Data model](docs/DATA_MODEL.md), [Agent spec](docs/specs/AGENT_SPEC.md), [IA](docs/IA.md)
+- [CSI research specification](docs/specs/PDA_CSI_Research_Specification.md)
 - [Handoff records](docs/handoffs/)
 
 ## Contributing and Security

@@ -23,7 +23,7 @@ from pda_api.realtime import (
     sse_event_id,
 )
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.chat import CHAT_EVENT, ChatEvent
 from pda_persistence.db import create_null_pool_engine, create_sessionmaker
 from pda_persistence.ephemeral import EphemeralConversationStore
@@ -157,12 +157,12 @@ class _StreamChat:
 
 
 def _fixture():
-    store = MemoryAuthStore()
+    store = MemoryNormalizedAuthStore()
     app = create_app(origin=ORIGIN)
     service = install_auth(app, AuthSettings(origin=ORIGIN, attempt_limit=100), store)
     token = "synthetic-realtime-stream-setup-token-with-sufficient-entropy-123"
     asyncio.run(service.bootstrap(token, 4102444800))
-    owner_id = store.state.pending_owner_id
+    owner_id = store.pending_owner_id
     chat = _StreamChat(owner_id)
     app.state.chat = chat
     return app, chat, token

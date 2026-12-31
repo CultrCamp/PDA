@@ -26,7 +26,7 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.capture_limits import prepare_capture_payload
 from pda_persistence.context_capture import (
     CaptureConfigView,
@@ -3408,8 +3408,8 @@ def test_context_capture_export_audits_when_auth_disabled(postgres_dsn: str) -> 
             )
             await store.record(step)
 
-            auth_store = MemoryAuthStore()
-            auth_store.state.owner_id = owner_id
+            auth_store = MemoryNormalizedAuthStore()
+            await auth_store.seed_owner(owner_id, now=datetime.now(UTC))
             app = create_app()
             install_auth(
                 app,
@@ -3439,7 +3439,9 @@ def test_context_capture_export_audits_when_auth_disabled(postgres_dsn: str) -> 
                 f"context_capture:conversation:{stream_id}:raw"
             )
             assert rows[0]["status_code"] == 200
-            assert any(item.event == "disabled_access" for item in auth_store.audit)
+            assert any(
+                item.event == "disabled_access" for item in auth_store.audit_records
+            )
         finally:
             await engine.dispose()
 

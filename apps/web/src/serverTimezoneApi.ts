@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type ServerTimezoneView = {
@@ -102,7 +102,7 @@ async function request(
 ): Promise<ServerTimezoneView> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, cache: "no-store" });
+    response = await authenticatedFetch(url, { ...init, cache: "no-store" });
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) throw error;
     throw new ServerTimezoneRequestError(

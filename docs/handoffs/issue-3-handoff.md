@@ -11,7 +11,7 @@ Phase 1 · FR-12/26/27 · ADR-002/006/010 · NFR-05/08.
 - 복구 코드는 salt+hash, TTL, 일회성·전역 rate limit을 적용한다. 복구 시 기존 세션을 폐기하고 짧은 등록 전용 세션을 발행한다. 새 Passkey 등록 전에는 대화에 접근할 수 없다.
 - 기기 추가·철회, 복구 코드 발행, 세션 철회는 최근 Passkey 재인증을 요구한다. 기기 철회는 해당 기기의 세션도 철회한다. 마지막 Passkey 삭제는 거부한다.
 - SSE/WS는 주기적으로 인증을 재검증하고 철회·만료·저장소 장애 시 연결을 닫는다. 수동 재접속이 새 세션 검사를 통과해야 한다.
-- 기본 enforce, 잘못된 설정은 시작 실패, 저장소 장애는 503/연결 종료다. 명시적 disabled는 영구 경고 UI/로그와 접근 감사·rate limit을 유지한다. 후속 요청으로 서버 도구 정책·실행 wrapper도 연결했다. 당시의 운영 확인 단계는 현재 ADR-017에서 폐기했으며 코드 이행은 별도다. API와 검증 범위는 [정책 연동 기록](issue-3-policy.md)에 정리했다.
+- 기본 enforce, 잘못된 설정은 시작 실패, 저장소 장애는 503/연결 종료다. 명시적 disabled는 영구 경고 UI/로그와 접근 감사·rate limit을 유지한다. 후속 요청으로 서버 도구 정책·실행 wrapper도 연결했다. 당시의 운영 확인 단계는 현재 ADR-017에서 폐기했으며 코드 이행은 별도다. API와 검증 범위는 [정책 연동 기록](../etc/issue-3-policy.md)에 정리했다.
 
 ## 저장 및 마이그레이션
 
@@ -78,8 +78,8 @@ npm run test:e2e:auth
 신규 의존성은 `fido2==2.3.0` 하나이며 lockfile로 고정했다. 설치된 배포판의 COPYING(BSD-2-Clause core; 일부 client 파일은 Apache/MPL)와 `py3-none-any` wheel을 확인했다. 서버 경로는 기존 cryptography를 사용하며 OS/USB 프로그램을 설치하지 않는다. ARM64 실기 실행은 별도 pending이다. 검증 API는 [Yubico 공식 문서](https://developers.yubico.com/python-fido2/API_Documentation/autoapi/fido2/server/index.html), 라이선스는 [공식 소스](https://github.com/Yubico/python-fido2/blob/2.3.0/COPYING)를 확인했다.
 
 - 사용자가 통합 검증 서버를 확인하고 “확인했다. 커밋하고 코드 리뷰 진행해.”라고 승인했다. UI 검증은 승인되었으며 커밋 후 code-review를 진행한다. 실제 Windows Hello/모바일 장치별 검증 범위는 별도 확인되지 않아 pending으로 유지한다.
-- 커밋 `3b541a8` 이후 Standards/Spec 병렬 리뷰와 수정·재검토를 완료했다. 세션 철회 범위, 복구 한도, 감사 메타데이터, 잘못된 요청의 감사 누락을 수정했으며 [상세 리뷰 기록](issue-3-review.md)에 근거와 검증을 남겼다.
-- 후속 `a932acd`의 정책 연동도 Standards/Spec 병렬 리뷰를 마쳤다. 인증 대기/claim 커밋 중 만료·정책 변경의 시간차 문제를 수정하고 두 리뷰어가 재검증했다. [정책 연동 기록](issue-3-policy.md)에 최신 구현과 검증 결과를 남겼다.
+- 커밋 `3b541a8` 이후 Standards/Spec 병렬 리뷰와 수정·재검토를 완료했다. 세션 철회 범위, 복구 한도, 감사 메타데이터, 잘못된 요청의 감사 누락을 수정했으며 [상세 리뷰 기록](../etc/issue-3-review.md)에 근거와 검증을 남겼다.
+- 후속 `a932acd`의 정책 연동도 Standards/Spec 병렬 리뷰를 마쳤다. 인증 대기/claim 커밋 중 만료·정책 변경의 시간차 문제를 수정하고 두 리뷰어가 재검증했다. [정책 연동 기록](../etc/issue-3-policy.md)에 최신 구현과 검증 결과를 남겼다.
 - ARM64 실행, 실제 TLS/proxy/Cloudflare Access, OIDC, 비상 인증 스냅샷, 운영 DB role/디스크 암호화는 검증하지 않았다. 해당 단계의 exit 기준 충족을 주장하지 않는다.
 - 당시 도구 정책 wrapper는 enforce·disabled 모두 API 및 PostgreSQL 동시성 테스트를 통과했다. 실제 MCP/인프라/메일/문서 connector는 등록하지 않았으며 실제 외부 서비스의 효과·read-state 불변 검증은 각 adapter 구현 단계에서 수행한다.
 - PostgreSQL 인증 aggregate는 단일 소유자를 위한 직렬 저장이다. 다중 사용자 확장이나 고가용성 설계를 주장하지 않는다.

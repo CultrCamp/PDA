@@ -32,7 +32,7 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_attachments import AttachmentError, AttachmentLimits, parse_attachment
 from pda_mcp.widgets import WidgetRenderError, render_template
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = ("apps", "packages")
@@ -381,8 +381,8 @@ def _post(client: TestClient, action: str, body: dict | None = None):
     )
 
 
-def _fixture() -> tuple[FastAPI, MemoryAuthStore, str]:
-    store = MemoryAuthStore()
+def _fixture() -> tuple[FastAPI, MemoryNormalizedAuthStore, str]:
+    store = MemoryNormalizedAuthStore()
     app = create_app(origin=ORIGIN)
     service = install_auth(app, AuthSettings(origin=ORIGIN, attempt_limit=100), store)
     token = secrets.token_urlsafe(32)
@@ -428,7 +428,7 @@ def test_state_changing_auth_and_api_posts_require_exact_origin() -> None:
 
     def assert_origin_rejected(response) -> None:
         assert response.status_code == 403
-        assert store.audit[-1].error_code == "origin_rejected"
+        assert store.audit_records[-1].error_code == "origin_rejected"
 
     with TestClient(app, base_url=ORIGIN) as client:
         missing_origin = client.post(

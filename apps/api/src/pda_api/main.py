@@ -25,6 +25,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_api.auth import (
+    CONNECTION_DB_RECHECK_SECONDS,
+    CONNECTION_REPROOF_HTM,
+    CONNECTION_REPROOF_PATH,
+    parse_reproof_frame,
+)
 from pda_api.character_activation import CharacterActivationService
 from pda_api.frames import (
     FrameAnalysisError,
@@ -313,6 +319,34 @@ def _accepts_keyword(function: Any, name: str) -> bool:
     return name in parameters or any(
         parameter.kind is inspect.Parameter.VAR_KEYWORD
         for parameter in parameters.values()
+    )
+
+
+def _reproof_challenge_frame(auth: Any, challenge: str) -> dict[str, Any]:
+    expires_in = int(auth.settings.challenge_seconds)
+    htu = f"{auth.settings.origin}{CONNECTION_REPROOF_PATH}"
+    payload = {
+        "challenge": challenge,
+        "expires_in": expires_in,
+        "htm": CONNECTION_REPROOF_HTM,
+        "htu": htu,
+    }
+    return {
+        "type": "auth.reproof",
+        "challenge": challenge,
+        "expires_in": expires_in,
+        "htm": CONNECTION_REPROOF_HTM,
+        "htu": htu,
+        "payload": payload,
+    }
+
+
+def _reproof_timeout(auth: Any) -> float:
+    return float(
+        min(
+            int(auth.settings.challenge_seconds),
+            int(auth.settings.connection_reproof_seconds),
+        )
     )
 
 
@@ -1242,7 +1276,6 @@ def create_app(
     )
     async def stream(
         request: Request,
-        owner_id: Owner,
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
@@ -1251,6 +1284,15 @@ def create_app(
             parsed_chat, parsed_owner = parse_last_event_id(last_event_id)
         except ValueError:
             raise HTTPException(422) from None
+        auth_service = getattr(app.state, "auth", None)
+        binding: Any = None
+        if auth_service is None or authorize is not None:
+            owner_id = await authenticate(request)
+        else:
+            binding = await auth_service.authorize_connection(
+                request, purpose="events_sse"
+            )
+            owner_id = binding.owner_id
         chat_cursor = max(after, parsed_chat or 0)
         owner_cursor = max(owner_after, parsed_owner or 0)
         store = repository(request)
@@ -1265,19 +1307,43 @@ def create_app(
             transient_subscription = (
                 transient_hub.subscribe(owner_id) if transient_hub is not None else None
             )
+            registration = None
+            revocation_event: asyncio.Event | None = None
+            if auth_service is not None and binding is not None:
+                registration = auth_service.register_connection(
+                    binding.session_id, binding.device_id, binding.owner_id
+                )
+                revocation_event = registration.event
             try:
                 batch = initial
-                deadline = asyncio.get_running_loop().time() + 30.0
-                # Reconnect periodically to revalidate the authenticated session.
-                while asyncio.get_running_loop().time() < deadline:
-                    try:
-                        authenticated_owner = await authenticate(
-                            request, revalidate=True
-                        )
-                    except HTTPException, AuthUnavailable:
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 30.0
+                last_db_check = loop.time()
+                # Revalidate the bound session and listen for revocation wake-ups.
+                while loop.time() < deadline:
+                    if revocation_event is not None and revocation_event.is_set():
                         return
-                    if authenticated_owner != owner_id:
-                        return
+                    if binding is not None and auth_service is not None:
+                        if (
+                            loop.time() - last_db_check
+                            >= CONNECTION_DB_RECHECK_SECONDS
+                        ):
+                            last_db_check = loop.time()
+                            if not await auth_service.connection_valid(
+                                session_id=binding.session_id,
+                                device_id=binding.device_id,
+                                owner_id=binding.owner_id,
+                            ):
+                                return
+                    else:
+                        try:
+                            authenticated_owner = await authenticate(
+                                request, revalidate=True
+                            )
+                        except HTTPException, AuthUnavailable:
+                            return
+                        if authenticated_owner != owner_id:
+                            return
                     had_events = bool(batch)
                     for event in batch:
                         if isinstance(event, OwnerEvent):
@@ -1326,6 +1392,8 @@ def create_app(
                     except ChatUnavailable:
                         return
             finally:
+                if registration is not None:
+                    registration.unregister()
                 speech_output.hub.unsubscribe(owner_id, subscription)
                 if transient_hub is not None and transient_subscription is not None:
                     transient_hub.unsubscribe(owner_id, transient_subscription)
@@ -1347,12 +1415,21 @@ def create_app(
             await socket.close(code=1008)
             return
         owner_id: UUID | None = None
+        binding: Any = None
+        registration: Any = None
+        revocation_event: asyncio.Event | None = None
         subscription: SpeechSubscription | None = None
         transient_hub: Any = None
         transient_subscription: Any = None
+        receive: asyncio.Task[Any] | None = None
         try:
-            owner_id = await auth.authorize(socket)
+            binding = await auth.authorize_connection(socket, purpose="events_ws")
+            owner_id = binding.owner_id
             await socket.accept()
+            registration = auth.register_connection(
+                binding.session_id, binding.device_id, binding.owner_id
+            )
+            revocation_event = registration.event
             chat_cursor = after
             owner_cursor = owner_after
             subscription = speech_output.hub.subscribe(owner_id)
@@ -1364,10 +1441,86 @@ def create_app(
             )
             if transient_hub is not None:
                 transient_subscription = transient_hub.subscribe(owner_id)
+            loop = asyncio.get_running_loop()
+            last_db_check = loop.time()
+            last_reproof = loop.time()
+            reproof_challenge: str | None = None
+            reproof_deadline: float | None = None
             while True:
-                if await auth.authorize(socket, revalidate=True) != owner_id:
+                now_mono = loop.time()
+                if revocation_event is not None and revocation_event.is_set():
                     await socket.close(code=1008)
                     return
+                if (
+                    reproof_challenge is not None
+                    and reproof_deadline is not None
+                    and now_mono >= reproof_deadline
+                ):
+                    await socket.close(code=1008)
+                    return
+                if now_mono - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
+                    last_db_check = now_mono
+                    if not await auth.connection_valid(
+                        session_id=binding.session_id,
+                        device_id=binding.device_id,
+                        owner_id=binding.owner_id,
+                    ):
+                        await socket.close(code=1008)
+                        return
+                if (
+                    reproof_challenge is None
+                    and binding.binding_level >= 1
+                    and binding.session_id is not None
+                    and binding.device_id is not None
+                    and now_mono - last_reproof
+                    >= auth.settings.connection_reproof_seconds
+                ):
+                    try:
+                        challenge = await auth.issue_connection_reproof_challenge(
+                            binding.session_id, binding.device_id
+                        )
+                    except HTTPException, AuthUnavailable:
+                        await socket.close(code=1008)
+                        return
+                    reproof_challenge = challenge
+                    reproof_deadline = now_mono + _reproof_timeout(auth)
+                    await socket.send_json(_reproof_challenge_frame(auth, challenge))
+                if receive is None:
+                    receive = asyncio.create_task(socket.receive_json())
+                if receive.done():
+                    try:
+                        message = receive.result()
+                    except WebSocketDisconnect:
+                        return
+                    except RuntimeError, ValueError:
+                        message = None
+                    receive = None
+                    fields = parse_reproof_frame(message)
+                    if fields is not None and reproof_challenge is not None:
+                        challenge_value, proof_value = fields
+                        assert (
+                            binding.session_id is not None
+                            and binding.device_id is not None
+                        )
+                        if challenge_value == reproof_challenge and proof_value:
+                            try:
+                                verified = await auth.verify_connection_reproof(
+                                    binding.session_id,
+                                    binding.device_id,
+                                    challenge_value,
+                                    proof_value,
+                                )
+                            except HTTPException, AuthUnavailable:
+                                verified = False
+                            if not verified:
+                                await socket.close(code=1008)
+                                return
+                            reproof_challenge = None
+                            reproof_deadline = None
+                            last_reproof = loop.time()
+                        else:
+                            await socket.close(code=1008)
+                            return
                 store = getattr(app.state, "chat", None)
                 if store is None:
                     raise ChatUnavailable
@@ -1408,6 +1561,12 @@ def create_app(
         except WebSocketDisconnect:
             return
         finally:
+            if receive is not None:
+                if not receive.done():
+                    receive.cancel()
+                await asyncio.gather(receive, return_exceptions=True)
+            if registration is not None:
+                registration.unregister()
             if owner_id is not None and subscription is not None:
                 speech_output.hub.unsubscribe(owner_id, subscription)
             if (

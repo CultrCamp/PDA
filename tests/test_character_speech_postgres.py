@@ -291,7 +291,15 @@ async def _exercise_postgres(dsn: str) -> None:
             await store.update(owner_id, uuid4(), _update(0))
 
         async with sessions() as session:
-            rows = (await session.execute(select(auth_audit))).mappings().all()
+            rows = (
+                (
+                    await session.execute(
+                        select(auth_audit).where(auth_audit.c.event != "auth.migrated")
+                    )
+                )
+                .mappings()
+                .all()
+            )
         assert len(rows) == 2
         assert all(row["event"] == "character.speech_profile_updated" for row in rows)
     finally:

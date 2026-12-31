@@ -485,7 +485,7 @@ SRS, ADR, 요구사항, 인수 조건(Acceptance Criteria), 기술 명세, 비�
 사용자 추가 지시(2026-12-21): 개발·브라우저 검증 서버는 워크트리의 실제 서버(`python -m pda_api.server`)로 실행한다. 시험용 로그인·임시 메모리 서버·자동 시험 모드 전환을 제공하지 않는다. 테스트 더블은 유닛 테스트 내부에서만 사용하며 브라우저에 테스트 모드 문구를 표시하지 않는다.
 Personality 추가 지시: #56은 System prompt의 베이스 저장·조회·대화 적용 및 성격 말투/System prompt의 사용자 편집·저장을 구현한다. 아직 없는 중립 보정 경로·감정/성격 엔진 연동은 #10·#12에 요구사항을 기록하고 선행 구현하지 않는다. 보정 모델은 기존 등록 LLM의 분리된 중립 컨텍스트를 사용하며 기존 단일 Gateway를 유지한다. 사용자 지시(2026-12-23): 캐릭터 카드 채우기에서 말하기 스타일(style)은 provider별 적용 방법 연구가 완료될 때까지 제외하고 성격 말투(tone)만 채운다(ADR-020, #87).
 본 저장소의 목표는 SRS.md에 정의된 PDA 구현이다. 구현 시작 시 [SRS](docs/SRS.md)(항목별 요구사항은 [docs/srs/](docs/srs/README.md)), [ADR](docs/ADR.md)(결정별 기록은 [docs/adrs/](docs/adrs/README.md)), [User Story](docs/USER_STORY.md)(묶음별 스토리는 [docs/user_story/](docs/user_story/README.md)), 해당 분야 명세, ROADMAP.md를 읽는다. 현재 phase와 요구사항 ID를 확인한 후 작고 검증 가능한 변경을 수행한다. 불명확하거나 충돌하는 요구사항을 추측하여 바꾸지 않는다. 사용자가 요청한 작업 범위의 문서·구현 변경에 같은 허락을 반복해서 요구하지 않는다. 실제 비용·외부 서비스 테스트는 아래 작업 계약의 범위를 따른다.
-- 캐릭터/음성 구현은 승인된 [ADR-013](docs/adrs/ADR-013.md), [ADR-014](docs/adrs/ADR-014.md)와 [CSI 명세](docs/PDA_CSI_Research_Specification.md)를 따른다. 단일 사용자, Live2D·성격·음성 구성 1:1:1, 서버 전체 활성 캐릭터 1개 및 모든 기기 동기화. 여러 저장 캐릭터를 병렬 에이전트/별도 제품으로 구현하지 않는다.
+- 캐릭터/음성 구현은 승인된 [ADR-013](docs/adrs/ADR-013.md), [ADR-014](docs/adrs/ADR-014.md)와 [CSI 명세](docs/specs/PDA_CSI_Research_Specification.md)를 따른다. 단일 사용자, Live2D·성격·음성 구성 1:1:1, 서버 전체 활성 캐릭터 1개 및 모든 기기 동기화. 여러 저장 캐릭터를 병렬 에이전트/별도 제품으로 구현하지 않는다.
 - 규범 우선순위: 사용자의 직접 승인 → SRS의 MUST·상위 DENY → ADR 및 분야별 문서 → 구현 상세/기본값. 충돌 발견 시 중단하고 명시적으로 질문.
 - 실제 AI 토큰/비용 또는 외부 서비스 연동 테스트는 사용자가 제공한 테스트 자격 증명과 명시적으로 허용된 범위에서만 실행. CI에는 Mock 사용.
 - 실제 운영 인프라에 접근하거나 변경하지 않는다. 실제 배포/설치는 사용자가 요청한 작업 범위에서만 수행한다. 이 저장소 구현 권한과 제품 런타임의 L2 권한을 혼동하지 않는다.
@@ -561,7 +561,7 @@ ai-companion/
   deploy/                # compose profiles, configuration templates
   migrations/            # DB schema + emergency schema/config versions
   tests/                # unit, integration, contract, e2e, fault injection
-  docs/                  # SRS, ADR, IA, ROADMAP, SECURITY, DATA_MODEL, AGENT_SPEC, DEPLOYMENT
+  docs/                  # SRS, ADR, IA, ROADMAP, SECURITY, DATA_MODEL, DEPLOYMENT, specs/, etc/
 ```
 위 구조의 worker/persistence는 승인 구조의 내부 세분화이며 별도 제품이 아니다. Python 패키지 이름은 유효한 import identifier 사용(예: agent_runtime); 하이픈은 디렉터리 표시 이름. 초기 모노레포에서 통합 테스트를 쉽게 만들고 필요 시 패키지 표준화 결정. 사용자 제공 문서 9종 중 AGENTS.md는 root, 나머지는 docs/로 배치한다.
 
@@ -582,7 +582,7 @@ ai-companion/
 - Provider는 protocol과 Mock/adapter로 분리; 연결/요청/응답 제한·timeout/backoff/cancel의 의미 명시. 스트리밍 partial failure 시 최종 성공으로 저장하지 않음.
 - API route는 service→authorization→repository/provider; domain에서 외부 SDK 의존하지 않음. Database migration 및 emergency schema migration 구분. 비밀 참조는 값과 분리.
 - 프롬프트 파일은 버전/역할/스키마/권한 manifest와 참조. 프롬프트만으로 보안 강제 금지. 내부 reasoning 원문을 추적 데이터로 저장하지 않음; 결정/도구/근거만.
-- 에이전트는 AGENT_SPEC.md와 동일한 typed output을 사용. 모든 tool call trace에 correlation/request/job ID.
+- 에이전트는 docs/specs/AGENT_SPEC.md와 동일한 typed output을 사용. 모든 tool call trace에 correlation/request/job ID.
 - 동시 처리: 구독 Gateway 단일 owner, Redis/PG emergency transition에서 두 실행 소유자 방지. timeout 후 이전 요청이 살아 있을 수 있으면 slot release 금지.
 - UI: IA.md. keyboard/모션감소/마이크 권한 표시, 다중 기기 resync. static assets만 service worker 캐시, 민감 API 응답 no-store.
 - 캐릭터 묶음은 고정 character ID와 버전으로 관리하고 사전 검증 후 원자적으로 전환. 실패 시 기존 유지, 성공 시 이전 답변·음성·연출 중단 및 지연 세대 폐기. 일반 설정은 발화별 버전 고정 후 다음 발화 적용. 로컬 중단만으로 원격 LLM 종료/슬롯 해제를 가정하지 않는다.

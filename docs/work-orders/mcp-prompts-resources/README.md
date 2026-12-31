@@ -1,6 +1,6 @@
 # MCP 프롬프트·리소스 관리와 모델 활용 작업 기록
 
-- **스펙**: [MCP 프롬프트·리소스 관리와 모델 활용 스펙](../../mcp-prompts-resources-spec.md)
+- **스펙**: [MCP 프롬프트·리소스 관리와 모델 활용 스펙](../../specs/mcp-prompts-resources-spec.md)
 - **대응 요구사항·결정**: [FR-06](../../srs/FR-06.md), [FR-11](../../srs/FR-11.md), [FR-16](../../srs/FR-16.md), [ADR-045](../../adrs/ADR-045.md), [US-25](../../user_story/US-25.md)
 - **사용자 승인**: 2026-12-31 `@to-spec` 및 구현·커밋·코드리뷰 지시.
 - **추적**: 사용자 요구사항 → 스펙 Implementation Decisions → 아래 작업 → 검증 증거.
@@ -47,7 +47,7 @@
 - `apps/api/src/pda_api/integrations.py`, `apps/api/src/pda_api/server.py`: 프롬프트·리소스 API와 결과 allowlist 키.
 - `apps/web/src/integrations.ts`, `apps/web/src/useIntegrationResource.ts`, `apps/web/src/IntegrationCard.tsx`: 타입·훅·프롬프트/리소스 패널·개수 배지·새로고침.
 - 테스트: `tests/test_mcp_protocol.py`, `tests/test_mcp_transports.py`, `tests/test_mcp_stdio.py`, `tests/test_mcp_manager.py`, `tests/test_mcp_api.py`, `tests/test_mcp_postgres.py`, `tests/test_migrations.py`, `tests/fixtures/sql_baseline_schema.json`, `apps/web/tests/integration-card.test.ts`.
-- 문서: `docs/mcp-prompts-resources-spec.md`, `docs/adrs/ADR-045.md`, `docs/adrs/README.md`, `docs/adrs/ADR-044.md`, `docs/mcp-protocol-standard-spec.md`, `docs/srs/FR-06.md`, `docs/srs/FR-11.md`, `docs/srs/README.md`, `docs/user_story/US-25.md`, `docs/user_story/README.md`, `docs/DATA_MODEL.md`, `docs/IA.md`, `docs/SECURITY.md`, `docs/AGENT_SPEC.md`, `docs/ROADMAP.md`.
+- 문서: `docs/specs/mcp-prompts-resources-spec.md`, `docs/adrs/ADR-045.md`, `docs/adrs/README.md`, `docs/adrs/ADR-044.md`, `docs/specs/mcp-protocol-standard-spec.md`, `docs/srs/FR-06.md`, `docs/srs/FR-11.md`, `docs/srs/README.md`, `docs/user_story/US-25.md`, `docs/user_story/README.md`, `docs/DATA_MODEL.md`, `docs/IA.md`, `docs/SECURITY.md`, `docs/specs/AGENT_SPEC.md`, `docs/ROADMAP.md`.
 
 ## 영향 범위 및 위험 분석
 

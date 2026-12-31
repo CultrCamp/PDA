@@ -23,7 +23,7 @@ from pda_api.server_timezone import (
     ServerTimezoneService,
     ServerTimezoneUpdateInput,
 )
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
     InstallConfig,
@@ -89,7 +89,7 @@ def _make_app(
     service = ServerTimezoneService(store, resolver, config_path, on_changed=on_changed)
     app = create_app(origin=ORIGIN)
     auth = install_auth(
-        app, AuthSettings(origin=ORIGIN, attempt_limit=200), MemoryAuthStore()
+        app, AuthSettings(origin=ORIGIN, attempt_limit=200), MemoryNormalizedAuthStore()
     )
     app.state.server_timezone_store = store
     app.state.server_timezone_resolver = resolver

@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from pda_api.auth import utc_now
 from pda_api.logging_middleware import (
     DEFAULT_QUIET_ROUTES,
     RequestLoggingMiddleware,
@@ -27,7 +28,7 @@ from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_loggin
 from pda_logging.context import clear_trace
 from pda_logging.runtime import TRACE_LEVEL_NUM, WebSocketKeepaliveFilter
 from pda_logging.testing import MemoryCaptureSink
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.chat import WorkerHealth
 from pda_persistence.env_config import ServerEnvConfig
 
@@ -286,8 +287,8 @@ def _make_server_app() -> FastAPI:
         }
     )
     app = create_server_app(config, config_path=Path("config.yaml"))
-    auth_store = MemoryAuthStore()
-    auth_store.state.owner_id = uuid4()
+    auth_store = MemoryNormalizedAuthStore()
+    asyncio.run(auth_store.seed_owner(uuid4(), now=utc_now()))
     app.state.auth.store = auth_store
     app.state.diagnostics = _ReadyDiagnostics()
     return app
