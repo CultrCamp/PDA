@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi.ts";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
@@ -146,7 +146,13 @@ export async function chatRequest<T>(path: string, options?: RequestInit, timeou
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const headers = new Headers(options?.headers);
   headers.set("X-CSRF-Token", csrfToken());
-  const response = await fetch(`/api/v1${path}`, { cache: "no-store", ...options, headers, signal });
+  const url = `/api/v1${path}`;
+  const response = await authenticatedFetch(url, {
+    cache: "no-store",
+    ...options,
+    headers,
+    signal,
+  });
   if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {

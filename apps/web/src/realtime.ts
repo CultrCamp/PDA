@@ -1,3 +1,4 @@
+import { authenticatedFetch } from "./authApi.ts";
 import type { Message, TurnState, WidgetPart } from "./chat";
 import { isChatEvent, isOwnerEvent, isSpeechEvent } from "./events.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
@@ -395,7 +396,7 @@ async function probeSseStatus(url: string): Promise<number | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(url, {
+    const response = await authenticatedFetch(url, {
       headers: { Accept: "text/event-stream" },
       cache: "no-store",
       signal: controller.signal,

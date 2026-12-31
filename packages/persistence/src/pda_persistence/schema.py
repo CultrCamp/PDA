@@ -23,6 +23,7 @@ from sqlalchemy import (
     MetaData,
     PrimaryKeyConstraint,
     Sequence,
+    SmallInteger,
     String,
     Table,
     Text,
@@ -73,6 +74,8 @@ owner = Table(
         nullable=False,
         server_default=func.now(),
     ),
+    Column("display_name", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=True),
     Column(
         "event_sequence",
         BigInteger,
@@ -923,15 +926,6 @@ worker_heartbeat = Table(
 # 0006_auth
 # ---------------------------------------------------------------------------
 
-auth_state = Table(
-    "auth_state",
-    metadata,
-    Column("singleton", Boolean, primary_key=True, server_default=text("true")),
-    Column("state", JSONB, nullable=False),
-    CheckConstraint("singleton", name="auth_state_singleton_check"),
-    CheckConstraint("state->>'schema_version' = '1'", name="auth_state_state_check"),
-)
-
 auth_audit = Table(
     "auth_audit",
     metadata,
@@ -950,9 +944,511 @@ auth_audit = Table(
     Column("target_id", String(128), nullable=True),
     Column("status_code", Integer, nullable=True),
     Column("error_code", String(64), nullable=True),
+    Column("device_id", _uuid(), nullable=True),
+    Column("credential_id", Text, nullable=True),
+    Column("key_id", Text, nullable=True),
+    Column("assurance_level", SmallInteger, nullable=True),
+    Column("reason", Text, nullable=True),
     CheckConstraint("outcome IN ('ok','denied')", name="auth_audit_outcome_check"),
     CheckConstraint(
         "status_code BETWEEN 100 AND 599", name="auth_audit_status_code_check"
+    ),
+    CheckConstraint(
+        "assurance_level IS NULL OR assurance_level BETWEEN 0 AND 2",
+        name="auth_audit_assurance_level_check",
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# 0044_normalized_auth_schema
+# ---------------------------------------------------------------------------
+
+passkey_credential = Table(
+    "passkey_credential",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("credential_id", Text, nullable=False),
+    Column("public_key", _BYTEA, nullable=False),
+    Column("aaguid", _uuid(), nullable=True),
+    Column(
+        "transports",
+        _text_array(),
+        nullable=False,
+        server_default=text("'{}'::text[]"),
+    ),
+    Column("sign_count", BigInteger, nullable=False, server_default=text("0")),
+    Column("flags", Integer, nullable=False, server_default=text("0")),
+    Column("backup_eligible", Boolean, nullable=True),
+    Column("backup_state", Boolean, nullable=True),
+    Column("label", Text, nullable=False, server_default=text("'Passkey'")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_reason", Text, nullable=True),
+    UniqueConstraint("credential_id", name="passkey_credential_credential_id_key"),
+    CheckConstraint("sign_count >= 0", name="passkey_credential_sign_count_check"),
+    CheckConstraint(
+        "length(label) BETWEEN 1 AND 80", name="passkey_credential_label_check"
+    ),
+    CheckConstraint(
+        "revoked_reason IS NULL OR revoked_at IS NOT NULL",
+        name="passkey_credential_revoked_reason_check",
+    ),
+)
+
+Index("passkey_credential_owner", passkey_credential.c.owner_id)
+Index(
+    "passkey_credential_owner_active",
+    passkey_credential.c.owner_id,
+    postgresql_where=text("revoked_at IS NULL"),
+)
+
+device = Table(
+    "device",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("name", Text, nullable=False),
+    Column("client_type", Text, nullable=False),
+    Column("assurance_level", SmallInteger, nullable=False, server_default=text("0")),
+    Column("trust_state", Text, nullable=False, server_default=text("'pending'")),
+    Column("trust_established_at", DateTime(timezone=True), nullable=True),
+    Column("trust_expires_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("last_seen_at", DateTime(timezone=True), nullable=True),
+    Column("last_proof_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "capabilities",
+        JSONB,
+        nullable=False,
+        server_default=text("'{}'::jsonb"),
+    ),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_reason", Text, nullable=True),
+    Column("version", Integer, nullable=False, server_default=text("1")),
+    CheckConstraint("length(name) BETWEEN 1 AND 120", name="device_name_check"),
+    CheckConstraint(
+        "assurance_level BETWEEN 0 AND 2", name="device_assurance_level_check"
+    ),
+    CheckConstraint(
+        "trust_state IN ('pending', 'trusted', 'expired', 'revoked')",
+        name="device_trust_state_check",
+    ),
+    CheckConstraint(
+        "trust_established_at IS NULL OR trust_expires_at IS NULL "
+        "OR trust_expires_at > trust_established_at",
+        name="device_trust_expiry_check",
+    ),
+    CheckConstraint(
+        "(trust_state = 'revoked') = (revoked_at IS NOT NULL)",
+        name="device_revoked_state_check",
+    ),
+    CheckConstraint(
+        "revoked_reason IS NULL OR revoked_at IS NOT NULL",
+        name="device_revoked_reason_check",
+    ),
+    CheckConstraint("version >= 1", name="device_version_check"),
+)
+
+Index("device_owner", device.c.owner_id)
+Index("device_owner_trust_state", device.c.owner_id, device.c.trust_state)
+
+device_key = Table(
+    "device_key",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "device_id",
+        _uuid(),
+        ForeignKey("device.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("key_id", Text, nullable=False),
+    Column("public_key_jwk", JSONB, nullable=False),
+    Column("algorithm", Text, nullable=False, server_default=text("'ES256'")),
+    Column("protection", Text, nullable=False, server_default=text("'unknown'")),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column(
+        "rotated_from_key_id",
+        _uuid(),
+        ForeignKey("device_key.id", ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column("retired_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_reason", Text, nullable=True),
+    UniqueConstraint("key_id", name="device_key_key_id_key"),
+    CheckConstraint(
+        "protection IN ('software_non_extractable', 'browser_managed', "
+        "'hardware_backed', 'unknown')",
+        name="device_key_protection_check",
+    ),
+    CheckConstraint(
+        "rotated_from_key_id IS NULL OR rotated_from_key_id <> id",
+        name="device_key_rotated_from_not_self_check",
+    ),
+    CheckConstraint(
+        "revoked_reason IS NULL OR revoked_at IS NOT NULL",
+        name="device_key_revoked_reason_check",
+    ),
+)
+
+Index("device_key_device", device_key.c.device_id)
+Index(
+    "device_key_device_active",
+    device_key.c.device_id,
+    postgresql_where=text("revoked_at IS NULL AND retired_at IS NULL"),
+)
+
+auth_session = Table(
+    "auth_session",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "device_id",
+        _uuid(),
+        ForeignKey("device.id", ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column(
+        "initial_credential_id",
+        _uuid(),
+        ForeignKey("passkey_credential.id", ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column("auth_method", Text, nullable=False),
+    Column("binding_level", SmallInteger, nullable=False, server_default=text("0")),
+    Column(
+        "issued_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column(
+        "last_activity_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("last_proof_at", DateTime(timezone=True), nullable=True),
+    Column("last_verified_at", DateTime(timezone=True), nullable=True),
+    Column("absolute_expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_reason", Text, nullable=True),
+    Column("recovery", Boolean, nullable=False, server_default=text("false")),
+    Column("version", Integer, nullable=False, server_default=text("1")),
+    CheckConstraint(
+        "auth_method IN ('passkey', 'oidc', 'device_renewal', 'recovery')",
+        name="auth_session_auth_method_check",
+    ),
+    CheckConstraint(
+        "binding_level BETWEEN 0 AND 2", name="auth_session_binding_level_check"
+    ),
+    CheckConstraint(
+        "absolute_expires_at > issued_at",
+        name="auth_session_absolute_expires_check",
+    ),
+    CheckConstraint(
+        "revoked_reason IS NULL OR revoked_at IS NOT NULL",
+        name="auth_session_revoked_reason_check",
+    ),
+    CheckConstraint(
+        "binding_level = 0 OR device_id IS NOT NULL",
+        name="auth_session_binding_device_check",
+    ),
+    CheckConstraint(
+        "NOT recovery OR binding_level = 0",
+        name="auth_session_recovery_binding_check",
+    ),
+    CheckConstraint("version >= 1", name="auth_session_version_check"),
+)
+
+Index(
+    "auth_session_owner_issued",
+    auth_session.c.owner_id,
+    auth_session.c.issued_at.desc(),
+)
+Index(
+    "auth_session_device",
+    auth_session.c.device_id,
+    postgresql_where=text("device_id IS NOT NULL"),
+)
+Index(
+    "auth_session_initial_credential",
+    auth_session.c.initial_credential_id,
+    postgresql_where=text("initial_credential_id IS NOT NULL"),
+)
+Index(
+    "auth_session_active_expiry",
+    auth_session.c.absolute_expires_at,
+    postgresql_where=text("revoked_at IS NULL"),
+)
+
+session_token = Table(
+    "session_token",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "session_id",
+        _uuid(),
+        ForeignKey("auth_session.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("token_hash", Text, nullable=False),
+    Column("csrf_hash", Text, nullable=False),
+    Column(
+        "issued_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("retired_at", DateTime(timezone=True), nullable=True),
+    Column("grace_expires_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("token_hash", name="session_token_token_hash_key"),
+    CheckConstraint(
+        "(retired_at IS NULL) = (grace_expires_at IS NULL)",
+        name="session_token_grace_pair_check",
+    ),
+    CheckConstraint(
+        "grace_expires_at IS NULL OR grace_expires_at > retired_at",
+        name="session_token_grace_expiry_check",
+    ),
+)
+
+Index("session_token_session", session_token.c.session_id)
+Index(
+    "session_token_current_unique",
+    session_token.c.session_id,
+    unique=True,
+    postgresql_where=text("retired_at IS NULL"),
+)
+
+auth_challenge = Table(
+    "auth_challenge",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column("purpose", Text, nullable=False),
+    Column("challenge_hash", Text, nullable=False),
+    Column(
+        "state",
+        JSONB,
+        nullable=False,
+        server_default=text("'{}'::jsonb"),
+    ),
+    Column("binding_type", Text, nullable=False),
+    Column("binding_id", Text, nullable=False),
+    Column(
+        "session_id",
+        _uuid(),
+        ForeignKey("auth_session.id", ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column(
+        "device_id",
+        _uuid(),
+        ForeignKey("device.id", ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column("action_hash", Text, nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("consumed_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("challenge_hash", name="auth_challenge_challenge_hash_key"),
+    CheckConstraint(
+        "purpose IN ('setup', 'login', 'register', 'reauth', 'device_register', "
+        "'device_proof', 'device_key_rotate', 'recovery', 'connection_ticket')",
+        name="auth_challenge_purpose_check",
+    ),
+    CheckConstraint("expires_at > created_at", name="auth_challenge_expires_check"),
+)
+
+Index("auth_challenge_expires_at", auth_challenge.c.expires_at)
+Index(
+    "auth_challenge_session",
+    auth_challenge.c.session_id,
+    postgresql_where=text("session_id IS NOT NULL"),
+)
+Index(
+    "auth_challenge_device",
+    auth_challenge.c.device_id,
+    postgresql_where=text("device_id IS NOT NULL"),
+)
+
+recovery_code = Table(
+    "recovery_code",
+    metadata,
+    Column("id", _uuid(), primary_key=True),
+    Column(
+        "owner_id",
+        _uuid(),
+        ForeignKey("owner.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("generation", Integer, nullable=False, server_default=text("1")),
+    Column("salt", Text, nullable=False),
+    Column("digest", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("used_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint("generation >= 1", name="recovery_code_generation_check"),
+    CheckConstraint("expires_at > created_at", name="recovery_code_expires_check"),
+    CheckConstraint(
+        "used_at IS NULL OR revoked_at IS NULL",
+        name="recovery_code_terminal_state_check",
+    ),
+)
+
+Index(
+    "recovery_code_owner_generation",
+    recovery_code.c.owner_id,
+    recovery_code.c.generation,
+)
+Index(
+    "recovery_code_active",
+    recovery_code.c.owner_id,
+    recovery_code.c.expires_at,
+    postgresql_where=text("used_at IS NULL AND revoked_at IS NULL"),
+)
+
+setup_token = Table(
+    "setup_token",
+    metadata,
+    Column("token_hash", Text, primary_key=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("consumed_at", DateTime(timezone=True), nullable=True),
+)
+
+Index("setup_token_expires_at", setup_token.c.expires_at)
+
+auth_attempt = Table(
+    "auth_attempt",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("bucket_hash", Text, nullable=False),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+)
+
+Index(
+    "auth_attempt_bucket_time", auth_attempt.c.bucket_hash, auth_attempt.c.occurred_at
+)
+Index("auth_attempt_occurred_at", auth_attempt.c.occurred_at)
+
+# 0045_auth_proof_jti
+auth_proof_jti = Table(
+    "auth_proof_jti",
+    metadata,
+    Column("jti_hash", Text, primary_key=True),
+    Column(
+        "device_id",
+        _uuid(),
+        ForeignKey("device.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("expires_at > occurred_at", name="auth_proof_jti_expires_check"),
+)
+
+Index("auth_proof_jti_expires_at", auth_proof_jti.c.expires_at)
+
+auth_revocation = Table(
+    "auth_revocation",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("entity_type", Text, nullable=False),
+    Column("entity_id", _uuid(), nullable=False),
+    Column(
+        "revoked_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("reason", Text, nullable=False),
+    Column("actor", Text, nullable=False),
+    Column("trace_id", _uuid(), nullable=False),
+    CheckConstraint(
+        "entity_type IN ('passkey_credential', 'device', 'device_key', "
+        "'auth_session', 'session_token', 'auth_challenge', 'recovery_code')",
+        name="auth_revocation_entity_type_check",
+    ),
+    CheckConstraint("length(reason) > 0", name="auth_revocation_reason_check"),
+    CheckConstraint("length(actor) > 0", name="auth_revocation_actor_check"),
+)
+
+Index(
+    "auth_revocation_entity", auth_revocation.c.entity_type, auth_revocation.c.entity_id
+)
+Index("auth_revocation_revoked_at", auth_revocation.c.revoked_at)
+
+auth_meta = Table(
+    "auth_meta",
+    metadata,
+    Column("singleton", Boolean, primary_key=True, server_default=text("true")),
+    Column("schema_version", Integer, nullable=False, server_default=text("1")),
+    Column(
+        "revocation_high_water", BigInteger, nullable=False, server_default=text("0")
+    ),
+    Column("restore_guard_at", DateTime(timezone=True), nullable=True),
+    CheckConstraint("singleton", name="auth_meta_singleton_check"),
+    CheckConstraint("schema_version >= 1", name="auth_meta_schema_version_check"),
+    CheckConstraint(
+        "revocation_high_water >= 0", name="auth_meta_revocation_high_water_check"
     ),
 )
 

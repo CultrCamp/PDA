@@ -1,3 +1,4 @@
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type JobBudgetView = {
@@ -64,22 +65,13 @@ export class JobRequestError extends Error {
   }
 }
 
-function csrfToken(): string {
-  if (typeof document === "undefined") return "";
-  return (
-    document.cookie
-      .split("; ")
-      .find((cookie) => cookie.startsWith("__Host-pda-csrf="))
-      ?.split("=")[1] ?? ""
-  );
-}
-
 async function jobRequest<T>(path: string, signal: AbortSignal, timeoutMs = 7000): Promise<T> {
   const deadline = AbortSignal.timeout(timeoutMs);
   const combined = AbortSignal.any([signal, deadline]);
   const headers = new Headers();
   headers.set("X-CSRF-Token", csrfToken());
-  const response = await fetch(`/api/v1${path}`, {
+  const url = `/api/v1${path}`;
+  const response = await authenticatedFetch(url, {
     cache: "no-store",
     headers,
     signal: combined,

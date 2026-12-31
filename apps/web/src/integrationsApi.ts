@@ -1,16 +1,18 @@
-import { csrfToken } from "./authApi";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
 import { IntegrationRequestError, integrationErrorMessage } from "./integrations";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export async function integrationApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
-  if (init.method && init.method !== "GET" && init.method !== "HEAD") {
+  if (method !== "GET" && method !== "HEAD") {
     headers.set("X-CSRF-Token", csrfToken());
   }
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(`/api/v1/integrations${path}`, {
+  const url = `/api/v1/integrations${path}`;
+  const response = await authenticatedFetch(url, {
     ...init,
     cache: "no-store",
     headers,

@@ -248,9 +248,36 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 - Emergency snapshot/journal is not full backup. Periodic PG logical/physical backup according to existing infrastructure and tested version, config encrypted export, asset manifests/permitted assets, credential key custody/recovery material separate. SQLite consistent backup via supported API rather than raw copy active DB. Redis transient state reconstructable from durable jobs/outbox.
 - Encrypt at rest/in transit, least privileges, offline/offsite backup chosen by operator, integrity checksum, restore-test schedules. Time based retention/Tombstones deletion reapply. Do not restore user-deleted data into active system.
 - Restore into isolated environment; verify schema, auth recovery, identity mappings, secrets rotation, data version, index rebuild, job state and no duplicate external execution before switching ingress. Document RPO/RTO and recovery limitations.
-- 인증 상태 복원: [ADR-036](adrs/ADR-036.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 기존 `auth_state` JSONB 호환 데이터는 전환 후 호환 기간 동안만 보존한다.
+- 인증 상태 복원: [ADR-036](adrs/ADR-036.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 정규화 인증 테이블이 유일 권위이며 기존 `auth_state` JSONB는 `0047` 마이그레이션에서 삭제된다. 삭제 이후 복원은 마이그레이션 전 PostgreSQL 백업으로만 수행한다.
 - Configuration export can be redacted; complete encrypted backup only explicit operator action.
 - Character configuration packages and full personal-data backups are separate artifacts under the existing backup process. A full backup preserves multiple character IDs/versions, single active selection, shared/character memory scope, provenance, execution records and tombstones. Restore validates 1:1:1 ownership and prevents experience copying or deleted-item resurrection. Default packages contain neither personal memories nor secrets. Validate asset redistribution rights and reference-audio consent separately.
+
+**인증 저장소 0047 마이그레이션(#463, #470):** 기존 `auth_state` JSONB를 정규화 인증 테이블로 옮기는 `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)를 적용하기 전에 PostgreSQL 전체 백업을 의무적으로 수행한다. 이 마이그레이션은 인증 쓰기를 중지한 유지보수 창에서 실행한다. `upgrade()`는 `migrate_auth_state_to_normalized(op.get_bind(), revision="0047")`로 Owner·Credential·유효 복구 코드·Setup Token을 이관하고, 검증이 끝나면 같은 트랜잭션에서 `auth_state`를 삭제한다. Owner ID, Credential 수·ID·공개키·counter·flags·label·폐기 상태, 복구 코드 해시·만료, Setup Token, 감사 행 수가 이관 전후 일치하지 않으면 트랜잭션이 전체 롤백되고 기존 상태가 보존된다. `0047`의 `downgrade()`는 `RuntimeError`를 발생시키며 `auth_state`를 다시 만들지 않는다. 롤백은 마이그레이션 전 백업 복원으로만 수행하고, 복원 후에는 모든 세션 폐기와 재인증 절차를 따른다. 정규화 인증 테이블이 인증 상태의 유일 권위이며 `auth_state` 호환 기간은 두지 않는다.
+
+### 인증 백업 매니페스트·복원 대조·restore guard 운영 절차 (#485)
+
+1. **백업 전 매니페스트 기록:** PostgreSQL 백업과 같은 시점의 `auth_meta.revocation_high_water`, `schema_version`, `auth_audit` 전체 행 수, `auth_revocation` 원장 전체 행을 백업 산출물과 함께 보관한다. `capture_auth_backup_manifest(tx)`가 같은 스냅샷을 반환한다.
+   ```sql
+   SELECT schema_version, revocation_high_water, restore_guard_at FROM auth_meta;
+   SELECT count(*) FROM auth_audit;
+   SELECT id, entity_type, entity_id, revoked_at, reason, actor, trace_id
+   FROM auth_revocation ORDER BY id;
+   ```
+2. **격리 환경 복원 및 대조:** 백업을 격리 환경에 복원하고 스키마 마이그레이션을 맞춘 뒤, 백업 이후의 폐기 원장 항목을 `external_revocations`로 준비해 같은 트랜잭션에서 `verify_and_apply_auth_restore(tx, known_high_water=..., external_revocations=..., expected_audit_count=..., now=..., trace_id=..., actor="operator")`를 실행한다. 원장 완전성이 확인되면 폐기 항목을 멱등 재적용하고 누락된 외부 원장을 `auth_revocation`에 추가하며 `auth_meta.revocation_high_water`를 전진시키고 `auth.restore_verified`를 감사한다.
+3. **restore guard 진입 시:** 복원된 `revocation_high_water`가 알려진 값보다 낮고 외부 원장이 이를 보완하지 못하거나, `known_high_water`·원장 완전성을 증명할 수 없거나, `auth_audit` 행 수가 회귀한 경우 함수는 `restore_guard`를 활성화한다. 모든 세션·디바이스·디바이스 키·Challenge·미소비 Setup Token이 무효화되고 `auth.restore_guard_activated`가 감사된다. 기존 Owner와 `passkey_credential` 행은 보존되며 새 Setup Token 발급과 Owner 재생성은 허용되지 않는다.
+4. **restore guard 해제:** Owner가 기존 Passkey로 최근 UV 인증을 완료한 뒤에만 `clear_restore_guard_after_uv(tx, owner_id=..., session_id=..., now=..., trace_id=...)`를 호출한다. `session_id`는 필수이며 최근 UV가 신선한(기본 300초) 살아 있는 비복구 Owner 세션이어야 한다. 기존 Owner와 활성 Passkey Credential이 확인되어야 하며 `restore_guard_at`이 지워지고 `auth.restore_guard_cleared`가 감사된다. 이후 Owner는 각 디바이스와 디바이스 키를 정상 UV 등록 절차로 재등록한다.
+5. **트래픽 전환 전 확인:** `auth_meta.restore_guard_at`이 NULL인지, `revocation_high_water`가 매니페스트 이상인지, `auth_revocation` 누락 항목과 `auth.restore_verified`·`auth.restore_guard_cleared` 감사 기록을 확인한다. 활성 세션이나 신뢰 디바이스가 예상 밖으로 남아 있지 않은지 점검한 뒤 ingress를 전환한다.
+
+### 영속 디바이스 바인딩 세션 전환 배포 체크리스트 (#487, FR-12.122/FR-12.128)
+
+1. **사전 백업:** PostgreSQL 전체 백업과 같은 시점의 인증 백업 매니페스트(`capture_auth_backup_manifest`: `auth_meta`, `auth_audit` 행 수, `auth_revocation` 원장)를 보관한다. 백업 없이 `0047`을 적용하지 않는다.
+2. **유지보수 창:** 인증 쓰기를 중지하고 구버전 API·클라이언트 트래픽을 차단한 상태에서 `0047_migrate_auth_state`(revision `e3a7c9d1f4b6`)를 포함한 마이그레이션을 적용한다. `upgrade`는 `auth_state` 이관·검증·삭제를 같은 트랜잭션으로 수행하고 검증 불일치 시 전체 롤백한다.
+3. **마이그레이션 확인:** `auth_state` 테이블이 없고 `alembic_version`이 head이며 Owner·Passkey Credential·유효 복구 코드·Setup Token·기존 `auth_audit`가 보존됐는지 확인한다. `downgrade()`는 실패하므로 실행하지 않는다.
+4. **롤백:** 문제가 있으면 `0047` downgrade 대신 마이그레이션 전 PostgreSQL 백업으로 복원한다. 복원 후에는 `verify_and_apply_auth_restore`로 폐기 원장을 대조하고 필요 시 위 restore guard 절차를 따른다.
+5. **기존 세션 폐기:** 마이그레이션은 기존 `auth_state` 세션·Challenge·시도 기록을 이관하지 않고 폐기한다. 이전 세션 Cookie는 첫 요청부터 401이며 신뢰 디바이스로 승격되지 않는다.
+6. **재로그인·디바이스 등록:** 각 기기에서 기존 Passkey로 한 번 로그인(Level 0)하고 최근 UV Step-up 후 명시적으로 `device-register-options`/`device-register`를 수행해 Level 1 디바이스 바인딩 세션과 Device Key를 등록한다. 기존 Passkey 재등록은 요구하지 않는다.
+7. **구클라이언트 차단:** API·도구·WS/SSE/음성은 새 클라이언트 계약과 함께 배포한다. Level 1 세션은 `X-PDA-Device-Proof`가 없으면 401 `device_proof_required`, 장기 연결은 단일 사용 `connection-ticket`이 없으면 401 `connection_ticket_required`로 차단된다.
+8. **전환 후 확인:** Passkey 로그인·UV Step-up·디바이스 등록·Device Proof API 호출·장기 연결 티켓·폐기 전파·복구 코드 복구·민감 경로 Step-up을 실제 서버에서 확인한 뒤 트래픽을 전환한다.
 
 ## 9. 운영 점검 및 릴리스
 Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.

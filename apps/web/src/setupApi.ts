@@ -1,4 +1,4 @@
-import { csrfToken } from "./authApi";
+import { authenticatedFetch, csrfToken, withDeviceProofHeaders } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type SetupFieldError = { field: string; code: string; message: string };
@@ -89,7 +89,7 @@ export class SetupRequestError extends Error {
 }
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, { ...init, cache: "no-store" });
+  const response = await authenticatedFetch(url, { ...init, cache: "no-store" });
   // Setup-token bootstrap errors are 401 too, but they are not session expiry.
   if (!url.startsWith("/api/v1/setup/bootstrap") && isSessionExpiredStatus(response.status)) {
     expireSession();
@@ -140,7 +140,9 @@ async function bootstrapFetch<T>(
 }
 
 export async function readBootstrapStatus(): Promise<BootstrapStatus | null> {
-  const response = await fetch("/api/v1/setup/bootstrap/status", { cache: "no-store" });
+  const url = "/api/v1/setup/bootstrap/status";
+  const headers = await withDeviceProofHeaders("GET", url);
+  const response = await fetch(url, { cache: "no-store", headers });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("초기 설정 상태를 확인할 수 없습니다.");
   return (await response.json()) as BootstrapStatus;

@@ -11,7 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
-from pda_persistence.auth import MemoryAuthStore
+from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.chat import (
     CHAT_EVENT,
     ChatEvent,
@@ -301,14 +301,14 @@ class _InMemoryHistoryChat:
 
 
 def _fixture():
-    store = MemoryAuthStore()
+    store = MemoryNormalizedAuthStore()
     app = create_app(origin=ORIGIN)
     service = install_auth(app, AuthSettings(origin=ORIGIN, attempt_limit=100), store)
     token = "synthetic-realtime-setup-token-with-sufficient-entropy-123456"
     import asyncio
 
     asyncio.run(service.bootstrap(token, 4102444800))
-    owner_id = store.state.pending_owner_id
+    owner_id = store.pending_owner_id
     chat = _InMemoryHistoryChat(owner_id)
     app.state.chat = chat
     return app, store, chat, token

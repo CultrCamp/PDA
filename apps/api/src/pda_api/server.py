@@ -83,7 +83,7 @@ from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.auth import PostgresAuthStore
+from pda_persistence.auth_store import PostgresNormalizedAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
 from pda_persistence.chat import ChatUnavailable, Conversation
@@ -525,7 +525,7 @@ def create_server_app(
             app.state.server_timezone_service = timezone_service
             setup_state = PostgresSetupStateStore(sessions)
             app.state.setup_state = setup_state
-            auth_store = PostgresAuthStore(sessions)
+            auth_store = PostgresNormalizedAuthStore(sessions)
             ephemeral_store = EphemeralConversationStore(
                 ttl_seconds=config.ephemeral_ttl_seconds
             )

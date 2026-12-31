@@ -249,6 +249,7 @@ export function RecoveryPasskeyCard({
         maxLength={80}
         placeholder="예: iPhone, 노트북"
       />
+      <p className="auth-note">기존 Passkey가 모두 폐기됨</p>
       <Button variant="primary" disabled={busy} onClick={onSubmit}>
         복구 Passkey 등록 계속
       </Button>

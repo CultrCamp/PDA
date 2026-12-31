@@ -99,9 +99,7 @@ def test_owner_can_call_a_scoped_local_knowledge_source_and_cannot_retarget_it()
         ]
         assert search.await_args is not None
         grant = search.await_args.args[0]
-        assert (
-            grant.owner_id == auth.state.owner_id and grant.scope_mode == "shared_only"
-        )
+        assert grant.owner_id == auth.owner_id and grant.scope_mode == "shared_only"
         assert grant.allowed_areas == {"knowledge"}
         proposal = tool_post(client, body=body)
         configure("infrastructure")

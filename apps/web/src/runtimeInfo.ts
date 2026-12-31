@@ -1,3 +1,4 @@
+import { authenticatedFetch } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type RuntimeInfo = {
@@ -20,11 +21,15 @@ export async function readRuntimeInfo(
   signal?: AbortSignal,
 ): Promise<RuntimeInfo | null> {
   try {
-    const response = await fetchImpl("/api/v1/runtime", {
-      method: "GET",
-      cache: "no-store",
-      signal,
-    });
+    const response = await authenticatedFetch(
+      "/api/v1/runtime",
+      {
+        method: "GET",
+        cache: "no-store",
+        signal,
+      },
+      { fetchImpl },
+    );
     if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return null;
     const data: unknown = await response.json();
