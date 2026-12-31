@@ -3,11 +3,20 @@
 Temporary conversations live only in process memory with a TTL. They never
 insert into durable conversation/message/job/outbox tables, so restart recovery
 is impossible by design.
+
+Logging privacy contract (LOG-34): entry, exit and cleanup emit only minimal
+safe reason codes and integer counts (plus monotonic cleanup duration). Events
+never carry conversation or attachment IDs, raw message text, emotion or
+relationship changes, owner identifiers, or long-term tracking identifiers
+(including ``trace_id``), even when a trace context is active. Ephemeral
+content is never persisted to any log sink, regardless of content-capture
+toggles.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -16,6 +25,8 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict
 
 from pda_attachments import DEFAULT_LIMITS, AttachmentKind, ParsedAttachment
+from pda_logging import LogLevel, get_logger
+from pda_logging.timing import elapsed_ms
 from pda_persistence.chat import (
     CHAT_EVENT,
     ActiveSnapshot,
@@ -41,6 +52,51 @@ from pda_persistence.postgres import Claim
 DEFAULT_EPHEMERAL_TTL_SECONDS = 1800
 MAX_EPHEMERAL_PENDING_TURNS = 16
 MAX_EPHEMERAL_EVENTS = 2000
+
+EPHEMERAL_LOG_COMPONENT = "ephemeral"
+EPHEMERAL_SESSION_ENTERED = "ephemeral.session.entered"
+EPHEMERAL_SESSION_EXITED = "ephemeral.session.exited"
+EPHEMERAL_CLEANUP_FINISHED = "ephemeral.cleanup.finished"
+EPHEMERAL_CLEANUP_FAILED = "ephemeral.cleanup.failed"
+
+_REASON_USER_REQUESTED = "user_requested"
+_REASON_TTL_EXPIRED = "ttl_expired"
+_REASON_EXPLICIT_DELETE = "explicit_delete"
+_REASON_CLEANUP_ERROR = "cleanup_error"
+_EPHEMERAL_LOGGER = get_logger(EPHEMERAL_LOG_COMPONENT)
+
+
+def _emit_ephemeral_event(
+    event: str,
+    *,
+    reason: str,
+    count_name: str,
+    count: int,
+    outcome: str = "ok",
+    level: LogLevel = LogLevel.INFO,
+    duration_ms: int | None = None,
+) -> None:
+    """Emit one minimal ephemeral lifecycle event without tracking identifiers.
+
+    ``trace={}`` suppresses the active trace context so no ``trace_id``,
+    ``turn_id``, ``job_id``, ``request_id`` or ``span_id`` is attached.
+    """
+
+    fields: dict[str, object] = {"reason": reason, count_name: max(0, count)}
+    if duration_ms is not None:
+        fields["duration_ms"] = max(0, duration_ms)
+    try:
+        _EPHEMERAL_LOGGER.emit(
+            event,
+            level=level,
+            outcome=outcome,
+            reason=reason,
+            duration_ms=duration_ms,
+            fields=fields,
+            trace={},
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break ephemeral paths
+        return
 
 
 @dataclass
@@ -140,6 +196,12 @@ class EphemeralConversationStore:
         session = self._sessions.get(owner_id)
         if session is not None and session.expires_at <= self._now():
             del self._sessions[owner_id]
+            _emit_ephemeral_event(
+                EPHEMERAL_SESSION_EXITED,
+                reason=_REASON_TTL_EXPIRED,
+                count_name="active_count",
+                count=0,
+            )
             self._notify_expired(owner_id)
 
     def _touch(self, session: EphemeralSession) -> None:
@@ -219,6 +281,12 @@ class EphemeralConversationStore:
                 recall_existing_memories=recall_existing_memories,
             )
             self._sessions[owner_id] = session
+            _emit_ephemeral_event(
+                EPHEMERAL_SESSION_ENTERED,
+                reason=_REASON_USER_REQUESTED,
+                count_name="active_count",
+                count=1,
+            )
             return self._status(session)
 
     async def status(self, owner_id: UUID) -> EphemeralStatus:
@@ -268,10 +336,18 @@ class EphemeralConversationStore:
             session = self._sessions.get(owner_id)
             if session is not None and self._running(session):
                 raise ChatConflict("conversation_busy")
-            self._sessions.pop(owner_id, None)
+            removed = self._sessions.pop(owner_id, None)
+            if removed is not None:
+                _emit_ephemeral_event(
+                    EPHEMERAL_SESSION_EXITED,
+                    reason=_REASON_EXPLICIT_DELETE,
+                    count_name="active_count",
+                    count=0,
+                )
             return self._status(None)
 
     async def cleanup_expired(self) -> int:
+        started = time.monotonic()
         async with self._lock:
             now = self._now()
             expired = [
@@ -279,11 +355,32 @@ class EphemeralConversationStore:
                 for owner_id, session in self._sessions.items()
                 if session.expires_at <= now
             ]
-            for owner_id in expired:
-                del self._sessions[owner_id]
-            for owner_id in expired:
-                self._notify_expired(owner_id)
-            return len(expired)
+            purged_count = 0
+            try:
+                for owner_id in expired:
+                    del self._sessions[owner_id]
+                    purged_count += 1
+                for owner_id in expired:
+                    self._notify_expired(owner_id)
+            except Exception:
+                _emit_ephemeral_event(
+                    EPHEMERAL_CLEANUP_FAILED,
+                    reason=_REASON_CLEANUP_ERROR,
+                    count_name="purged_count",
+                    count=purged_count,
+                    outcome="failed",
+                    level=LogLevel.WARNING,
+                    duration_ms=elapsed_ms(started, time.monotonic()),
+                )
+                raise
+            _emit_ephemeral_event(
+                EPHEMERAL_CLEANUP_FINISHED,
+                reason=_REASON_TTL_EXPIRED,
+                count_name="purged_count",
+                count=purged_count,
+                duration_ms=elapsed_ms(started, time.monotonic()),
+            )
+            return purged_count
 
     def _attachment_view(self, attachment: EphemeralAttachment) -> AttachmentView:
         now = self._now()
