@@ -1,11 +1,37 @@
+import io
 import json
+from collections.abc import Iterator
+
+import pytest
 
 from pda_agent_runtime.reply_format import (
     ReplyDelta,
     ReplyParseDiagnostics,
     ReplyRecoveryPath,
     ReplyStreamParser,
+    raw_jsonc_dedup_key,
 )
+from pda_logging import (
+    LoggingRuntimeConfig,
+    LogLevel,
+    configure_logging,
+    shutdown_logging,
+)
+from pda_logging.context import clear_trace
+from pda_logging.testing import (
+    MemoryCaptureSink,
+    isolated_trace_context,
+    make_trace,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_logging_state() -> Iterator[None]:
+    clear_trace()
+    shutdown_logging(timeout=2.0)
+    yield
+    shutdown_logging(timeout=2.0)
+    clear_trace()
 
 EXPECTED_LOG_FIELDS = frozenset(
     {
@@ -593,3 +619,236 @@ def test_diagnostics_version_fallback_matches_existing_version_rules() -> None:
     assert finish.content.version == 2
     assert finish.diagnostics.version == 2
     assert_no_raw_text(finish.diagnostics, "버전 이 502")
+
+
+def test_reply_parse_finished_emits_structured_diagnostics_without_raw_text() -> None:
+    chat = "운영 로그 원문 채팅 508"
+    voice = "운영 로그 원문 음성 508"
+    part_text = "운영 로그 원문 파트 508"
+    widget_note = "운영 로그 원문 위젯 508"
+    prompt_like = "SYSTEM_PROMPT_SECRET_508"
+    payload = {
+        "version": 1,
+        "chat": chat,
+        "voice": voice,
+        "parts": [
+            {"type": "text", "text": part_text},
+            {
+                "type": "widget",
+                "mode": "template",
+                "widget_id": "card",
+                "data": {"note": widget_note},
+            },
+        ],
+        "widget": [{"legacy": widget_note}],
+        "system_prompt": prompt_like,
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    capture = MemoryCaptureSink()
+    stream = io.StringIO()
+    configure_logging(
+        LoggingRuntimeConfig(stream=stream, extra_sinks=[capture])
+    )
+
+    _, parsed_chat, parsed_voice, diagnostics = parse_with_diagnostics([text])
+
+    assert parsed_chat == chat
+    assert parsed_voice == voice
+    events = capture.find(event="reply.parse.finished")
+    assert len(events) == 1
+    event = events[0]
+    assert event.component == "reply_format"
+    assert event.level == LogLevel.INFO
+    assert event.outcome == "ok"
+    assert event.reason == "json_ok"
+    assert event.fields == diagnostics.to_log_fields()
+    assert set(event.fields) == EXPECTED_LOG_FIELDS
+    assert event.fields["version"] == 1
+    assert event.fields["parts_type_counts"] == {"text": 1, "widget": 1}
+    assert event.fields["legacy_widget_present"] is True
+    assert event.fields["legacy_widget_ignored"] is True
+
+    serialized = json.dumps(event.to_dict(), ensure_ascii=False)
+    output = stream.getvalue()
+    for raw in (text, chat, voice, part_text, widget_note, prompt_like):
+        assert raw not in serialized
+        assert raw not in output
+
+
+def test_reply_parse_finished_warns_for_parts_error_or_version_fallback() -> None:
+    capture = MemoryCaptureSink()
+    configure_logging(
+        LoggingRuntimeConfig(stream=io.StringIO(), extra_sinks=[capture])
+    )
+
+    broken_parts = (
+        '{"chat":"파싱 경고 본문 508","voice":"파싱 경고 본문 508",'
+        '"parts":[{"type": "text" "text": "broken"}]}'
+    )
+    parse_with_diagnostics([broken_parts])
+    parts_error_event = capture.find(event="reply.parse.finished")[-1]
+    assert parts_error_event.level == LogLevel.WARNING
+    assert parts_error_event.outcome == "ok"
+    assert parts_error_event.reason == "json_ok"
+    assert parts_error_event.fields["parts_error"] is True
+    assert parts_error_event.fields["version"] == -1
+
+    parse_with_diagnostics(["평문 폴백 508"])
+    fallback_event = capture.find(event="reply.parse.finished")[-1]
+    assert fallback_event.level == LogLevel.WARNING
+    assert fallback_event.outcome == "fallback"
+    assert fallback_event.reason == "plain_text_fallback"
+    assert fallback_event.fields["version"] == -1
+
+    parse_with_diagnostics(['{"version":1,"chat":"미러링 508"}'])
+    mirrored_event = capture.find(event="reply.parse.finished")[-1]
+    assert mirrored_event.level == LogLevel.INFO
+    assert mirrored_event.outcome == "fallback"
+    assert mirrored_event.reason == "chat_voice_mirrored"
+    assert mirrored_event.fields["version"] == 1
+
+
+def test_log_raw_model_jsonc_false_never_emits_raw_content() -> None:
+    chat = "원문 비공개 채팅 508"
+    text = json.dumps(
+        {"version": 1, "chat": chat, "voice": chat},
+        ensure_ascii=False,
+    )
+    sink_calls: list[tuple[str, str | None]] = []
+    keys: set[str] = set()
+    capture = MemoryCaptureSink()
+    stream = io.StringIO()
+    configure_logging(
+        LoggingRuntimeConfig(stream=stream, extra_sinks=[capture])
+    )
+
+    parser = ReplyStreamParser(
+        lambda raw, dedup_key: sink_calls.append((raw, dedup_key)),
+        log_raw_model_jsonc=False,
+        already_captured_dedup_keys=keys,
+    )
+    parser.feed(text)
+    finish = parser.finish()
+
+    assert finish.content.chat == chat
+    assert sink_calls == []
+    assert keys == set()
+    serialized = "\n".join(
+        json.dumps(event.to_dict(), ensure_ascii=False)
+        for event in capture.events
+    )
+    output = stream.getvalue()
+    for raw in (text, chat):
+        assert raw not in serialized
+        assert raw not in output
+
+
+def test_log_raw_model_jsonc_true_sends_raw_only_to_callback_and_dedups() -> None:
+    secret = "원문 JSONC 전용 채팅 508"
+    text = json.dumps(
+        {"version": 1, "chat": secret, "voice": secret},
+        ensure_ascii=False,
+    )
+    capture = MemoryCaptureSink()
+    stream = io.StringIO()
+    configure_logging(
+        LoggingRuntimeConfig(stream=stream, extra_sinks=[capture])
+    )
+
+    with isolated_trace_context(
+        make_trace(
+            trace_id="trace-508",
+            turn_id="turn-508",
+            attempt=2,
+        )
+    ):
+        expected_key = raw_jsonc_dedup_key()
+        assert expected_key is not None
+        assert "trace_id=trace-508" in expected_key
+        assert "turn_id=turn-508" in expected_key
+        assert "attempt=2" in expected_key
+
+        keys: set[str] = set()
+        captured: list[tuple[str, str | None]] = []
+        parser = ReplyStreamParser(
+            lambda raw, dedup_key: captured.append((raw, dedup_key)),
+            log_raw_model_jsonc=True,
+            already_captured_dedup_keys=keys,
+        )
+        parser.feed(text)
+        finish = parser.finish()
+
+        assert finish.content.chat == secret
+        assert captured == [(text, expected_key)]
+        assert keys == {expected_key}
+
+        duplicate: list[tuple[str, str | None]] = []
+        second = ReplyStreamParser(
+            lambda raw, dedup_key: duplicate.append((raw, dedup_key)),
+            log_raw_model_jsonc=True,
+            already_captured_dedup_keys=keys,
+        )
+        second.feed(text)
+        second.finish()
+        assert duplicate == []
+
+    serialized = "\n".join(
+        json.dumps(event.to_dict(), ensure_ascii=False)
+        for event in capture.events
+    )
+    output = stream.getvalue()
+    for raw in (text, secret):
+        assert raw not in serialized
+        assert raw not in output
+
+
+def test_finish_accepts_raw_jsonc_capture_overrides() -> None:
+    secret = "종료 인자 원문 508"
+    text = json.dumps(
+        {"version": 1, "chat": secret, "voice": secret},
+        ensure_ascii=False,
+    )
+    capture = MemoryCaptureSink()
+    configure_logging(
+        LoggingRuntimeConfig(stream=io.StringIO(), extra_sinks=[capture])
+    )
+    captured: list[tuple[str, str | None]] = []
+    parser = ReplyStreamParser()
+    parser.feed(text)
+    parser.finish(
+        raw_jsonc_sink=lambda raw, dedup_key: captured.append((raw, dedup_key)),
+        log_raw_model_jsonc=True,
+    )
+    assert captured == [(text, raw_jsonc_dedup_key())]
+
+
+def test_raw_jsonc_sink_failure_does_not_break_parse_or_leak_raw_text() -> None:
+    secret = "실패 격리 원문 508"
+    text = json.dumps(
+        {"version": 1, "chat": secret, "voice": secret},
+        ensure_ascii=False,
+    )
+    capture = MemoryCaptureSink()
+    stream = io.StringIO()
+    configure_logging(
+        LoggingRuntimeConfig(stream=stream, extra_sinks=[capture])
+    )
+
+    def failing_sink(raw: str, dedup_key: str | None) -> None:
+        raise RuntimeError("synthetic content sink failure")
+
+    parser = ReplyStreamParser(failing_sink, log_raw_model_jsonc=True)
+    parser.feed(text)
+    finish = parser.finish()
+
+    assert finish.content.chat == secret
+    failed = capture.find(event="reply.parse.raw_jsonc_capture_failed")
+    assert len(failed) == 1
+    assert failed[0].level == LogLevel.WARNING
+    assert failed[0].outcome == "failed"
+    assert failed[0].reason == "logging_sink_failed"
+    serialized = json.dumps(failed[0].to_dict(), ensure_ascii=False)
+    output = stream.getvalue()
+    for raw in (text, secret):
+        assert raw not in serialized
+        assert raw not in output

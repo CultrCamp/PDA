@@ -13,11 +13,17 @@ raw reply text.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
+from pda_logging import LogLevel, get_logger, get_trace
+
 type ReplyField = Literal["chat", "voice"]
+type RawJsoncSink = Callable[[str, str | None], None]
+
+_REPLY_LOGGER = get_logger("reply_format")
 
 
 class ReplyRecoveryPath(StrEnum):
@@ -34,6 +40,26 @@ class ReplyRecoveryPath(StrEnum):
     CHAT_VOICE_MIRRORED = "chat_voice_mirrored"
     EMPTY_REPLY_FALLBACK = "empty_reply_fallback"
     JSON_RAW_TEXT_FALLBACK = "json_raw_text_fallback"
+
+
+def raw_jsonc_dedup_key() -> str | None:
+    """Return a deterministic raw-JSONC dedup key for the active trace.
+
+    The key is tied to the active ``trace_id``, ``turn_id``, ``request_id``,
+    ``attempt`` and ``retry_index`` when present. Missing values are omitted
+    rather than fabricated. When no trace identity is active, returns ``None``.
+    """
+    trace = get_trace()
+    if trace is None:
+        return None
+    parts: list[str] = []
+    for name in ("trace_id", "turn_id", "request_id", "attempt", "retry_index"):
+        value = getattr(trace, name)
+        if value is not None:
+            parts.append(f"{name}={value}")
+    if not parts:
+        return None
+    return "reply_format.raw_model_jsonc:" + "|".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +165,24 @@ class ReplyStreamParser:
     returns any held-back pieces and the final stored chat/voice content.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        raw_jsonc_sink: RawJsoncSink | None = None,
+        *,
+        log_raw_model_jsonc: bool = False,
+        already_captured_dedup_keys: set[str] | None = None,
+    ) -> None:
+        if raw_jsonc_sink is not None and not callable(raw_jsonc_sink):
+            raise TypeError("raw_jsonc_sink must be callable or None")
+        if not isinstance(log_raw_model_jsonc, bool):
+            raise TypeError("log_raw_model_jsonc must be a bool")
+        if already_captured_dedup_keys is not None and not isinstance(
+            already_captured_dedup_keys, set
+        ):
+            raise TypeError("already_captured_dedup_keys must be a set or None")
+        self._raw_jsonc_sink = raw_jsonc_sink
+        self._log_raw_model_jsonc = log_raw_model_jsonc
+        self._already_captured_dedup_keys = already_captured_dedup_keys
         self._mode: Literal["detect", "json", "plain", "done"] = "detect"
         self._state = "detect"
         self._buffer = ""
@@ -181,9 +224,40 @@ class ReplyStreamParser:
         self._buffer += text
         return self._drain(final=False)
 
-    def finish(self) -> ReplyFinish:
+    def finish(
+        self,
+        *,
+        raw_jsonc_sink: RawJsoncSink | None = None,
+        log_raw_model_jsonc: bool | None = None,
+        already_captured_dedup_keys: set[str] | None = None,
+    ) -> ReplyFinish:
         if self._finished:
             raise RuntimeError("ReplyStreamParser.finish called twice")
+        if raw_jsonc_sink is not None and not callable(raw_jsonc_sink):
+            raise TypeError("raw_jsonc_sink must be callable or None")
+        if log_raw_model_jsonc is not None and not isinstance(
+            log_raw_model_jsonc, bool
+        ):
+            raise TypeError("log_raw_model_jsonc must be a bool or None")
+        if already_captured_dedup_keys is not None and not isinstance(
+            already_captured_dedup_keys, set
+        ):
+            raise TypeError("already_captured_dedup_keys must be a set or None")
+        effective_sink = (
+            raw_jsonc_sink
+            if raw_jsonc_sink is not None
+            else self._raw_jsonc_sink
+        )
+        effective_log_raw = (
+            log_raw_model_jsonc
+            if log_raw_model_jsonc is not None
+            else self._log_raw_model_jsonc
+        )
+        effective_keys = (
+            already_captured_dedup_keys
+            if already_captured_dedup_keys is not None
+            else self._already_captured_dedup_keys
+        )
         self._finished = True
         deltas = self._drain(final=True)
         current_mode = self._mode
@@ -216,26 +290,33 @@ class ReplyStreamParser:
                 else ReplyRecoveryPath.EMPTY_REPLY_FALLBACK
             )
             self._mode = "done"
-            return ReplyFinish(
-                tuple(deltas),
-                ReplyContent(
-                    chat=chat,
-                    voice=voice,
-                    parts=parts,
-                    version=version,
-                    parts_error=parts_error,
+            diagnostics = _build_diagnostics(
+                version=version,
+                chat=chat,
+                voice=voice,
+                chat_voice_mirrored=mirrored,
+                parts=parts,
+                parts_error=parts_error,
+                legacy_widget_present=self._legacy_widget_present,
+                mode=mode,
+                recovery_path=recovery_path,
+            )
+            return self._finalize(
+                ReplyFinish(
+                    tuple(deltas),
+                    ReplyContent(
+                        chat=chat,
+                        voice=voice,
+                        parts=parts,
+                        version=version,
+                        parts_error=parts_error,
+                    ),
+                    diagnostics,
                 ),
-                _build_diagnostics(
-                    version=version,
-                    chat=chat,
-                    voice=voice,
-                    chat_voice_mirrored=mirrored,
-                    parts=parts,
-                    parts_error=parts_error,
-                    legacy_widget_present=self._legacy_widget_present,
-                    mode=mode,
-                    recovery_path=recovery_path,
-                ),
+                raw=raw,
+                raw_jsonc_sink=effective_sink,
+                log_raw_model_jsonc=effective_log_raw,
+                already_captured_dedup_keys=effective_keys,
             )
 
         mirrored = False
@@ -278,27 +359,52 @@ class ReplyStreamParser:
                 else ReplyRecoveryPath.JSON_OK
             )
         self._mode = "done"
-        return ReplyFinish(
-            tuple(deltas),
-            ReplyContent(
-                chat=chat,
-                voice=voice,
-                parts=parts,
-                version=version,
-                parts_error=parts_error,
-            ),
-            _build_diagnostics(
-                version=version,
-                chat=chat,
-                voice=voice,
-                chat_voice_mirrored=mirrored,
-                parts=parts,
-                parts_error=parts_error,
-                legacy_widget_present=self._legacy_widget_present,
-                mode=mode,
-                recovery_path=recovery_path,
-            ),
+        diagnostics = _build_diagnostics(
+            version=version,
+            chat=chat,
+            voice=voice,
+            chat_voice_mirrored=mirrored,
+            parts=parts,
+            parts_error=parts_error,
+            legacy_widget_present=self._legacy_widget_present,
+            mode=mode,
+            recovery_path=recovery_path,
         )
+        return self._finalize(
+            ReplyFinish(
+                tuple(deltas),
+                ReplyContent(
+                    chat=chat,
+                    voice=voice,
+                    parts=parts,
+                    version=version,
+                    parts_error=parts_error,
+                ),
+                diagnostics,
+            ),
+            raw=raw,
+            raw_jsonc_sink=effective_sink,
+            log_raw_model_jsonc=effective_log_raw,
+            already_captured_dedup_keys=effective_keys,
+        )
+
+    def _finalize(
+        self,
+        result: ReplyFinish,
+        *,
+        raw: str,
+        raw_jsonc_sink: RawJsoncSink | None,
+        log_raw_model_jsonc: bool,
+        already_captured_dedup_keys: set[str] | None,
+    ) -> ReplyFinish:
+        _emit_reply_parse_finished(result.diagnostics)
+        _capture_raw_model_jsonc(
+            raw,
+            sink=raw_jsonc_sink,
+            log_raw_model_jsonc=log_raw_model_jsonc,
+            already_captured_dedup_keys=already_captured_dedup_keys,
+        )
+        return result
 
     def _drain(self, *, final: bool) -> list[ReplyDelta]:
         out_chat: list[str] = []
@@ -832,6 +938,59 @@ def _build_diagnostics(
         mode=mode,
         recovery_path=recovery_path,
     )
+
+
+def _emit_reply_parse_finished(diagnostics: ReplyParseDiagnostics) -> None:
+    level = (
+        LogLevel.WARNING
+        if diagnostics.parts_error or diagnostics.version == -1
+        else LogLevel.INFO
+    )
+    outcome = (
+        "ok"
+        if diagnostics.recovery_path == ReplyRecoveryPath.JSON_OK
+        else "fallback"
+    )
+    _REPLY_LOGGER.emit(
+        "reply.parse.finished",
+        level=level,
+        message="reply parse finished",
+        outcome=outcome,
+        reason=diagnostics.recovery_path.value,
+        fields=diagnostics.to_log_fields(),
+    )
+
+
+def _capture_raw_model_jsonc(
+    raw: str,
+    *,
+    sink: RawJsoncSink | None,
+    log_raw_model_jsonc: bool,
+    already_captured_dedup_keys: set[str] | None,
+) -> None:
+    if not log_raw_model_jsonc or sink is None or not raw:
+        return
+    dedup_key = raw_jsonc_dedup_key()
+    if (
+        dedup_key is not None
+        and already_captured_dedup_keys is not None
+        and dedup_key in already_captured_dedup_keys
+    ):
+        return
+    try:
+        sink(raw, dedup_key)
+    except Exception:  # noqa: BLE001 - content sink failure must not break reply
+        _REPLY_LOGGER.emit(
+            "reply.parse.raw_jsonc_capture_failed",
+            level=LogLevel.WARNING,
+            message="raw JSONC capture failed",
+            outcome="failed",
+            reason="logging_sink_failed",
+            fields={"capture": "raw_model_jsonc"},
+        )
+        return
+    if dedup_key is not None and already_captured_dedup_keys is not None:
+        already_captured_dedup_keys.add(dedup_key)
 
 
 def _parts_text(parts: object) -> str | None:
