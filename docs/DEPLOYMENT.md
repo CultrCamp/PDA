@@ -248,6 +248,20 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 
 **인증 저장소 0046 마이그레이션(#463, #470):** 기존 `auth_state` JSONB를 정규화 인증 테이블로 옮기는 `0046_migrate_auth_state`(revision `e3a7c9d1f4b6`)를 적용하기 전에 PostgreSQL 전체 백업을 의무적으로 수행한다. 이 마이그레이션은 인증 쓰기를 중지한 유지보수 창에서 실행한다. `upgrade()`는 `migrate_auth_state_to_normalized(op.get_bind(), revision="0046")`로 Owner·Credential·유효 복구 코드·Setup Token을 이관하고, 검증이 끝나면 같은 트랜잭션에서 `auth_state`를 삭제한다. Owner ID, Credential 수·ID·공개키·counter·flags·label·폐기 상태, 복구 코드 해시·만료, Setup Token, 감사 행 수가 이관 전후 일치하지 않으면 트랜잭션이 전체 롤백되고 기존 상태가 보존된다. `0046`의 `downgrade()`는 `RuntimeError`를 발생시키며 `auth_state`를 다시 만들지 않는다. 롤백은 마이그레이션 전 백업 복원으로만 수행하고, 복원 후에는 모든 세션 폐기와 재인증 절차를 따른다. 정규화 인증 테이블이 인증 상태의 유일 권위이며 `auth_state` 호환 기간은 두지 않는다.
 
+### 인증 백업 매니페스트·복원 대조·restore guard 운영 절차 (#485)
+
+1. **백업 전 매니페스트 기록:** PostgreSQL 백업과 같은 시점의 `auth_meta.revocation_high_water`, `schema_version`, `auth_audit` 전체 행 수, `auth_revocation` 원장 전체 행을 백업 산출물과 함께 보관한다. `capture_auth_backup_manifest(tx)`가 같은 스냅샷을 반환한다.
+   ```sql
+   SELECT schema_version, revocation_high_water, restore_guard_at FROM auth_meta;
+   SELECT count(*) FROM auth_audit;
+   SELECT id, entity_type, entity_id, revoked_at, reason, actor, trace_id
+   FROM auth_revocation ORDER BY id;
+   ```
+2. **격리 환경 복원 및 대조:** 백업을 격리 환경에 복원하고 스키마 마이그레이션을 맞춘 뒤, 백업 이후의 폐기 원장 항목을 `external_revocations`로 준비해 같은 트랜잭션에서 `verify_and_apply_auth_restore(tx, known_high_water=..., external_revocations=..., expected_audit_count=..., now=..., trace_id=..., actor="operator")`를 실행한다. 원장 완전성이 확인되면 폐기 항목을 멱등 재적용하고 누락된 외부 원장을 `auth_revocation`에 추가하며 `auth_meta.revocation_high_water`를 전진시키고 `auth.restore_verified`를 감사한다.
+3. **restore guard 진입 시:** 복원된 `revocation_high_water`가 알려진 값보다 낮고 외부 원장이 이를 보완하지 못하거나, `known_high_water`·원장 완전성을 증명할 수 없거나, `auth_audit` 행 수가 회귀한 경우 함수는 `restore_guard`를 활성화한다. 모든 세션·디바이스·디바이스 키·Challenge·미소비 Setup Token이 무효화되고 `auth.restore_guard_activated`가 감사된다. 기존 Owner와 `passkey_credential` 행은 보존되며 새 Setup Token 발급과 Owner 재생성은 허용되지 않는다.
+4. **restore guard 해제:** Owner가 기존 Passkey로 최근 UV 인증을 완료한 뒤에만 `clear_restore_guard_after_uv(tx, owner_id=..., now=..., trace_id=...)`를 호출한다. 기존 Owner와 활성 Passkey Credential이 확인되어야 하며 `restore_guard_at`이 지워지고 `auth.restore_guard_cleared`가 감사된다. 이후 Owner는 각 디바이스와 디바이스 키를 정상 UV 등록 절차로 재등록한다.
+5. **트래픽 전환 전 확인:** `auth_meta.restore_guard_at`이 NULL인지, `revocation_high_water`가 매니페스트 이상인지, `auth_revocation` 누락 항목과 `auth.restore_verified`·`auth.restore_guard_cleared` 감사 기록을 확인한다. 활성 세션이나 신뢰 디바이스가 예상 밖으로 남아 있지 않은지 점검한 뒤 ingress를 전환한다.
+
 ## 9. 운영 점검 및 릴리스
 Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.
 
