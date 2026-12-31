@@ -9,14 +9,15 @@ import math
 import random
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import aclosing
+from contextlib import AbstractContextManager, aclosing, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
 from pda_agent_runtime.llm_slot import SlotState
+from pda_logging.context import get_trace, retry_span
 from pda_providers.llm import (
     CancelResult,
     LLMAuthenticationError,
@@ -153,6 +154,14 @@ def _classify_route_error(exc: Exception) -> tuple[UsageOutcome, str]:
     if isinstance(exc, LLMQuotaExceeded):
         return "quota_blocked", "quota_exceeded"
     return classify_llm_error(exc)
+
+
+def _retry_span_scope(retry_index: int) -> AbstractContextManager[Any]:
+    """Open a retry span for retried attempts when a trace is active."""
+
+    if retry_index < 1 or get_trace() is None:
+        return nullcontext()
+    return retry_span(retry_index)
 
 
 def _make_usage_record(
@@ -366,56 +375,63 @@ class PolicyLLMRouter:
                 received_chunks: list[str] = []
                 self._active_route = route
                 try:
-                    async with aclosing(
-                        route.gateway.stream(routed_request)
-                    ) as upstream:
-                        async for event in upstream:
-                            if isinstance(event, LLMTextDelta):
-                                if ttft_ms is None:
-                                    ttft_ms = int((time.monotonic() - started) * 1000)
-                                received_chunks.append(event.text)
-                                yield event
-                            elif isinstance(event, LLMToolCallDelta):
-                                if ttft_ms is None:
-                                    ttft_ms = int((time.monotonic() - started) * 1000)
-                                received_chunks.append(event.arguments)
-                                yield event
-                            elif isinstance(event, LLMCompleted):
-                                usage = event.usage
-                                if usage is not None and (
-                                    usage.prompt_tokens is not None
-                                    or usage.completion_tokens is not None
-                                    or usage.total_tokens is not None
-                                ):
-                                    p_tok = usage.prompt_tokens or 0
-                                    c_tok = usage.completion_tokens or 0
-                                    t_tok = (
-                                        usage.total_tokens
-                                        if usage.total_tokens is not None
-                                        else p_tok + c_tok
+                    with _retry_span_scope(retry_index):
+                        async with aclosing(
+                            route.gateway.stream(routed_request)
+                        ) as upstream:
+                            async for event in upstream:
+                                if isinstance(event, LLMTextDelta):
+                                    if ttft_ms is None:
+                                        ttft_ms = int(
+                                            (time.monotonic() - started) * 1000
+                                        )
+                                    received_chunks.append(event.text)
+                                    yield event
+                                elif isinstance(event, LLMToolCallDelta):
+                                    if ttft_ms is None:
+                                        ttft_ms = int(
+                                            (time.monotonic() - started) * 1000
+                                        )
+                                    received_chunks.append(event.arguments)
+                                    yield event
+                                elif isinstance(event, LLMCompleted):
+                                    usage = event.usage
+                                    if usage is not None and (
+                                        usage.prompt_tokens is not None
+                                        or usage.completion_tokens is not None
+                                        or usage.total_tokens is not None
+                                    ):
+                                        p_tok = usage.prompt_tokens or 0
+                                        c_tok = usage.completion_tokens or 0
+                                        t_tok = (
+                                            usage.total_tokens
+                                            if usage.total_tokens is not None
+                                            else p_tok + c_tok
+                                        )
+                                        measured = usage.measured
+                                    else:
+                                        p_tok = prompt_est
+                                        c_tok = _estimate_tokens(
+                                            "".join(received_chunks)
+                                        )
+                                        t_tok = p_tok + c_tok
+                                        measured = False
+                                    await self._record_attempt(
+                                        route,
+                                        request.request_id,
+                                        routed_request.model,
+                                        outcome="succeeded",
+                                        error_code=None,
+                                        started=started,
+                                        ttft_ms=ttft_ms,
+                                        soft_limit_warning=soft_warning,
+                                        prompt_tokens=p_tok,
+                                        completion_tokens=c_tok,
+                                        total_tokens=t_tok,
+                                        measured=measured,
                                     )
-                                    measured = usage.measured
-                                else:
-                                    p_tok = prompt_est
-                                    c_tok = _estimate_tokens("".join(received_chunks))
-                                    t_tok = p_tok + c_tok
-                                    measured = False
-                                await self._record_attempt(
-                                    route,
-                                    request.request_id,
-                                    routed_request.model,
-                                    outcome="succeeded",
-                                    error_code=None,
-                                    started=started,
-                                    ttft_ms=ttft_ms,
-                                    soft_limit_warning=soft_warning,
-                                    prompt_tokens=p_tok,
-                                    completion_tokens=c_tok,
-                                    total_tokens=t_tok,
-                                    measured=measured,
-                                )
-                                yield event
-                                return
+                                    yield event
+                                    return
                 except LLMGatewayBusy:
                     # Never bypass an active or unknown-status slot by switching providers.
                     raise

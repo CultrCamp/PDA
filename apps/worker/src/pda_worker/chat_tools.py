@@ -7,8 +7,9 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import JsonValue
@@ -23,6 +24,7 @@ from pda_agent_runtime.specialist.tools import (
     strip_sensitive_keys,
 )
 from pda_agents import AgentManifest, AgentRole
+from pda_logging.context import child_span, get_trace
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
@@ -51,6 +53,15 @@ from pda_security.tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _tool_call_span(**updates: Any) -> AbstractContextManager[Any]:
+    """Open a child span for one tool call when a trace is active."""
+
+    if get_trace() is None:
+        return nullcontext()
+    return child_span(**updates)
+
 
 MAX_TOOL_DESCRIPTION_CHARS = 1024
 MAX_TOOL_SCHEMA_BYTES = 8192
@@ -311,6 +322,13 @@ class ChatToolSession:
         )
 
     async def execute(self, call: LLMToolCall, *, request_id: UUID) -> str:
+        with _tool_call_span(
+            tool_call_id=call.id,
+            request_id=str(request_id),
+        ):
+            return await self._execute(call, request_id=request_id)
+
+    async def _execute(self, call: LLMToolCall, *, request_id: UUID) -> str:
         trace = self._trace(request_id)
         entry = self.entries.get(call.name)
         if entry is None:

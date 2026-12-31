@@ -2,8 +2,9 @@ import asyncio
 import json
 import logging
 import math
-from collections.abc import Awaitable, Callable
-from typing import Literal
+from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import AbstractContextManager
+from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
@@ -23,6 +24,13 @@ from pda_attachments import (
 )
 from pda_attachments.text import clean_text
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_logging.context import (
+    child_span,
+    create_task_with_context,
+    get_trace,
+    start_trace,
+    trace_scope,
+)
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
     RenderedWidget,
@@ -115,6 +123,39 @@ def _reply_failure_code(exc: Exception) -> str:
         _, classified = classify_llm_error(exc)
         return "reply_failed" if classified == "provider_error" else classified
     return "reply_failed"
+
+
+def _turn_trace_scope(claim: Claim) -> AbstractContextManager[Any]:
+    """Bind the chat turn's trace, turn and job IDs around worker execution."""
+
+    trace_id = str(claim.turn.trace_id)
+    turn_id = str(claim.turn.id)
+    request_id = str(claim.request_id)
+    current = get_trace()
+    if current is not None and current.trace_id == trace_id:
+        updates: dict[str, Any] = {"turn_id": turn_id, "request_id": request_id}
+        if current.job_id is None:
+            # The chat job row and turn row share the same ID.
+            updates["job_id"] = turn_id
+        return child_span(**updates)
+    return trace_scope(
+        start_trace(
+            trace_id=trace_id,
+            turn_id=turn_id,
+            job_id=turn_id,
+            request_id=request_id,
+        )
+    )
+
+
+def _spawn_task[T](
+    coro: Coroutine[Any, Any, T], *, name: str
+) -> asyncio.Task[T]:
+    """Schedule a background task with an explicit copy of the trace context."""
+
+    if get_trace() is None:
+        return asyncio.create_task(coro, name=name)
+    return create_task_with_context(coro, name=name)
 
 
 def _widget_record(rendered: RenderedWidget) -> WidgetRecord:
@@ -263,43 +304,46 @@ class ChatWorker:
             await wakeup.wait()
 
     async def _process(self, claim: Claim) -> None:
-        try:
-            reply, history, parts = await self._maintained_reply(claim)
-            # The renewal task is stopped before finalization. Refresh once more
-            # so finish has a full lease and cannot race a background renewal.
-            await self._renew_lease(claim)
-            if reply is None:
-                await self._store.finish(claim, "chat.cancelled")
-            else:
-                await self._store.finish(
-                    claim, "chat.completed", reply=reply, parts=parts
-                )
-                await self._apply_emotion(claim, history, reply)
-                await self._apply_memory(claim, history, reply)
-                await self._apply_personality(claim, history, reply)
-        except (
-            LLMProviderError,
-            LLMGatewayBusy,
-            ValueError,
-            ToolLoopError,
-            ToolError,
-        ) as exc:
-            code = exc.code if isinstance(exc, ToolError) else _reply_failure_code(exc)
-            logging.getLogger(__name__).warning(
-                "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
-                code,
-                claim.turn.trace_id,
-                claim.turn.id,
-                claim.request_id,
-            )
+        with _turn_trace_scope(claim):
             try:
+                reply, history, parts = await self._maintained_reply(claim)
+                # The renewal task is stopped before finalization. Refresh once more
+                # so finish has a full lease and cannot race a background renewal.
                 await self._renew_lease(claim)
-            except ChatUnavailable:
-                # Lease refresh failure must not skip the failure record.
-                # finish() still fences on the persisted lease/owner and raises
-                # ChatUnavailable if ownership is really lost (fail-closed).
-                pass
-            await self._store.finish(claim, "chat.failed", code=code)
+                if reply is None:
+                    await self._store.finish(claim, "chat.cancelled")
+                else:
+                    await self._store.finish(
+                        claim, "chat.completed", reply=reply, parts=parts
+                    )
+                    await self._apply_emotion(claim, history, reply)
+                    await self._apply_memory(claim, history, reply)
+                    await self._apply_personality(claim, history, reply)
+            except (
+                LLMProviderError,
+                LLMGatewayBusy,
+                ValueError,
+                ToolLoopError,
+                ToolError,
+            ) as exc:
+                code = (
+                    exc.code if isinstance(exc, ToolError) else _reply_failure_code(exc)
+                )
+                logging.getLogger(__name__).warning(
+                    "chat_failed code=%s trace_id=%s job_id=%s request_id=%s",
+                    code,
+                    claim.turn.trace_id,
+                    claim.turn.id,
+                    claim.request_id,
+                )
+                try:
+                    await self._renew_lease(claim)
+                except ChatUnavailable:
+                    # Lease refresh failure must not skip the failure record.
+                    # finish() still fences on the persisted lease/owner and raises
+                    # ChatUnavailable if ownership is really lost (fail-closed).
+                    pass
+                await self._store.finish(claim, "chat.failed", code=code)
 
     async def _renew_lease(self, claim: Claim) -> bool:
         try:
@@ -539,8 +583,8 @@ class ChatWorker:
                 # provider confirms termination.
                 await self._renew_lease(claim)
 
-        work = asyncio.create_task(reply())
-        renewal = asyncio.create_task(renew())
+        work = _spawn_task(reply(), name="chat-turn-work")
+        renewal = _spawn_task(renew(), name="chat-turn-lease-renewal")
         try:
             done, _ = await asyncio.wait(
                 (work, renewal), return_when=asyncio.FIRST_COMPLETED

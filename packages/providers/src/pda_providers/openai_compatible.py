@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 from collections.abc import AsyncGenerator
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -15,6 +15,7 @@ from uuid import UUID
 
 import httpx2
 
+from pda_logging.context import child_span, get_trace
 from pda_providers.connection import ProviderConnectionConfig as OpenAICompatibleConfig
 from pda_providers.http_support import (
     IPResolver,
@@ -420,6 +421,8 @@ class OpenAICompatibleLLMProvider:
         usage: LLMUsage | None = None
         finish_reason: str | None = None
         tool_states: dict[int, _ToolCallState] = {}
+        provider_spans = ExitStack()
+        external_span_open = False
 
         try:
             async with self._client() as client:
@@ -489,6 +492,15 @@ class OpenAICompatibleLLMProvider:
 
                             if isinstance(chunk.get("id"), str) and chunk["id"]:
                                 remote_id = chunk["id"]
+                            if (
+                                remote_id is not None
+                                and not external_span_open
+                                and get_trace() is not None
+                            ):
+                                provider_spans.enter_context(
+                                    child_span(external_request_id=remote_id)
+                                )
+                                external_span_open = True
                             chunk_usage = _extract_usage(chunk)
                             if chunk_usage is not None:
                                 usage = chunk_usage
@@ -528,6 +540,7 @@ class OpenAICompatibleLLMProvider:
                 except asyncio.CancelledError:
                     raise
         finally:
+            provider_spans.close()
             self._active.pop(request_id, None)
 
         if state.cancelled:

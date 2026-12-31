@@ -1,9 +1,9 @@
 import hashlib
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
+from contextlib import AbstractContextManager, aclosing, nullcontext
 from dataclasses import dataclass
 from importlib.resources import files
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from pda_agent_runtime.llm_slot import SlotState
@@ -18,6 +18,7 @@ from pda_agent_runtime.tool_loop import (
     ToolLoopError,
     ToolSession,
 )
+from pda_logging.context import child_span, get_trace
 from pda_providers.capture import (
     CHARACTER_CARD_PREFIX,
     MEMORY_RECALL_PREFIX,
@@ -41,6 +42,14 @@ from pda_providers.llm import (
 DEFAULT_MAX_MODEL_STEPS = 4
 DEFAULT_MAX_TOOL_CALLS = 8
 MAX_REPLY_CHARS = 16000
+
+
+def _gateway_span(**updates: Any) -> AbstractContextManager[Any]:
+    """Open a child span for one gateway call when a trace is active."""
+
+    if get_trace() is None:
+        return nullcontext()
+    return child_span(**updates)
 
 
 class LLMGatewayLike(Protocol):
@@ -158,6 +167,8 @@ class MainAgent:
         on_text: Callable[[str], Awaitable[bool]],
         on_tool_delta: Callable[[LLMToolCallDelta], None] | None = None,
         on_raw_text: Callable[[str], None] | None = None,
+        attempt: int | None = None,
+        retry_index: int | None = None,
     ) -> _StreamedAttempt:
         """Drain one provider attempt, stopping publication on rejection.
 
@@ -168,30 +179,36 @@ class MainAgent:
         received_length = 0
         cancelled = False
         completion: LLMCompleted | None = None
+        span_updates: dict[str, Any] = {"request_id": str(request.request_id)}
+        if attempt is not None:
+            span_updates["attempt"] = attempt
+        if retry_index is not None:
+            span_updates["retry_index"] = retry_index
         try:
-            async with aclosing(self.gateway.stream(request)) as stream:
-                async for event in stream:
-                    if isinstance(event, LLMTextDelta):
-                        if cancelled:
-                            continue
-                        received_length += len(event.text)
-                        if received_length > MAX_REPLY_CHARS:
-                            raise LLMProviderError(
-                                "Reply exceeds the text profile limit"
-                            )
-                        raw_parts.append(event.text)
-                        if on_raw_text is not None:
-                            on_raw_text(event.text)
-                        if not await on_text(event.text):
-                            cancelled = True
-                    elif isinstance(event, LLMToolCallDelta):
-                        if cancelled:
-                            continue
-                        if on_tool_delta is not None:
-                            on_tool_delta(event)
-                    elif isinstance(event, LLMCompleted):
-                        completion = event
-                        break
+            with _gateway_span(**span_updates):
+                async with aclosing(self.gateway.stream(request)) as stream:
+                    async for event in stream:
+                        if isinstance(event, LLMTextDelta):
+                            if cancelled:
+                                continue
+                            received_length += len(event.text)
+                            if received_length > MAX_REPLY_CHARS:
+                                raise LLMProviderError(
+                                    "Reply exceeds the text profile limit"
+                                )
+                            raw_parts.append(event.text)
+                            if on_raw_text is not None:
+                                on_raw_text(event.text)
+                            if not await on_text(event.text):
+                                cancelled = True
+                        elif isinstance(event, LLMToolCallDelta):
+                            if cancelled:
+                                continue
+                            if on_tool_delta is not None:
+                                on_tool_delta(event)
+                        elif isinstance(event, LLMCompleted):
+                            completion = event
+                            break
         except LLMRequestCancelled:
             return _StreamedAttempt("".join(raw_parts), None, True)
         return _StreamedAttempt("".join(raw_parts), completion, cancelled)
@@ -218,7 +235,9 @@ class MainAgent:
             memory_context=memory_context,
         )
         request = LLMRequest(request_id, self._model, tuple(messages))
-        attempt = await self._consume_attempt(request, on_text=publish_delta)
+        attempt = await self._consume_attempt(
+            request, on_text=publish_delta, attempt=0
+        )
         if attempt.cancelled:
             return None
         if attempt.completion is None:
@@ -300,6 +319,7 @@ class MainAgent:
                 on_text=on_text,
                 on_tool_delta=on_tool_delta,
                 on_raw_text=on_raw_text,
+                attempt=step,
             )
             if attempt.cancelled:
                 return None
