@@ -1,6 +1,6 @@
 # 미디자인 화면 목록 (Design TODO)
 
-기준일: 2026-12-26 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~033), [chat.md](specs/chat.md), [setting.md](specs/setting.md), [서버 타임존 설정 스펙](../server-timezone-spec.md), Penpot `PDA` 파일
+기준일: 2026-12-26 | 근거: [IA.md](../IA.md), [SRS.md](../SRS.md), [ADR 목록](../adrs/README.md)(ADR-001~033), [chat.md](specs/chat.md), [setting.md](specs/setting.md), [서버 타임존 설정 스펙](../specs/server-timezone-spec.md), Penpot `PDA` 파일
 
 ## 현재 디자인 완료 현황 (Penpot `PDA`)
 
@@ -72,7 +72,7 @@
   - 기기별 Push 구독 관리, 등급별 전달 채널(Firebase/Push/SMTP/Webhook/MQTT)과 대체 경로, 테스트 발송, 영구 실패 비활성 구독 안내, 민감 내용 옵션
 - [ ] **`/settings/memory` — 기억 · 보존 설정** ([IA.md](../IA.md), [FR-10](../srs/FR-10.md), [FR-19/20](../srs/FR-19-20.md))
   - 공유/캐릭터 범위, 원문·작업공간·이력 TTL, 임시 모드 recall, 보존·재색인, 내보내기/삭제(원문·추출 기억·설정 패키지·개인 백업 범위 분리)
-- [ ] **`/settings/server` — 서버 설정** ([ADR-026](../adrs/ADR-026.md), [ADR-033](../adrs/ADR-033.md), [IA.md](../IA.md), [서버 타임존 설정 스펙](../server-timezone-spec.md))
+- [ ] **`/settings/server` — 서버 설정** ([ADR-026](../adrs/ADR-026.md), [ADR-033](../adrs/ADR-033.md), [IA.md](../IA.md), [서버 타임존 설정 스펙](../specs/server-timezone-spec.md))
   - 운영 중 PostgreSQL·Redis 연결 설정 표시·검증(개별 필드)과 서버 전역 IANA 타임존 표시·변경(즉시 적용, YAML·DB 함께 저장), 초기 설정 완료 전 `초기 설정` 탭으로 `/setup` 이어가기, Provider 설정·설치용 YAML 생성은 `/setup`에서만 제공
 - [ ] **`/settings/diagnostics` — 진단 설정** ([ADR-032](../adrs/ADR-032.md), [FR-13](../srs/FR-13.md))
   - 캡처 켜기·끄기, 보존 기간, 저장량 요약, 캡처 전체 삭제, 임시 대화 미캡처 안내, 스트림 목록(대화·작업 실행), 단계별 구성 요소 조회, 원본·가림 JSON 내보내기, 캡처 없음·잘림·저장소 불가 상태
@@ -98,7 +98,7 @@
 ## 3. 후속 스코프 · 횡단 상태
 
 - [ ] **Normal/SFW 모드 전환·SFW 레이아웃** ([ADR-019](../adrs/ADR-019.md), [IA.md §3](../IA.md), [FR-13](../srs/FR-13.md)): 상단바 전환 컨트롤은 2026-12-26 반영됨. SFW 전용 정적 보드(채팅창이 Live2D 영역 전체 차지, TTS·음성 입력 비활성)는 후속 범위
-- [ ] **음성 어시스턴트 모드 Penpot 시안** ([ADR-019](../adrs/ADR-019.md), [chat.md](specs/chat.md), [FR-13](../srs/FR-13.md), [음성 어시스턴트 모드 스펙](../voice-assistant-mode-spec.md)): 2026-12-30 코드·문서 반영. `ChatTopBar` 3모드 전환과 PTT 전용 컴포저의 Penpot 정적 보드는 후속 범위
+- [ ] **음성 어시스턴트 모드 Penpot 시안** ([ADR-019](../adrs/ADR-019.md), [chat.md](specs/chat.md), [FR-13](../srs/FR-13.md), [음성 어시스턴트 모드 스펙](../specs/voice-assistant-mode-spec.md)): 2026-12-30 코드·문서 반영. `ChatTopBar` 3모드 전환과 PTT 전용 컴포저의 Penpot 정적 보드는 후속 범위
 - [x] ~~**채팅 외 4개 UI 모드** (`Assistant`, `Dashboard`, `Mini`, `Ambient`)~~ — 2026-12-25 사용자 지시로 제거. 화면 모드는 `Normal`/`SFW` 2종으로 변경([ADR-019](../adrs/ADR-019.md))
 - [x] **레이아웃 팩 적용** ([ADR-018](../adrs/ADR-018.md), [IA.md §4](../IA.md)): Penpot `PDA` 디자인 기반 `Affection` 레이아웃 팩을 기본·유일 레이아웃 팩으로 적용(2026-12-26). `topbar`/`split` 변형은 제거하고 추후 신규 레이아웃 팩은 `LAYOUT_IDS`에 추가한다.
 - [ ] **횡단 상태 · 오버레이** ([IA.md §5–§6](../IA.md), [chat.md §5.2](specs/chat.md)): `EMERGENCY` / `DEGRADED_DB` / `AUTH_DISABLED` / 오프라인 PWA 배너, 마이크·카메라·화면 공유 권한 거부 및 활성 중지 인디케이터, 공통 비동기 상태(`loading`/`empty`/`error`/`denied`/`stale`/`degraded`)
@@ -119,7 +119,7 @@
   - Fold Providers의 번들 MCP 상태에서 `이메일 R/W · 위젯` 칩을 제거함(번들 MCP 3종만 표시).
   - History Desktop 상세에 `대화 삭제`·삭제 안내·`변경되지 않음`·위젯 저장 결과 안내를 추가하고, 세 폼팩터에 임시 대화·불변식 안내 카드를 추가함. History 필터·대화 카드를 Flex/Hug 레이아웃으로 정리함.
   - `/login` Passkey UP-only·사전 연결 계정 안내와 `/licenses` 용어·문구 정리를 반영함. 상세 내역은 [specs/design-review-2026-12-26.md](specs/design-review-2026-12-26.md).
-  - [specs/chat.md](specs/chat.md)를 v2.1로 정합화해 컴포넌트 분해 계약, 브레이크포인트·Variant, ADR-027 의미 토큰·타이포그래피·접근성, 개정 ADR-015 위젯 계약, LLM 외부 접근 승인 요청(`Widget/ApprovalConfirm`) 카드, 디자인 산출물 참조를 반영하고 상대 링크를 정리함. 정합화 스펙은 [chat-design-spec-sync.md](../chat-design-spec-sync.md), 사용자 스토리는 [US-12](../user_story/US-12.md)에 있다.
+  - [specs/chat.md](specs/chat.md)를 v2.1로 정합화해 컴포넌트 분해 계약, 브레이크포인트·Variant, ADR-027 의미 토큰·타이포그래피·접근성, 개정 ADR-015 위젯 계약, LLM 외부 접근 승인 요청(`Widget/ApprovalConfirm`) 카드, 디자인 산출물 참조를 반영하고 상대 링크를 정리함. 정합화 스펙은 [chat-design-spec-sync.md](../specs/chat-design-spec-sync.md), 사용자 스토리는 [US-12](../user_story/US-12.md)에 있다.
 - **완료된 정리 (2026-12-25)**:
   - 화면 모드 구분을 기존 `Companion`/`Assistant`/`Dashboard`/`Mini`/`Ambient` 5모드에서 `Normal`/`SFW` 2종으로 변경하고 4개 모드를 제거함([ADR-019 추가 승인](../adrs/ADR-019.md)).
   - [ADR-019](../adrs/ADR-019.md)의 디자인 기준을 Figma에서 Penpot `PDA` 파일로 대체함.

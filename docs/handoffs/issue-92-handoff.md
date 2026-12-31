@@ -1,6 +1,6 @@
 # 이슈 #92 메일 계정·화이트리스트·용도 정책 저장과 관리 — 인계
 
-[메일 계정·화이트리스트·용도 정책 저장과 관리](https://github.com/CultrCamp/PDA/issues/92) 작업 인계 기록입니다. 부모 #61, ADR-021, `docs/mail-mcp-spec.md`, FR-11/16/18, DATA_MODEL §2.5에 대응합니다.
+[메일 계정·화이트리스트·용도 정책 저장과 관리](https://github.com/CultrCamp/PDA/issues/92) 작업 인계 기록입니다. 부모 #61, ADR-021, `docs/specs/mail-mcp-spec.md`, FR-11/16/18, DATA_MODEL §2.5에 대응합니다.
 
 **상태: 구현·검증 완료.**
 

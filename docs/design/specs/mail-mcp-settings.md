@@ -1,6 +1,6 @@
 # 메일 MCP 설정·추가 UI와 다중 활성화 설계
 
-기준일: 2026-12-27 | 관련 문서: [IA §4 메일](../../IA.md), [mail-mcp-spec](../../mail-mcp-spec.md), [FR-11](../../srs/FR-11.md), [FR-16](../../srs/FR-16.md), [ADR-016](../../adrs/ADR-016.md), [ADR-021](../../adrs/ADR-021.md), [ADR-025](../../adrs/ADR-025.md), [ADR-030](../../adrs/ADR-030.md), [setting.md](setting.md)
+기준일: 2026-12-27 | 관련 문서: [IA §4 메일](../../IA.md), [mail-mcp-spec](../../specs/mail-mcp-spec.md), [FR-11](../../srs/FR-11.md), [FR-16](../../srs/FR-16.md), [ADR-016](../../adrs/ADR-016.md), [ADR-021](../../adrs/ADR-021.md), [ADR-025](../../adrs/ADR-025.md), [ADR-030](../../adrs/ADR-030.md), [setting.md](setting.md)
 
 ## 1. 문제
 
@@ -127,7 +127,7 @@
 ## 7. 추가 메모
 
 - 2026-12-27 사용자 지시: 메일 MCP는 여러 개를 활성화할 수 있어야 한다. 이 요구사항은 이 문서와 [IA §4 메일](../../IA.md)에 보존하며, 메일 MCP 등록 API·UI·테스트가 단일 통합 제약을 두지 않도록 한다.
-- 기존 `docs/mail-mcp-spec.md`와 ADR-021의 계정별 R/W·화이트리스트·읽음 상태 보존·자격 증명 비노출 불변식을 유지한다. 메일 MCP 통합 수와 관계없이 같은 정책을 적용한다.
+- 기존 `docs/specs/mail-mcp-spec.md`와 ADR-021의 계정별 R/W·화이트리스트·읽음 상태 보존·자격 증명 비노출 불변식을 유지한다. 메일 MCP 통합 수와 관계없이 같은 정책을 적용한다.
 - 로컬 문서를 정본으로 하고 GitHub 이슈는 그 사본으로 관리한다.
 
 ## 8. 요구사항 대응표

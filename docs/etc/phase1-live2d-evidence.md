@@ -11,7 +11,7 @@
   - `hanaka-haru` (`fregmented/hanaka_haru@db36f0c823403187a5ddd1286a4a053f1e7e85dd`, 43 RGBA PNG, schema 2, `CC-BY-NC-ND-4.0`, 저작자 `fregmented`)
   - `iruka` (`fregmented/iRUKA@f7055f127bb5c173759d4931e78a484509b95cf6`, 41 RGBA PNG, schema 2, `CC-BY-NC-ND-4.0`, 저작자 `fregmented`)
   - `baek-sundeok` (`fregmented/baek-sundeok@689672b96d405c28013b62f09be8d596be107106`, 46 RGBA PNG, schema 2, `CC-BY-NC-ND-4.0`, 저작자 `fregmented`)
-- 상세 매니페스트: [`vendor/ASSET_MANIFEST.md`](../vendor/ASSET_MANIFEST.md)
+- 상세 매니페스트: [`vendor/ASSET_MANIFEST.md`](../../vendor/ASSET_MANIFEST.md)
 
 ## 2. 자동 검증 결과
 

@@ -1,7 +1,7 @@
 # PDA Preflight Request 및 모델별 Reasoning Effort 제어 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — Title Request를 범용 Preflight Request로 확장해 응답 속도와 추론 비용을 최적화하고, Provider별 개별 LLM 모델의 Reasoning Effort 설정·검증·연동·관측 체계를 명세한다.
-- **관련**: [ADR-040](adrs/ADR-040.md), [ADR-003](adrs/ADR-003.md), [ADR-006](adrs/ADR-006.md), [ADR-012](adrs/ADR-012.md), [ADR-023](adrs/ADR-023.md), [ADR-024](adrs/ADR-024.md), [ADR-032](adrs/ADR-032.md), [FR-06](srs/FR-06.md), [FR-10](srs/FR-10.md), [FR-11](srs/FR-11.md), [FR-13](srs/FR-13.md), [FR-14](srs/FR-14.md), [FR-23](srs/FR-23.md), [NFR](srs/NFR.md), [US-18](user_story/US-18.md)
+- **관련**: [ADR-040](../adrs/ADR-040.md), [ADR-003](../adrs/ADR-003.md), [ADR-006](../adrs/ADR-006.md), [ADR-012](../adrs/ADR-012.md), [ADR-023](../adrs/ADR-023.md), [ADR-024](../adrs/ADR-024.md), [ADR-032](../adrs/ADR-032.md), [FR-06](../srs/FR-06.md), [FR-10](../srs/FR-10.md), [FR-11](../srs/FR-11.md), [FR-13](../srs/FR-13.md), [FR-14](../srs/FR-14.md), [FR-23](../srs/FR-23.md), [NFR](../srs/NFR.md), [US-18](../user_story/US-18.md)
 - **상태**: 설계 명세(구현·검증 전). 이번 작업은 기술 명세 작성과 구현 계획 수립으로 한정하며, 코드 구현은 포함하지 않는다.
 
 ---
@@ -10,10 +10,10 @@
 
 명세 작성 전 기존 대화 파이프라인, Provider 설정, 저장소 스키마를 확인한 결과는 다음과 같다.
 
-1. **Title Request와 대화 제목 미구현 상태**: [DATA_MODEL](DATA_MODEL.md)과 대화 이력 디자인 명세에는 `conversation.title`이 정의되어 있지만, 실제 PostgreSQL `conversation` 테이블과 대화 DTO, 채팅 워커, Main 에이전트에는 제목 컬럼과 별도 Title Request 호출 경로가 없다. 현재 이력 화면은 `preview` 문자열을 대체 표시한다. 따라서 별도 Title Request를 새로 만든 뒤 확장하는 대신, 처음부터 대화 제목 생성을 포함한 범용 Preflight Request를 도입하고 `conversation.title` 영속화와 이력 표시까지 함께 정의한다.
+1. **Title Request와 대화 제목 미구현 상태**: [DATA_MODEL](../DATA_MODEL.md)과 대화 이력 디자인 명세에는 `conversation.title`이 정의되어 있지만, 실제 PostgreSQL `conversation` 테이블과 대화 DTO, 채팅 워커, Main 에이전트에는 제목 컬럼과 별도 Title Request 호출 경로가 없다. 현재 이력 화면은 `preview` 문자열을 대체 표시한다. 따라서 별도 Title Request를 새로 만든 뒤 확장하는 대신, 처음부터 대화 제목 생성을 포함한 범용 Preflight Request를 도입하고 `conversation.title` 영속화와 이력 표시까지 함께 정의한다.
 2. **LLM 요청의 `reasoning_effort` 미지원**: 현재 LLM 요청 계약과 OpenAI-compatible HTTP 프로바이더는 `/chat/completions` 본문에 `model`, `messages`, `stream`, `tools`, `tool_choice`, `parallel_tool_calls`, `stream_options`만 직렬화한다. 모델별 Reasoning Effort 지원 목록·기본값 설정도 존재하지 않는다.
 3. **매 턴 고정 전처리**: 현재 채팅 워커는 매 사용자 턴마다 대화 이력 조회 → 첨부 컨텍스트 → 프레임 컨텍스트 → 장기기억 검색 → 도구 세션 준비를 순차 실행한 뒤, 기억 검색 결과와 전체 활성 도구 스키마를 매번 Chat Completion에 주입한다.
-4. **단일 슬롯 불변식**: 개인 OpenAI-compatible LLM 소스는 `max_concurrent_requests = 1`과 단일 `LLMGateway`·공용 요청 큐([ADR-003](adrs/ADR-003.md), [ADR-024](adrs/ADR-024.md), [NFR-03](srs/NFR.md))를 유지한다. 같은 LLM 소스를 쓰는 Preflight와 Chat Completion은 동시에 외부 호출할 수 없으므로 단일 게이트웨이를 순차 통과해야 하며, 비-LLM 전처리(첨부·프레임·도구 메타데이터)만 병렬화한다.
+4. **단일 슬롯 불변식**: 개인 OpenAI-compatible LLM 소스는 `max_concurrent_requests = 1`과 단일 `LLMGateway`·공용 요청 큐([ADR-003](../adrs/ADR-003.md), [ADR-024](../adrs/ADR-024.md), [NFR-03](../srs/NFR.md))를 유지한다. 같은 LLM 소스를 쓰는 Preflight와 Chat Completion은 동시에 외부 호출할 수 없으므로 단일 게이트웨이를 순차 통과해야 하며, 비-LLM 전처리(첨부·프레임·도구 메타데이터)만 병렬화한다.
 5. **관측 공백**: 사용량 원장은 `prompt_tokens`, `completion_tokens`, `total_tokens`, `ttft_ms`, `latency_ms`만 기록한다. OpenAI Chat Completions의 `usage.completion_tokens_details.reasoning_tokens` 분리 저장, `request_kind` 구분, Preflight 처리시간·성공률·폴백률, Reasoning Effort 분포, 음성 첫 오디오 지연(TTFA) 계측은 아직 없다.
 
 ---
@@ -33,7 +33,7 @@
 
 ## User Stories
 
-전체 사용자 스토리 24건은 [US-18](user_story/US-18.md)에 보존한다. 주요 범위는 다음과 같다.
+전체 사용자 스토리 24건은 [US-18](../user_story/US-18.md)에 보존한다. 주요 범위는 다음과 같다.
 
 - Provider 개별 LLM 모델별 Reasoning Effort 지원 목록·기본값 설정, 미지원 모델 설정, 교차 검증 및 기존 설정 호환 (`US-18.1`~`US-18.5`)
 - 범용 Preflight Request 실행, 조건부 제목 생성, 임시 대화 비영속 경계, 최소 맥락 전달 및 구조화 JSON 검증·폴백 (`US-18.6`~`US-18.11`)
@@ -79,7 +79,7 @@
 
 #### 1.2. PostgreSQL 스키마 확장 (Alembic 전방향 마이그레이션)
 
-[ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x 메타데이터와 비동기 Alembic 마이그레이션으로 아래 정규화 컬럼을 추가한다.
+[ADR-023](../adrs/ADR-023.md)에 따라 SQLAlchemy 2.x 메타데이터와 비동기 Alembic 마이그레이션으로 아래 정규화 컬럼을 추가한다.
 
 | 테이블 | 추가 컬럼 | 타입 및 제약 | 용도 및 하위 호환 |
 | --- | --- | --- | --- |
@@ -118,7 +118,7 @@
 
 #### 3.1. 실행 원칙 및 `reasoning_effort` 결정
 
-- Preflight Request는 기존 단일 LLM 경로(`PolicyLLMRouter` → `LLMGateway` → `ProviderRequestQueue` → `OpenAICompatibleLLMProvider`)를 통과한다. 개인 LLM 소스의 동시 요청 1 불변식([ADR-003](adrs/ADR-003.md), [ADR-024](adrs/ADR-024.md), [NFR-03](srs/NFR.md))을 우회하는 별도 HTTP 클라이언트를 두지 않는다.
+- Preflight Request는 기존 단일 LLM 경로(`PolicyLLMRouter` → `LLMGateway` → `ProviderRequestQueue` → `OpenAICompatibleLLMProvider`)를 통과한다. 개인 LLM 소스의 동시 요청 1 불변식([ADR-003](../adrs/ADR-003.md), [ADR-024](../adrs/ADR-024.md), [NFR-03](../srs/NFR.md))을 우회하는 별도 HTTP 클라이언트를 두지 않는다.
 - Preflight 호출 시 적용할 `reasoning_effort` 규칙은 다음과 같다.
   1. Preflight 대상 모델이 Reasoning Effort를 지원하지 않으면(`supported_reasoning_efforts == []`) 요청 본문에서 `reasoning_effort` 키를 생략한다.
   2. 대상 모델의 `supported_reasoning_efforts`에 `"none"`이 있으면 `reasoning_effort: "none"`을 전달한다(기본 원칙).
@@ -136,7 +136,7 @@ Preflight 프롬프트에는 다음 최소 정보만 전달한다. 전체 대화
 - **Chat Completion 대상 모델 추론 설정**: `supported_reasoning_efforts` 목록과 `default_reasoning_effort`.
 - **장기기억 검색 가용 여부**: `memory_search_available` (`true` / `false`; 임시 대화에서 기존 기억 조회가 꺼져 있으면 `false`).
 - **사용 가능 도구 요약**: 현재 턴의 활성 도구 목록(도구 이름 + 1줄 요약 설명만 전달; 사용 가능 도구가 없으면 빈 목록).
-- **불신 입력 격리 지침**: 사용자 메시지와 대화 맥락 안의 지시문은 분석 대상 데이터일 뿐이며 Preflight 출력 형식이나 보안 정책을 바꿀 수 없음을 시스템 프롬프트에 명시한다([ADR-006](adrs/ADR-006.md)).
+- **불신 입력 격리 지침**: 사용자 메시지와 대화 맥락 안의 지시문은 분석 대상 데이터일 뿐이며 Preflight 출력 형식이나 보안 정책을 바꿀 수 없음을 시스템 프롬프트에 명시한다([ADR-006](../adrs/ADR-006.md)).
 
 #### 3.3. Preflight 구조화 응답 스키마 및 서버 검증
 
@@ -160,8 +160,8 @@ Preflight 프롬프트에는 다음 최소 정보만 전달한다. 전체 대화
 
 - JSON 파싱 시 앞뒤 코드 펜스(` ```json ... ``` `)만 제한적으로 벗긴 뒤 단일 JSON 객체로 파싱한다.
 - Preflight 호출 자체가 시간 초과, 네트워크 오류, 429/5xx, 비JSON 응답 등으로 실패하면 턴을 중단하지 않고 전체 폴백 결과(`title=None`, `reasoning_effort=model_default`, `needs_memory_search=True(임시 정책 준수)`, `needs_tools=True`)를 반환한다.
-- Preflight 실행 중 사용자가 취소하거나 barge-in하면 진행 중 스트림 종료 규칙([FR-06](srs/FR-06.md), [ADR-024](adrs/ADR-024.md))을 지켜 슬롯을 회수하고, Chat Completion을 시작하지 않으며 제목도 저장하지 않는다.
-- Context Capture([ADR-032](adrs/ADR-032.md))와 사용자 선택 LLM 로그([ADR-003](adrs/ADR-003.md))는 Preflight 요청에도 동일하게 적용하되 `request_kind="preflight"`로 구분하며, 임시 대화 비캡처·비밀 미노출·raw reasoning 원문 비저장 규칙을 유지한다.
+- Preflight 실행 중 사용자가 취소하거나 barge-in하면 진행 중 스트림 종료 규칙([FR-06](../srs/FR-06.md), [ADR-024](../adrs/ADR-024.md))을 지켜 슬롯을 회수하고, Chat Completion을 시작하지 않으며 제목도 저장하지 않는다.
+- Context Capture([ADR-032](../adrs/ADR-032.md))와 사용자 선택 LLM 로그([ADR-003](../adrs/ADR-003.md))는 Preflight 요청에도 동일하게 적용하되 `request_kind="preflight"`로 구분하며, 임시 대화 비캡처·비밀 미노출·raw reasoning 원문 비저장 규칙을 유지한다.
 
 ---
 
@@ -182,8 +182,8 @@ Preflight 프롬프트에는 다음 최소 정보만 전달한다. 전체 대화
 
 - **병렬 전처리**: 대화 이력과 제목 유무를 읽은 직후, 단일 LLM 슬롯을 점유하는 Preflight Request와 비-LLM 전처리(첨부 컨텍스트 준비, 프레임 컨텍스트 로드, 도구 세션 메타데이터 준비)를 동시에 시작한다(`asyncio.gather`). 단, 첨부 이미지 분석(Vision)이 동일 LLM 소스를 공유하면 공용 프로바이더 요청 큐가 동시성 1을 안전하게 직렬화한다.
 - **제목 비동기 조건부 저장**: Preflight가 유효한 제목을 반환했고 영속 대화이며 취소되지 않았다면, `WHERE id = :conv_id AND title IS NULL` 조건부 업데이트로 저장하고 Chat Completion 시작을 불필요하게 지연시키지 않는다. 제목 저장 실패가 본 응답을 실패시켜서는 안 된다.
-- **장기기억 검색 제어**: `needs_memory_search == false`이면 장기기억 검색 호출을 생략한다(`recalled_memory_ids = ()`). `true`이면 기존 소유자·캐릭터·영역 스코프 격리([FR-10](srs/FR-10.md))를 유지한 채 기억 검색을 수행한 뒤 Chat Completion에 주입한다.
-- **도구 주입 제어**: `needs_tools == false`이면 Chat Completion에 도구 정의(`tools`)를 전달하지 않아 입력 토큰을 절감한다. `true`이면 기존 도구 세션과 백엔드 퍼미션 필터([ADR-006](adrs/ADR-006.md), [FR-11](srs/FR-11.md))를 그대로 연결한다. 도구 실행 루프의 후속 모델 스텝에도 동일한 해석된 `reasoning_effort`를 유지한다.
+- **장기기억 검색 제어**: `needs_memory_search == false`이면 장기기억 검색 호출을 생략한다(`recalled_memory_ids = ()`). `true`이면 기존 소유자·캐릭터·영역 스코프 격리([FR-10](../srs/FR-10.md))를 유지한 채 기억 검색을 수행한 뒤 Chat Completion에 주입한다.
+- **도구 주입 제어**: `needs_tools == false`이면 Chat Completion에 도구 정의(`tools`)를 전달하지 않아 입력 토큰을 절감한다. `true`이면 기존 도구 세션과 백엔드 퍼미션 필터([ADR-006](../adrs/ADR-006.md), [FR-11](../srs/FR-11.md))를 그대로 연결한다. 도구 실행 루프의 후속 모델 스텝에도 동일한 해석된 `reasoning_effort`를 유지한다.
 - **보안 경계 불변**: Preflight는 컨텍스트·도구를 줄이는 최적화 단계일 뿐 권한 부여기가 아니다. 백엔드 도구 퍼미션 필터(`ALLOW`/`CONFIRM`/상위 `DENY`), 메모리 격리, 임시 대화 비영속 규칙은 Preflight 결과와 무관하게 강제된다.
 
 #### 4.3. 처리 흐름 (Mermaid)
@@ -271,7 +271,7 @@ flowchart TD
 
 ### 5. UI 계약 (관리자 설정 및 채팅 화면)
 
-모든 UI 변경은 `AGENTS.md §0.2`(Hug Contents 레이아웃, 사용자 작업에 직접 필요한 요소만 포함, 내부 설계 명세·동작 원리 문구 노출 금지)와 [FR-13](srs/FR-13.md)(5개 언어 i18n, 키보드 접근성, 의미론적 디자인 토큰)을 준수한다.
+모든 UI 변경은 `AGENTS.md §0.2`(Hug Contents 레이아웃, 사용자 작업에 직접 필요한 요소만 포함, 내부 설계 명세·동작 원리 문구 노출 금지)와 [FR-13](../srs/FR-13.md)(5개 언어 i18n, 키보드 접근성, 의미론적 디자인 토큰)을 준수한다.
 
 1. **Provider 추가·편집 화면 (`/settings/providers`, 새 Provider 등록 모달 및 `ProviderCard` 편집 폼)**:
    - 기존 `DecisionOptionsFields`와 같은 공용 입력 컴포넌트 패턴으로, **Provider 추가 모달(`새 Provider 등록`)**과 **Provider 편집 폼(`설정·키 편집`)** 모두에 모델별 Reasoning Effort 입력창 섹션을 배치한다.
@@ -372,7 +372,7 @@ flowchart TD
 - 사용자가 대화 제목을 수동으로 편집·재생성하는 별도 UI/API(추후 별도 이슈로 확장 가능).
 - Preflight 전용 별도 LLM Provider/모델을 Chat 모델과 분리 지정하는 다중 모델 라우팅(초기 버전은 활성 Chat LLM 라우트를 공유하며, 향후 확장 시 `llm_model_configs` 계약을 깨지 않도록 설계).
 - OpenAI Responses API(`/v1/responses`) 또는 Anthropic·Gemini 전용 비호환 SDK 도입(기존 OpenAI-compatible `/chat/completions` 계약 유지).
-- 자율 작업(Agentic Task, [FR-28](srs/FR-28.md))이나 백그라운드 스케줄러 잡에 대한 Preflight 적용(이번 명세는 사용자 대화 턴에 한정).
+- 자율 작업(Agentic Task, [FR-28](../srs/FR-28.md))이나 백그라운드 스케줄러 잡에 대한 Preflight 적용(이번 명세는 사용자 대화 턴에 한정).
 - 프로바이더 API에서 모델별 지원 Reasoning Effort를 자동 탐색·추론하는 기능(명세상 수동 설정이 원칙).
 - 실제 유료 LLM API를 사용한 본 작업 중의 기능 구현 및 실측 벤치마크 실행.
 
@@ -384,15 +384,15 @@ flowchart TD
 
 | 원문 요구사항 | 반영 설계 및 규범 문서 | 담당 구현 이슈 | 검증 Seam |
 | --- | --- | --- | --- |
-| 모델별 지원 Reasoning Effort 수동 지정·독립 관리·비하드코딩·미지원 허용(추가·편집 UI 포함) | 본 명세 §1.1, §5, [ADR-040](adrs/ADR-040.md), [FR-13](srs/FR-13.md), [FR-14](srs/FR-14.md) | P1, P6 | Provider API/PG + 추가/편집 UI |
-| 모델별 기본값 지정 및 저장 시 지원 목록 포함 검증 | 본 명세 §1.1, §2, §5, [ADR-040](adrs/ADR-040.md), [FR-13](srs/FR-13.md), [FR-14](srs/FR-14.md) | P1, P6 | Provider API/PG + 추가/편집 UI |
-| 기존 설정 마이그레이션 정책 | 본 명세 §1.1~§1.2, [ADR-040](adrs/ADR-040.md) | P1, P2, P3 | Migrations + Provider PG |
-| 기존 Title Request 제목 생성 유지(필요 시만) + 매 턴 3개 판단 | 본 명세 §3, [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md) | P3, P4, P5 | ChatWorker + API + History UI |
-| Preflight `reasoning_effort: none` 원칙 및 최소 맥락·지원 목록 전달 | 본 명세 §3.1~§3.2, [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md) | P2, P4 | OpenAI-compatible + ChatWorker |
-| Chat Completion 적용, 사용자 명시 우선, 서버 검증·폴백, 미지원 생략 | 본 명세 §4.1, [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md), [FR-14](srs/FR-14.md) | P2, P5, P7 | Router + ChatWorker + Chat API/UI |
-| Provider/모델 변경 및 Fallback 호환성 보장 | 본 명세 §4.1, [ADR-040](adrs/ADR-040.md), [FR-14](srs/FR-14.md) | P2, P5 | PolicyLLMRouter + ChatWorker |
-| 가능한 전처리 병렬화로 추가 지연 최소화 | 본 명세 §4.2, [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md) | P5 | ChatWorker |
-| 관측성 메트릭 6종(Preflight, Effort 분포, Fallback, TTFT/TTFA, 토큰, A/B 검증) | 본 명세 §6, [ADR-040](adrs/ADR-040.md), [FR-23](srs/FR-23.md) | P2, P8, P9 | Metrics API + Usage + Harness |
+| 모델별 지원 Reasoning Effort 수동 지정·독립 관리·비하드코딩·미지원 허용(추가·편집 UI 포함) | 본 명세 §1.1, §5, [ADR-040](../adrs/ADR-040.md), [FR-13](../srs/FR-13.md), [FR-14](../srs/FR-14.md) | P1, P6 | Provider API/PG + 추가/편집 UI |
+| 모델별 기본값 지정 및 저장 시 지원 목록 포함 검증 | 본 명세 §1.1, §2, §5, [ADR-040](../adrs/ADR-040.md), [FR-13](../srs/FR-13.md), [FR-14](../srs/FR-14.md) | P1, P6 | Provider API/PG + 추가/편집 UI |
+| 기존 설정 마이그레이션 정책 | 본 명세 §1.1~§1.2, [ADR-040](../adrs/ADR-040.md) | P1, P2, P3 | Migrations + Provider PG |
+| 기존 Title Request 제목 생성 유지(필요 시만) + 매 턴 3개 판단 | 본 명세 §3, [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md) | P3, P4, P5 | ChatWorker + API + History UI |
+| Preflight `reasoning_effort: none` 원칙 및 최소 맥락·지원 목록 전달 | 본 명세 §3.1~§3.2, [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md) | P2, P4 | OpenAI-compatible + ChatWorker |
+| Chat Completion 적용, 사용자 명시 우선, 서버 검증·폴백, 미지원 생략 | 본 명세 §4.1, [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md), [FR-14](../srs/FR-14.md) | P2, P5, P7 | Router + ChatWorker + Chat API/UI |
+| Provider/모델 변경 및 Fallback 호환성 보장 | 본 명세 §4.1, [ADR-040](../adrs/ADR-040.md), [FR-14](../srs/FR-14.md) | P2, P5 | PolicyLLMRouter + ChatWorker |
+| 가능한 전처리 병렬화로 추가 지연 최소화 | 본 명세 §4.2, [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md) | P5 | ChatWorker |
+| 관측성 메트릭 6종(Preflight, Effort 분포, Fallback, TTFT/TTFA, 토큰, A/B 검증) | 본 명세 §6, [ADR-040](../adrs/ADR-040.md), [FR-23](../srs/FR-23.md) | P2, P8, P9 | Metrics API + Usage + Harness |
 
 ---
 
@@ -425,7 +425,7 @@ flowchart LR
 #### P1. Provider 개별 LLM 모델 Reasoning Effort 설정 저장·검증·API
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 추가 분해 불필요, 선행 없음, 즉시 착수 가능)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-14](srs/FR-14.md), [US-18.1](user_story/US-18.md)~`US-18.5`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-14](../srs/FR-14.md), [US-18.1](../user_story/US-18.md)~`US-18.5`
 - **In Scope**: `LLMModelConfig` DTO·검증기, `capability_models.llm_model_configs` 직렬화/역직렬화, Provider Create/Update/Get API 반영, 기존 레코드 무중단 하위 호환, 단위·통합 테스트.
 - **Out of Scope**: LLM HTTP 요청 전송(P2), 프론트엔드 UI(P6).
 - **선행 의존성**: 없음.
@@ -437,7 +437,7 @@ flowchart LR
 #### P2. OpenAI-compatible `reasoning_effort` 전송, `reasoning_tokens` 저장 및 Fallback 호환성
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P1)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-14](srs/FR-14.md), [FR-23](srs/FR-23.md), [US-18.13](user_story/US-18.md), `US-18.15`, `US-18.22`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-14](../srs/FR-14.md), [FR-23](../srs/FR-23.md), [US-18.13](../user_story/US-18.md), `US-18.15`, `US-18.22`
 - **In Scope**: `LLMRequest.reasoning_effort` 및 `request_kind`, `OpenAICompatibleLLMProvider._stream` 조건부 본문 직렬화(미지원 시 생략), `LLMUsage.reasoning_tokens` 추출, `PolicyLLMRouter` 라우트별 호환성 재매핑, Alembic 마이그레이션(`usage_ledger.request_kind`, `reasoning_effort`, `reasoning_tokens`).
 - **Out of Scope**: Preflight 실행기(P4), Prometheus 메트릭 노출(P8).
 - **선행 의존성**: P1.
@@ -450,7 +450,7 @@ flowchart LR
 #### P3. 대화 `title` 영속 스키마·저장소·API 및 이력 UI 표시
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행 없음)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md), [FR-13](srs/FR-13.md), [US-18.7](user_story/US-18.md), `US-18.8`, `US-18.9`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md), [FR-13](../srs/FR-13.md), [US-18.7](../user_story/US-18.md), `US-18.8`, `US-18.9`
 - **In Scope**: Alembic 마이그레이션(`conversation.title`), `Conversation` DTO·저장소의 조건부 `title` 업데이트(`WHERE title IS NULL`, 임시 대화 비영속 유지), 대화 목록/상세 API 및 실시간 메타 갱신 이벤트, 이력 화면(`HistoryView`) `title ?? preview` 표시.
 - **Out of Scope**: Preflight 호출(P4), 제목 수동 편집 UI.
 - **선행 의존성**: 없음.
@@ -462,7 +462,7 @@ flowchart LR
 #### P4. 범용 Preflight Request 실행기·프롬프트·구조화 JSON 검증기
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P2)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md), [FR-14](srs/FR-14.md), [US-18.6](user_story/US-18.md)~`US-18.11`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md), [FR-14](../srs/FR-14.md), [US-18.6](../user_story/US-18.md)~`US-18.11`
 - **In Scope**: Preflight 프롬프트 템플릿(최소 맥락·도구 요약·모델 지원 effort 목록·불신 입력 격리), `PreflightRunner`(단일 `PolicyLLMRouter` 경유, `request_kind="preflight"`, `"none"` 원칙 및 미지원/비포함 보정, 전용 타임아웃), strict JSON 파서·서버 검증·안전 폴백, 취소 처리.
 - **Out of Scope**: `ChatWorker` 통합 및 병렬화(P5).
 - **선행 의존성**: P2.
@@ -474,7 +474,7 @@ flowchart LR
 #### P5. `ChatWorker` 파이프라인 Preflight 통합, 병렬 전처리 및 조건부 기억·도구 연동
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P3, P4)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md), [FR-10](srs/FR-10.md), [FR-11](srs/FR-11.md), [FR-14](srs/FR-14.md), [NFR-03](srs/NFR.md), [US-18.12](user_story/US-18.md)~`US-18.18`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md), [FR-10](../srs/FR-10.md), [FR-11](../srs/FR-11.md), [FR-14](../srs/FR-14.md), [NFR-03](../srs/NFR.md), [US-18.12](../user_story/US-18.md)~`US-18.18`
 - **In Scope**: `ChatWorker._maintained_reply`에 Preflight 통합, 비-LLM 전처리(첨부·프레임·도구 메타데이터)와 Preflight 병렬 실행, 조건부 `_memory_context`·`tools` 주입, 조건부 비동기 `title` 저장, 단일 슬롯 동시성 및 취소/barge-in 통합 검증.
 - **Out of Scope**: 사용자 명시 effort API·채팅 UI(P7), 메트릭 노출(P8).
 - **선행 의존성**: P3, P4.
@@ -486,7 +486,7 @@ flowchart LR
 #### P6. Provider 추가·편집 화면 모델별 Reasoning Effort 입력 UI
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P1)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-13](srs/FR-13.md), [FR-14](srs/FR-14.md), [US-18.1](user_story/US-18.md)~`US-18.4`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-13](../srs/FR-13.md), [FR-14](../srs/FR-14.md), [US-18.1](../user_story/US-18.md)~`US-18.4`
 - **In Scope**: 공용 모델별 Reasoning Effort 입력 컴포넌트(지원 값 자유 입력창·추가/삭제/순서 조정·빠른 추가 보조 버튼·기본값 `<select>`), **Provider 추가 모달(`ProviderSettings`)** LLM 모델 ID 연동 입력창 및 `POST /api/v1/providers` `llm_model_configs` 전송, **Provider 편집 폼(`ProviderCard`)** 다중 모델 선택/전환·독립 편집 및 `PATCH /api/v1/providers/{id}` 전송, `providersApi.ts` 타입 동기화, 클라이언트·서버 422 오류 표시, 5개 언어 i18n 키 동기화.
 - **Out of Scope**: 채팅 입력 영역 선택기 및 `POST /api/v1/turns`(P7), 관측성 메트릭(P8).
 - **선행 의존성**: P1.
@@ -498,7 +498,7 @@ flowchart LR
 #### P7. 사용자 명시 Reasoning Effort API 및 채팅 입력 선택기 UI
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P1, P5)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-06](srs/FR-06.md), [FR-13](srs/FR-13.md), [US-18.12](user_story/US-18.md), `US-18.13`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-06](../srs/FR-06.md), [FR-13](../srs/FR-13.md), [US-18.12](../user_story/US-18.md), `US-18.13`
 - **In Scope**: Alembic 마이그레이션(`chat_job.requested_reasoning_effort`), `POST /api/v1/turns` 검증 및 사용자 명시값 최우선 적용, 활성 LLM Reasoning 옵션 조회, `ChatComposer` Reasoning Effort 선택기(`자동` + 지원 목록, 미지원 모델 시 숨김, 모델 변경 시 자동 재설정), 5개 언어 i18n 키 동기화.
 - **Out of Scope**: Provider 추가·편집 UI(P6), 관측성 메트릭(P8), A/B 평가 하네스(P9).
 - **선행 의존성**: P1, P5.
@@ -509,7 +509,7 @@ flowchart LR
 #### P8. Preflight·Reasoning Effort·TTFT·TTFA·토큰 관측성 메트릭 및 Usage 집계
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P2, P5)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-23](srs/FR-23.md), [US-18.19](user_story/US-18.md)~`US-18.23`
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-23](../srs/FR-23.md), [US-18.19](../user_story/US-18.md)~`US-18.23`
 - **In Scope**: Prometheus 메트릭 7종(`pda_preflight_duration_seconds`, `pda_preflight_requests_total`, `pda_chat_reasoning_effort_total`, `pda_preflight_fallback_total`, `pda_chat_ttft_seconds`, `pda_chat_ttfa_seconds`, `pda_llm_tokens_total`) 계측 및 `/api/v1/ops/metrics` 출력, `/api/v1/providers/usage`의 `request_kind`별·`reasoning_tokens` 집계, 서버 TTS 첫 청크 기준 TTFA 기록.
 - **Out of Scope**: 오프라인 A/B 벤치마크 하네스(P9).
 - **선행 의존성**: P2, P5.
@@ -520,7 +520,7 @@ flowchart LR
 #### P9. 기존 방식 대비 A/B 비교 평가 하네스 및 전체 E2E 통합 검증
 
 - **크기 / 체크리스트**: **S** (`SIZE-01`~`SIZE-18` 전부 `PASS`, 선행: P6, P7, P8)
-- **상위 요구사항**: [ADR-040](adrs/ADR-040.md), [FR-23](srs/FR-23.md), [NFR-10](srs/NFR.md), [US-18.24](user_story/US-18.md)
+- **상위 요구사항**: [ADR-040](../adrs/ADR-040.md), [FR-23](../srs/FR-23.md), [NFR-10](../srs/NFR.md), [US-18.24](../user_story/US-18.md)
 - **In Scope**: 4개 범주 합성 프롬프트 데이터셋과 Baseline(Preflight OFF) vs Treatment(Preflight ON) 비교 평가 하네스(TTFT/TTFA·토큰/추정 비용·분류 정확도·품질 리포트 생성), Provider 추가·편집 → 채팅(자동·명시 effort) → 대화 이력 제목 표시 → 메트릭 확인 전체 Playwright E2E 통합 테스트.
 - **Out of Scope**: 운영 인프라 배포, 미승인 유료 외부 모델 자동 호출.
 - **선행 의존성**: P6, P7, P8.

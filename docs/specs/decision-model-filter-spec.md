@@ -12,7 +12,7 @@ MCP에서 LLM으로 들어오는 데이터를 디시전 모델로 필터링한�
 
 ## User Stories
 
-사용자 스토리는 [US-02 — MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층](user_story/US-02.md)에 있다.
+사용자 스토리는 [US-02 — MCP 입력 데이터의 디시전 모델 필터링과 프로바이더 어댑터 계층](../user_story/US-02.md)에 있다.
 
 ## Implementation Decisions
 
@@ -26,7 +26,7 @@ MCP에서 LLM으로 들어오는 데이터를 디시전 모델로 필터링한�
 - **헤더/멱등성**: `X-Request-Id`·`X-Trace-Id` 자동 주입·전파, `/v1/decisions` 호출 시 `Idempotency-Key` 생성 또는 외부 전달. `requestId` 미입력 시 UUID v4 자동 생성. `timestamp`는 ISO-8601 UTC(`Z`) 강제.
 - **에러 정규화**: HTTP 4xx/5xx와 gRPC 상태 코드를 표준 내부 에러 코드(`DECISION_INVALID_INPUT`, `DECISION_UNAUTHORIZED`, `DECISION_MODEL_NOT_FOUND`, `DECISION_TIMEOUT`, `DECISION_RATE_LIMITED`, `DECISION_PROVIDER_UNAVAILABLE`, `DECISION_INTERNAL_ERROR`)로 일원화한다(요구사항 문서 §4.3 매핑표 채택).
 - **복원력**: 프로바이더 단위 독립 서킷 브레이커(최근 1분 실패율 50% 이상, 최소 20건 호출 기준 개방), 일시적 장애(`DECISION_PROVIDER_UNAVAILABLE`, `DECISION_RATE_LIMITED`)에 한해 최대 2회 지수 백오프+jitter 재시도, 클라이언트 오류 즉시 실패. 폴백은 설정에 따라 기본 안전 의사결정 반환 / 보조 프로바이더 페일오버 / 명시적 예외 전파(Fail-Fast) 중 선택.
-- **요청 큐·동시성·버퍼**: 디시전 프로바이더로 들어오는 요청은 [공용 요청 큐](adrs/ADR-024.md)로 처리한다. 큐는 **동시성(concurrency)** 과 **버퍼 크기(buffer size)** 로 제어되며 프로바이더별 설정값을 가진다. **기본 동시성은 1, 기본 버퍼 크기는 20**이다. 동시성은 동시에 실행 중인 호출 수(worker 슬롯)의 상한이며, 기본 1이면 요청이 순차적으로 실행된다. 버퍼 크기는 대기 중인(실행 전) 요청 수의 상한이다. 버퍼가 가득 차면 추가 요청을 `REQUEST_QUEUE_FULL`로 즉시 거부한다. 동시성·버퍼 값은 코드 외부 설정으로 분리해 조정할 수 있고, 변경 시 무중단으로 반영한다.
+- **요청 큐·동시성·버퍼**: 디시전 프로바이더로 들어오는 요청은 [공용 요청 큐](../adrs/ADR-024.md)로 처리한다. 큐는 **동시성(concurrency)** 과 **버퍼 크기(buffer size)** 로 제어되며 프로바이더별 설정값을 가진다. **기본 동시성은 1, 기본 버퍼 크기는 20**이다. 동시성은 동시에 실행 중인 호출 수(worker 슬롯)의 상한이며, 기본 1이면 요청이 순차적으로 실행된다. 버퍼 크기는 대기 중인(실행 전) 요청 수의 상한이다. 버퍼가 가득 차면 추가 요청을 `REQUEST_QUEUE_FULL`로 즉시 거부한다. 동시성·버퍼 값은 코드 외부 설정으로 분리해 조정할 수 있고, 변경 시 무중단으로 반영한다.
 - **큐 관측성**: 큐 처리량, 대기열 길이(queue depth), 거부된 요청 수, 실행 중 슬롯 사용량을 메트릭으로 노출해 동시성·버퍼 설정을 운영 중 조정할 수 있게 한다.
 - **타임아웃**: `options.timeoutMs`를 프로바이더별 최대 상한으로 클램핑하고 하위 네트워크 클라이언트 소켓 타임아웃/데드라인에 버퍼(예: +20ms)를 더해 전파한다.
 - **섀도우 모드**: 네이티브 `shadow_mode` 지원 시 그대로 전달, 미지원 시 비동기 복제 호출 후 결과를 로그·메트릭에만 기록하고 주 응답 지연에 영향을 주지 않는다. 운영 경로로 예외를 전파하지 않는다.
@@ -62,7 +62,7 @@ MCP에서 LLM으로 들어오는 데이터를 디시전 모델로 필터링한�
 
 ## Further Notes
 
-- 요구사항 원문은 `docs/decision-model-provider-requirements.md`다. 이 스펙은 그 요구사항을 이 저장소의 도메인 어휘와 ADR 구조에 맞춰 정리한 것이다.
+- 요구사항 원문은 `docs/specs/decision-model-provider-requirements.md`다. 이 스펙은 그 요구사항을 이 저장소의 도메인 어휘와 ADR 구조에 맞춰 정리한 것이다.
 - 관련 ADR: ADR-003/012(AI Provider 경계·단일 슬롯), ADR-006(도구/보안 정책, 외부 데이터 불신), ADR-016(데이터소스별 독립 MCP), ADR-017(사용자 책임·즉시 사용). 새 결정은 ADR-022로 기록한다.
 - 요구사항 문서의 예시 코드는 TypeScript 형태이나, 이 저장소의 백엔드는 Python(FastAPI/asyncio)이다. 인터페이스 계약은 Python Protocol/typing으로 구현한다.
 - ADR-017에 따라 등록·설정 후 즉시 사용하며, 별도 운영 승인·재심사 대기 절차를 두지 않는다. 인증·스키마·리소스 범위·중복 실행 방지·상위 DENY 검증은 유지한다.

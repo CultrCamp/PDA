@@ -1,6 +1,6 @@
 # 로깅·감사 보완 작업 이슈
 
-[작업지시서](../../logging-audit-work-order.md)
+[작업지시서](../../etc/logging-audit-work-order.md)
 
 대상: v1.1.0 / ready-for-agent. 작업 이슈 9건 게시 후 본문 인수 기준·마일스톤·라벨·OPEN 상태·native blocking·부모 미지정을 재조회해 검증했다. 명세는 로컬에만 보관하고 명세/부모 이슈는 생성하지 않았다. 기존 이슈는 수정·종료하지 않았다.
 

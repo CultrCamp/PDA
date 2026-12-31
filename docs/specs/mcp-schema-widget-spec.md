@@ -1,8 +1,8 @@
 # MCP 스키마 검증과 중립 모델 위젯 매칭 스펙
 
 - **출처**: 2026-12-29 사용자 지시(`@to-spec`) — MCP 도구의 `inputSchema` 호출·검증, `inputSchema`/`outputSchema` 저장·출력 검증, `outputSchema` 기반 중립 모델 위젯 템플릿 생성과 도구 1:1 매칭, 위젯 없는 출력의 불신 데이터 처리. 2026-12-30 추가 지시 — 위젯 지원 옵션(`widget_enabled`) 제거, 등록·업데이트 시 위젯 지원 자동 판단.
-- **관련**: [ADR-015](adrs/ADR-015.md), [ADR-016](adrs/ADR-016.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [ADR-042](adrs/ADR-042.md), [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [US-20](user_story/US-20.md), [대화 응답 포맷 스펙](reply-format-spec.md), [WidgetRail 전용 위젯 표시 스펙](widget-rail-spec.md)
-- **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](work-orders/mcp-schema-widget/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
+- **관련**: [ADR-015](../adrs/ADR-015.md), [ADR-016](../adrs/ADR-016.md), [ADR-019](../adrs/ADR-019.md), [ADR-038](../adrs/ADR-038.md), [ADR-042](../adrs/ADR-042.md), [FR-06](../srs/FR-06.md), [FR-11](../srs/FR-11.md), [US-20](../user_story/US-20.md), [대화 응답 포맷 스펙](reply-format-spec.md), [WidgetRail 전용 위젯 표시 스펙](widget-rail-spec.md)
+- **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](../work-orders/mcp-schema-widget/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
 
@@ -30,7 +30,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 
 ## User Stories
 
-사용자 스토리는 [US-20 — MCP 스키마 검증과 중립 모델 위젯 매칭](user_story/US-20.md)에 있다.
+사용자 스토리는 [US-20 — MCP 스키마 검증과 중립 모델 위젯 매칭](../user_story/US-20.md)에 있다.
 
 ## Implementation Decisions
 
@@ -58,7 +58,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 
 ## Out of Scope
 
-- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업은 [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md)과 [ADR-044](adrs/ADR-044.md)에서 다룬다.
+- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업은 [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md)과 [ADR-044](../adrs/ADR-044.md)에서 다룬다.
 - 새 MCP 데이터소스 추가, 메일 MCP 위젯 제공, 소스 프로필 MCP의 `outputSchema` 추가.
 - 마이그레이션 downgrade에서 과거 `widget_enabled` 값 복원. 컬럼만 기본값으로 되살린다.
 - 위젯 상호작용(버튼·모달), WidgetRail 레이아웃·디자인, sanitize·CSP·샌드박스 정책 변경.
@@ -77,7 +77,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 - 구현 전 기준선(현재 코드): MCP 도구는 `MCPToolArguments`의 범용 `payload`로 모델에 노출되고, `IntegrationTool`은 `name`·`description`·`schema_hash`·`effect`만 저장하며 `inputSchema`/`outputSchema`는 저장하지 않는다. `MCPManager` refresh는 `outputSchema`를 버린다. 모델 도구 파라미터는 `argument_type`에서 만들고, 위젯 레지스트리는 MCP `widgets/list` 정의만 담는다. 연동마다 `widget_enabled` 수동 옵션이 있고 이 옵션이 켜져야만 `widgets/list`를 발견한다.
 - 공개 MCP는 `widgets/list` 확장을 제공하지 않으므로 `widget_enabled`만으로는 위젯을 얻지 못한다. 이 스펙의 중립 모델 매칭 위젯은 표준 `tools/list`의 `outputSchema`만으로 동작한다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다.
-- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았다. 구현·검증은 [작업 기록](work-orders/mcp-schema-widget/README.md)의 T1~T9에서 수행하고 결과를 기록한다.
+- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았다. 구현·검증은 [작업 기록](../work-orders/mcp-schema-widget/README.md)의 T1~T9에서 수행하고 결과를 기록한다.
 
 ### 요구사항 보존 대응표
 
@@ -89,7 +89,7 @@ MCP 등록·업데이트·재발견(refresh) 때 도구별 `inputSchema`(필수)
 | 사용자 지시 "outputSchema를 이용해 중립 모델이 위젯 템플릿을 만들고 도구와 1:1로 매칭해서 그 위젯을 사용해야 한다" | 중립 생성·1:1 매칭·자동 렌더 | 이 스펙 "중립 모델 위젯 생성"·"1:1 매칭 저장"·"매칭 위젯 사용" | 신규 | Seam 1·2·3 테스트: `tests/test_mcp_schema_widgets.py`, `tests/test_tool_widget_generation.py`, `tests/test_chat_tool_loop.py` |
 | 사용자 지시 "위젯이 없으면 믿을 수 없는 데이터로 취급한다" | 매칭 위젯이 없을 때 불신 데이터 채널만 사용 | 이 스펙 "위젯이 없을 때", SECURITY §4 유지 | 신규 | Seam 2 테스트: `tests/test_mcp_schema_widgets.py`, `tests/test_chat_tool_loop.py` |
 | 사용자 지시 2026-12-30 "위젯 지원 옵션은 필요 없어졌다. 등록시/업데이트시 자동으로 위젯 지원 여부를 판단한다" | `widget_enabled` 옵션·컬럼 제거, 등록·갱신 시 자동 판단 | 이 스펙 "위젯 지원 자동 판단과 `widget_enabled` 제거", DATA_MODEL·FR-11·IA 후속 | 변경: 수동 옵션 제거·자동 판단 (2026-12-30 사용자 지시) | Seam 1·4 테스트: `tests/test_mcp_manager.py`, `tests/test_mcp_api.py`, `tests/test_migrations.py`, 웹 연동 화면 테스트: `apps/web/tests/integrations.test.ts`, `apps/web/tests/ui-copy.test.ts` |
-| [ADR-015](adrs/ADR-015.md) 3경로 렌더·읽기 전용·샌드박스·sanitize·렌더 실패 폴백·저장/재생 | 위젯 보안과 표시 불변식 | ADR-015 유지, 이 스펙이 매칭 위젯 경로를 추가 | 유지 | 기존 위젯 테스트 + Seam 2 |
-| [ADR-016](adrs/ADR-016.md) MCP 관리자·`widget_enabled`·`widgets/list` 위젯 | 기존 MCP 위젯 발견과 사용 | 이 스펙 "위젯 지원 자동 판단과 `widget_enabled` 제거", ADR-016 후속 | 변경: `widget_enabled` 제거·자동 판단 (2026-12-30 사용자 지시) | 기존 MCP 위젯 테스트 + Seam 1·4 |
-| [ADR-019](adrs/ADR-019.md)/[ADR-038](adrs/ADR-038.md) WidgetRail 전용·placement 없음 | 위젯 표시 위치 | 유지 | 유지 | 기존 위젯 E2E·단위 테스트 |
-| [FR-11](srs/FR-11.md) MCP 스키마·정책 검증·외부 응답 불신 | 스키마·정책·불신 데이터 | 이 스펙에서 구체화, FR-11 구현 시 동기화 | 유지·구체화 | Seam 1·2 |
+| [ADR-015](../adrs/ADR-015.md) 3경로 렌더·읽기 전용·샌드박스·sanitize·렌더 실패 폴백·저장/재생 | 위젯 보안과 표시 불변식 | ADR-015 유지, 이 스펙이 매칭 위젯 경로를 추가 | 유지 | 기존 위젯 테스트 + Seam 2 |
+| [ADR-016](../adrs/ADR-016.md) MCP 관리자·`widget_enabled`·`widgets/list` 위젯 | 기존 MCP 위젯 발견과 사용 | 이 스펙 "위젯 지원 자동 판단과 `widget_enabled` 제거", ADR-016 후속 | 변경: `widget_enabled` 제거·자동 판단 (2026-12-30 사용자 지시) | 기존 MCP 위젯 테스트 + Seam 1·4 |
+| [ADR-019](../adrs/ADR-019.md)/[ADR-038](../adrs/ADR-038.md) WidgetRail 전용·placement 없음 | 위젯 표시 위치 | 유지 | 유지 | 기존 위젯 E2E·단위 테스트 |
+| [FR-11](../srs/FR-11.md) MCP 스키마·정책 검증·외부 응답 불신 | 스키마·정책·불신 데이터 | 이 스펙에서 구체화, FR-11 구현 시 동기화 | 유지·구체화 | Seam 1·2 |

@@ -2,7 +2,7 @@
 v1.2 / 2026-12-22 KST | FR-01/02/03/04/05/06/07/08/10/11/13/14/15/16/17/18/21/22/23
 
 ## 1. 런타임 계약
-사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 데이터 수집은 데이터소스별 독립 MCP 도구로 수행하고, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
+사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 데이터 수집은 데이터소스별 독립 MCP 도구로 수행하고, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013](../adrs/ADR-013.md), [ADR-014](../adrs/ADR-014.md), [DATA_MODEL](../DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
 ```text
 packages/agents/
   main/prompt.md + manifest.yaml

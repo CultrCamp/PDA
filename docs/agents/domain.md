@@ -2,7 +2,7 @@
 
 PDA는 단일 컨텍스트(single-context)로 다룬다. Main과 전문 역할은 [ADR-001](../adrs/ADR-001.md)에 따라 같은 제품 안에서 동작한다.
 
-단일 컨텍스트는 저장된 캐릭터가 하나라는 뜻이 아니다. [ADR-013](../adrs/ADR-013.md), [ADR-014](../adrs/ADR-014.md)와 [CSI 명세](../PDA_CSI_Research_Specification.md)에 따라 고정 character ID 아래 Live2D·성격·음성 구성을 1:1:1로 결합하고, 서버 전체에서 하나만 활성화한다. 사용자 공유 정보/업무/지식과 캐릭터별 경험/감정/관계의 scope는 [DATA_MODEL](../DATA_MODEL.md)을 따른다. 각 캐릭터를 별도 bounded context·서비스·병렬 구독 에이전트로 분리하지 않는다.
+단일 컨텍스트는 저장된 캐릭터가 하나라는 뜻이 아니다. [ADR-013](../adrs/ADR-013.md), [ADR-014](../adrs/ADR-014.md)와 [CSI 명세](../specs/PDA_CSI_Research_Specification.md)에 따라 고정 character ID 아래 Live2D·성격·음성 구성을 1:1:1로 결합하고, 서버 전체에서 하나만 활성화한다. 사용자 공유 정보/업무/지식과 캐릭터별 경험/감정/관계의 scope는 [DATA_MODEL](../DATA_MODEL.md)을 따른다. 각 캐릭터를 별도 bounded context·서비스·병렬 구독 에이전트로 분리하지 않는다.
 
 1. 구현이나 설계를 시작하기 전에 [SRS](../srs/README.md), [ADR](../adrs/README.md), [User Story](../user_story/README.md), [ROADMAP](../ROADMAP.md), 작업 분야의 명세를 읽는다. 요구사항은 `docs/srs/FR-NN.md`, 결정은 `docs/adrs/ADR-NNN.md`, 사용자 스토리는 `docs/user_story/US-NN.md` 파일 단위로 확인한다. 현재 단계와 관련 FR, ADR 및 US를 확인한다.
 2. 루트에 `GLOSSARY.md`가 있으면 이슈 제목, 설계 제안, 테스트 이름에 정의된 용어를 사용한다. 용어집이 생기기 전에는 SRS와 분야별 명세의 용어를 따른다.

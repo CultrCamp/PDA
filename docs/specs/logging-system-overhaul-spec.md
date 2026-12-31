@@ -1,7 +1,7 @@
 # PDA 로깅 시스템 전면 개선 스펙
 
 - **출처**: 2026-12-31 사용자 지시(`@to-spec`) — PDA 전 구성 요소의 로깅을 하나의 구조화된 아키텍처로 통합하고, `server.logging.*` 설정·부팅 시 기본값 보완·양방향 감사 연계를 도입한다.
-- **관련**: [FR-23](srs/FR-23.md), [NFR-10](srs/NFR.md), [ADR-046](adrs/ADR-046.md), [US-26](user_story/US-26.md), [SECURITY](SECURITY.md), [DEPLOYMENT](DEPLOYMENT.md), [logging-audit-work-order](logging-audit-work-order.md)
+- **관련**: [FR-23](../srs/FR-23.md), [NFR-10](../srs/NFR.md), [ADR-046](../adrs/ADR-046.md), [US-26](../user_story/US-26.md), [SECURITY](../SECURITY.md), [DEPLOYMENT](../DEPLOYMENT.md), [logging-audit-work-order](../etc/logging-audit-work-order.md)
 - **통합 이슈**: [#492 PDA 로깅 시스템 전면 개선 (통합 이슈)](https://github.com/CultrCamp/PDA/issues/492) — 하위 이슈 `LOG-01`~`LOG-44` (마일스톤 `v1.0.0`)
 - **상태**: 승인됨 (미구현·미검증)
 
@@ -23,7 +23,7 @@ PDA의 현재 로깅은 `apps/api/src/pda_api/server.py`의 `logging.basicConfig
 
 ## User Stories
 
-사용자 스토리는 [US-26 — PDA 로깅 시스템 전면 개선](user_story/US-26.md)에 있다. 공통 형식·레벨·컨텍스트 전파, 채팅·JSONC·LLM·도구·스트리밍·위젯·음성·기억·감정·성격·인증·설정·캐릭터·TTL·임시·알림, 오류 처리와 노이즈 제거, `server.logging.*` 설정과 부팅 보완, 양방향 감사 연계, 전후 비교 검증을 포함한 39개 스토리(`US-26.1`~`US-26.39`)로 정리한다.
+사용자 스토리는 [US-26 — PDA 로깅 시스템 전면 개선](../user_story/US-26.md)에 있다. 공통 형식·레벨·컨텍스트 전파, 채팅·JSONC·LLM·도구·스트리밍·위젯·음성·기억·감정·성격·인증·설정·캐릭터·TTL·임시·알림, 오류 처리와 노이즈 제거, `server.logging.*` 설정과 부팅 보완, 양방향 감사 연계, 전후 비교 검증을 포함한 39개 스토리(`US-26.1`~`US-26.39`)로 정리한다.
 
 ## Implementation Decisions
 
@@ -120,7 +120,7 @@ server:
 - 기존 최상위 키를 다음과 같이 옮긴다: `server.chat_logging` → `server.logging.chat_logging`, `server.log_file` → `server.logging.file`, `server.log_max_bytes` → `server.logging.max_bytes`, `server.log_backup_count` → `server.logging.backup_count`. 새 키와 레거시 키가 동시에 있으면 새 키를 우선하고 레거시 키를 제거한다. `server.debug`는 유지하되 `server.logging.level`이 명시되면 그 값을 우선한다. 다만 `server.debug: true`이고 `server.logging.level`이 없는 기존 설정을 백필·마이그레이션할 때는 기본값을 기록하기 전에 `server.logging.level: debug`를 도출해 기록하므로 `server.debug: true`가 `info`로 조용히 강등되지 않는다.
 - `component_levels`와 `third_party_levels`는 허용된 컴포넌트·로거 이름에만 적용하는 레벨 재정의다. 임의 로거 이름을 무제한 허용하지 않고 알려진 목록·패턴으로 검증한다. `timestamp_format`은 봉투의 UTC ISO 8601 직렬화 형식을 정하고, `timezone`은 콘솔 1줄 표시에만 적용한다. 봉투의 `timestamp`는 항상 UTC다.
 - `retention_days`는 콘텐츠 sink에만 적용하는 보존 기간이다. 콘텐츠 sink는 운영 로그와 동일하게 `max_bytes`·`backup_count`로 크기 기반 회전하며, 회전 파일은 `retention_days`에 따라 보존 기간이 지난 파일을 삭제한다. 운영 로그 보존은 `retention_days`가 아니라 `max_bytes`·`backup_count` 회전이 정한다. `max_field_length`와 `max_line_bytes`는 마스킹 뒤 값을 자르는 상한이며, 한 줄이 상한을 넘으면 원문을 자르지 않고 안전한 요약·잘림 표시로 대체한다. `sampling`은 감사·terminal·오류 이벤트를 제외한 운영 로그에만 적용하고, 감사 레코드는 샘플링하지 않는다.
-- 모든 콘텐츠 토글은 서로 독립적이며 기본값은 `false`(또는 `off`)다. 하나를 켜도 다른 토글이 켜지지 않는다. `chat_logging: true`는 [ADR-003 추가 승인](adrs/ADR-003.md)과 FR-23에 따라 사용자의 요청 전문과 필터되지 않은 LLM 응답 전문을 콘텐츠 sink에 저장하며, `log_user_messages`·`log_assistant_responses` 같은 세부 토글의 설정과 무관하게 그 계약을 유지한다. 세부 토글은 다른 경로의 추가 콘텐츠 필드를 콘텐츠 sink에만 기록한다.
+- 모든 콘텐츠 토글은 서로 독립적이며 기본값은 `false`(또는 `off`)다. 하나를 켜도 다른 토글이 켜지지 않는다. `chat_logging: true`는 [ADR-003 추가 승인](../adrs/ADR-003.md)과 FR-23에 따라 사용자의 요청 전문과 필터되지 않은 LLM 응답 전문을 콘텐츠 sink에 저장하며, `log_user_messages`·`log_assistant_responses` 같은 세부 토글의 설정과 무관하게 그 계약을 유지한다. 세부 토글은 다른 경로의 추가 콘텐츠 필드를 콘텐츠 sink에만 기록한다.
 - `tool_io_scope`는 `log_tool_io: true`일 때 도구 인수(`args`), 결과(`result`) 또는 둘 다(`both`)를 콘텐츠 sink에 기록할지 정한다. `log_tool_io: false`이면 `tool_io_scope` 값과 무관하게 기록하지 않는다.
 - `content_file`이 `null`이고 콘텐츠 토글이 하나라도 켜져 있으면 `server.logging.file`이 설정된 경우 `<file>.content`, 아니면 `./deploy/logs/content.log`를 콘텐츠 sink로 사용한다. 콘텐츠 sink는 운영 로그 파일·콘솔·JSON 출력과 분리되고 POSIX에서 `0600`, 새 부모 디렉터리 `0700`을 적용한다. 콘텐츠 sink의 크기 기반 회전은 `server.logging.max_bytes`와 `server.logging.backup_count`를 재사용하고, 회전 파일 보존은 `server.logging.retention_days`를 함께 적용한다. 경로를 열 수 없으면 콘텐츠 기록을 끄고 안전한 `logging_content_sink_unavailable` 이벤트를 남기며 서버는 계속 기동한다.
 - `server.logging.file`이 `null`이면 운영 로그는 콘솔에만 출력한다. 기존 `server.log_file`이 빈 문자열이면 `null`로 해석한다.
@@ -258,7 +258,7 @@ ToolOutcome
 
 ## Further Notes
 
-- **작업지시서 통합**: 이 스펙은 [로깅·감사 보완 작업지시서](logging-audit-work-order.md)의 아홉 작업(#269~#277)과 [US-13](user_story/US-13.md)의 스토리 1~28을 흡수·통합한다. #269(사용자 선택 LLM 원문 로그와 일반 로그 보호), #270(API 실행 연결), #271(Gateway 이력), #272(도구 결과 진단), #273(설정/인증 감사 정합성), #274(TTL/임시 삭제), #275(음성 계측), #276(검색/상태 갱신 진단), #277(알림 추적)의 승인 요구사항은 유지하며, 이 스펙의 §1~§17이 그 구현 계약을 구체화한다. 기존 작업지시서의 원문·담당·검증 상태는 그대로 보존한다.
+- **작업지시서 통합**: 이 스펙은 [로깅·감사 보완 작업지시서](../etc/logging-audit-work-order.md)의 아홉 작업(#269~#277)과 [US-13](../user_story/US-13.md)의 스토리 1~28을 흡수·통합한다. #269(사용자 선택 LLM 원문 로그와 일반 로그 보호), #270(API 실행 연결), #271(Gateway 이력), #272(도구 결과 진단), #273(설정/인증 감사 정합성), #274(TTL/임시 삭제), #275(음성 계측), #276(검색/상태 갱신 진단), #277(알림 추적)의 승인 요구사항은 유지하며, 이 스펙의 §1~§17이 그 구현 계약을 구체화한다. 기존 작업지시서의 원문·담당·검증 상태는 그대로 보존한다.
 - **대상 마일스톤**: `v1.0.0`. 기존 작업지시서의 #269~#277은 v1.1.0으로 게시되어 있으나, 이 스펙은 통합 로깅 아키텍처를 v1.0.0 기준으로 정의하고 작업지시서의 요구사항을 누락 없이 포함한다. 이슈 생성·마일스톤 변경은 `to-spec` 규칙에 따라 수행하지 않는다.
 - **롤백**: 코드와 문서를 되돌려 롤백할 수 있다. 다만 새 바이너리가 설치 YAML을 `server.logging.*` 형태로 마이그레이션한 뒤 구 바이너리로 되돌리면, 구 `ServerEnvConfig`의 `extra="forbid"`가 `server.logging` 키를 거부해 기동이 실패한다. 롤백 전에 마이그레이션 이전 YAML을 복원하거나 레거시 키 형태로 되돌려야 한다. 보완 쓰기는 원자적이지만 별도 백업 파일을 자동 생성하지 않으므로 운영자가 마이그레이션 전 YAML을 보관한다.
 - **YAML 주석 보존 tradeoff**: 표준 라이브러리 `PyYAML`은 주석을 보존하지 못한다. `ruamel.yaml`을 추가하지 않는 대신 부팅 보완·마이그레이션·설정 저장 시 주석이 사라질 수 있다. 이는 의존성 최소화와 ARM64 호환성 검토 부담을 줄이는 결정이며, 주석이 중요한 운영 메모는 별도 문서에 둔다.
@@ -276,7 +276,7 @@ ToolOutcome
 | §5 컨텍스트 전파 | `ContextVars`·`TraceCarrier`, 누락 ID 미생성, `spawn_branch` 병렬 격리 | 이 스펙 §5 | 신규 추가 | Seam 1, Seam 7 |
 | §6 `server.logging.*` 설정 (Q2) | 레거시 4개 키 마이그레이션, 독립 콘텐츠 토글 기본 비활성, 검증 | 이 스펙 §6, ADR-046 | 신규 추가 | Seam 2 |
 | §7 부팅 기본값 보완 (Q2) | 부팅 전용, advisory lock, 원자적 `0600` 교체, 쓰기 불가 시 읽기 전용 저하 | 이 스펙 §7, ADR-046 | 신규 추가 | Seam 2 |
-| §8 프라이버시·콘텐츠 sink (Q4) | 기본 비활성 독립 토글, 격리 `0600` sink, 경로·예외·해시 마스킹 | 이 스펙 §8, ADR-046, [SECURITY](SECURITY.md) | 신규 추가, 기존 FR-23·ADR-003 추가 승인 유지 | Seam 3 |
+| §8 프라이버시·콘텐츠 sink (Q4) | 기본 비활성 독립 토글, 격리 `0600` sink, 경로·예외·해시 마스킹 | 이 스펙 §8, ADR-046, [SECURITY](../SECURITY.md) | 신규 추가, 기존 FR-23·ADR-003 추가 승인 유지 | Seam 3 |
 | §9 채팅 수명주기·terminal summary | 턴 이벤트, `wall_ms`/`child_sum_ms`/`parallel_overlap_ms`, `emit_once` | 이 스펙 §9 | 신규 추가 | Seam 4 |
 | §10 JSONC 파서 진단 | `version`/`chat`/`voice`/`parts`/레거시 `widget`/`parts_error`/복구 진단, 파서·프롬프트 불변 | 이 스펙 §10, [reply-format-spec](reply-format-spec.md) 유지 | 신규 추가, 응답 포맷 변경 없음 | Seam 4, `tests/test_reply_format.py` |
 | §11 LLM·Gateway 지표 | monotonic TTFT·지연, 슬롯 이력, 취소·종료 확인 구분 | 이 스펙 §11 | 신규 추가 | Seam 4 |
@@ -290,8 +290,8 @@ ToolOutcome
 | Q2 설정·보완 결정 | 레거시 마이그레이션 + 부팅 시 기본값 보완 | 이 스펙 §6~§7, ADR-046 대안 표 | 승인된 결정 | Seam 2 |
 | Q3 감사 연계 결정 | 로거 직접 감사 쓰기·새 통합 테이블 대신 명시적 브리지·읽기 모델 | 이 스펙 §17, ADR-046 대안 표 | 승인된 결정 | Seam 6 |
 | Q4 콘텐츠 보호 결정 | 기본 `false` 독립 토글 + 격리 `0600` 콘텐츠 sink | 이 스펙 §8, ADR-046 대안 표 | 승인된 결정 | Seam 3 |
-| [FR-23](srs/FR-23.md) LLM 사용량/TTFT/오류, STT/TTS, 도구/큐/기억/모니터링/알림 계측 | 기존 계측 요구와 민감 원문 비기록, 사용자 선택 LLM 대화 로그 기본 OFF·ON 시 전문 보존 | FR-23 유지, 이 스펙 §8·§9·§11·§15·§16, ADR-003 추가 승인 | 유지·구체화 | Seam 3, Seam 4, Seam 5 |
-| [NFR-10](srs/NFR.md) 관측성/로그 비밀 미노출/감사 추적 | 운영 로그·감사·메트릭의 비밀·원문 제외와 추적 가능성 | NFR-10 유지, 이 스펙 §2·§8·§17 | 유지·구체화 | Seam 3, Seam 6 |
+| [FR-23](../srs/FR-23.md) LLM 사용량/TTFT/오류, STT/TTS, 도구/큐/기억/모니터링/알림 계측 | 기존 계측 요구와 민감 원문 비기록, 사용자 선택 LLM 대화 로그 기본 OFF·ON 시 전문 보존 | FR-23 유지, 이 스펙 §8·§9·§11·§15·§16, ADR-003 추가 승인 | 유지·구체화 | Seam 3, Seam 4, Seam 5 |
+| [NFR-10](../srs/NFR.md) 관측성/로그 비밀 미노출/감사 추적 | 운영 로그·감사·메트릭의 비밀·원문 제외와 추적 가능성 | NFR-10 유지, 이 스펙 §2·§8·§17 | 유지·구체화 | Seam 3, Seam 6 |
 | [#269](https://github.com/CultrCamp/PDA/issues/269) 사용자 선택 LLM 원문 로그와 일반 로그 보호 | `chat_logging` ON 시 요청·미필터 응답 전문 보존, 그 외 로그 보호 | 이 스펙 §8, §6, §7 | 유지(작업지시서 통합) | Seam 3 |
 | [#270](https://github.com/CultrCamp/PDA/issues/270) API 실행 연결 | `trace_id`로 API→워커→Gateway→도구 연결, 처리 시간·결과 | 이 스펙 §5, §9, §17 | 유지(작업지시서 통합) | Seam 1, Seam 7 |
 | [#271](https://github.com/CultrCamp/PDA/issues/271) Gateway 이력 | 슬롯 획득·불명·취소·종료 확인·해제 이력 | 이 스펙 §11 | 유지(작업지시서 통합) | Seam 4 |
@@ -301,4 +301,4 @@ ToolOutcome
 | [#275](https://github.com/CultrCamp/PDA/issues/275) 음성 계측 | RTF·TTFA·재생 지연 분리, 실패·중단·폴백 구분 | 이 스펙 §15 | 유지(작업지시서 통합) | Seam 4 |
 | [#276](https://github.com/CultrCamp/PDA/issues/276) 검색/상태 갱신 진단 | scope 검증·건수·지연·인덱스 버전, 원문 제외 | 이 스펙 §16 | 유지(작업지시서 통합) | Seam 5 |
 | [#277](https://github.com/CultrCamp/PDA/issues/277) 알림 추적 | dedup·방해 금지·채널·전달·ACK·구독 비활성화 | 이 스펙 §16 | 유지(작업지시서 통합) | Seam 5 |
-| [US-13](user_story/US-13.md) 스토리 1~28 | 기존 승인 스토리 원문·번호·검증 담당 보존 | US-13 유지, 이 스펙이 구현 계약 구체화 | 유지 | US-13 검증 담당 표 |
+| [US-13](../user_story/US-13.md) 스토리 1~28 | 기존 승인 스토리 원문·번호·검증 담당 보존 | US-13 유지, 이 스펙이 구현 계약 구체화 | 유지 | US-13 검증 담당 표 |

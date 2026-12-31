@@ -4,7 +4,7 @@ v1.3 / 2026-12-26 KST | FR-01/03/04/06/10/11/12/13/15/16/17/20/21/25/26/27
 ## 1. 자산과 신뢰 경계
 사용자·페르소나·기억·대화/첨부, 인증 수단, 도구 자격 증명, 인프라 정보, 외부 서비스 계정, 구독 키, 모니터링 로그 및 백업. 신뢰 경계: 사용자 브라우저 ↔ 애플리케이션 API, 내부망 직접/외부 Access 경로, 서버 ↔ 외부 AI/IdP/MCP/연동, PG/Redis와 emergency store, 외부 Watchdog. LLM 출력/외부 문서/웹/메일/MCP 메타데이터·출력은 신뢰하지 않는다. 관리자만 연동·정책 설정 변경 가능.
 
-캐릭터/CSI의 추가 자산과 경계는 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 결합·버전·전역 활성 epoch, 캐릭터별 경험·관계, 공유 사용자 정보, 음성 바인딩·참조 음성·매핑을 보호한다. 캐릭터 선택/성격/표현은 인증 주체나 상위 권한 정책을 바꾸지 않는다.
+캐릭터/CSI의 추가 자산과 경계는 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](specs/PDA_CSI_Research_Specification.md)를 따른다. 캐릭터 결합·버전·전역 활성 epoch, 캐릭터별 경험·관계, 공유 사용자 정보, 음성 바인딩·참조 음성·매핑을 보호한다. 캐릭터 선택/성격/표현은 인증 주체나 상위 권한 정책을 바꾸지 않는다.
 
 ## 2. 인증
 
@@ -149,4 +149,4 @@ TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, env
 
 캐릭터 생성/설정/전환·핵심 편집·바인딩 설정/패키지 작업도 actor/character/version/generation/outcome로 감사한다. 위젯 렌더·MCP 데이터 도구 호출·템플릿/가이드라인 변경은 tool_call·audit_event에 통합 id, 위젯/템플릿 해시, sanitize 결과를 원문·비밀 없이 기록한다. MCP 스키마 저장·출력 검증 실패·중립 위젯 생성 시도/결과도 스키마·템플릿 해시와 오류 코드만 기록하고 도구 설명·스키마·출력 원문과 비밀은 남기지 않는다. 원문·오디오·비밀을 넣지 않고 사용량/표현 손실·폴백·terminal 상태만 필요한 범위로 기록한다. 실제 제공자 테스트/미리 듣기는 명시 허용 범위와 비용 정책에서 수행하며 CI는 Mock을 사용한다. 본 문서는 승인 설계의 동기화이며 공격/실기기 검증 통과를 주장하지 않는다.
 
-운영 로그와 감사 연결([ADR-046](adrs/ADR-046.md), [로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md))은 `logging_audit`와의 양방향 브리지를 도입하되 append-only 감사 내구성, 상태 변경과 감사의 같은 트랜잭션 또는 비민감 durable receipt 의미, 3중 순환 기록 방지를 유지한다. 원문·비밀은 감사 경계를 넘어 기록하지 않는다. 민감 내용 캡처(`server.logging.chat_logging`과 독립 내용 토글, 모두 기본 `false`)는 운영·감사 파이프라인과 물리적으로 분리된 `0600` content sink를 사용하며 임시 모드에서는 억제한다.
+운영 로그와 감사 연결([ADR-046](adrs/ADR-046.md), [로깅 시스템 전면 개선 스펙](specs/logging-system-overhaul-spec.md))은 `logging_audit`와의 양방향 브리지를 도입하되 append-only 감사 내구성, 상태 변경과 감사의 같은 트랜잭션 또는 비민감 durable receipt 의미, 3중 순환 기록 방지를 유지한다. 원문·비밀은 감사 경계를 넘어 기록하지 않는다. 민감 내용 캡처(`server.logging.chat_logging`과 독립 내용 토글, 모두 기본 `false`)는 운영·감사 파이프라인과 물리적으로 분리된 `0600` content sink를 사용하며 임시 모드에서는 억제한다.

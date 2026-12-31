@@ -1,8 +1,8 @@
 # MCP 프롬프트·리소스 관리와 모델 활용 스펙
 
 - **출처**: 2026-12-31 사용자 지시(`@to-spec`) — "MCP에서 제공하는 프롬프트와 리소스도 활용하게 수정. MCP의 Prompt와 Resource도 관리하는 대상으로 포함시킨다."
-- **관련**: [FR-11](srs/FR-11.md), [FR-06](srs/FR-06.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-042](adrs/ADR-042.md), [ADR-044](adrs/ADR-044.md), [ADR-045](adrs/ADR-045.md), [US-25](user_story/US-25.md)
-- **상태**: 구현·표적 검증 진행 중(2026-12-31). 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-prompts-resources/README.md)을 따른다.
+- **관련**: [FR-11](../srs/FR-11.md), [FR-06](../srs/FR-06.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md), [ADR-042](../adrs/ADR-042.md), [ADR-044](../adrs/ADR-044.md), [ADR-045](../adrs/ADR-045.md), [US-25](../user_story/US-25.md)
+- **상태**: 구현·표적 검증 진행 중(2026-12-31). 검증 결과와 미검증 항목은 [작업 기록](../work-orders/mcp-prompts-resources/README.md)을 따른다.
 
 ## Problem Statement
 
@@ -16,7 +16,7 @@ MCP 관리자가 프롬프트와 리소스(리소스 템플릿 포함)를 도구
 
 다음 경계를 유지한다.
 
-- [ADR-043](adrs/ADR-043.md)의 MCP HTTPS·TLS 인증서 검증·리다이렉트 금지·DNS pinning·metadata/link-local 차단, STDIO allowlist·최소 환경·write-only 비밀값, 응답 크기·timeout·동시성 제한을 그대로 적용한다.
+- [ADR-043](../adrs/ADR-043.md)의 MCP HTTPS·TLS 인증서 검증·리다이렉트 금지·DNS pinning·metadata/link-local 차단, STDIO allowlist·최소 환경·write-only 비밀값, 응답 크기·timeout·동시성 제한을 그대로 적용한다.
 - 프롬프트·리소스 조회는 읽기 전용(`Effect.SERVER_READ`)이며 상위 DENY·역할·리소스 범위·활성 상태·정의 변경을 호출 직전에 다시 검증한다.
 - `prompts/get`·`resources/read`의 `input_required` 결과는 자동 재시도하지 않고 `tool_input_required`로 표면화한다.
 - 프롬프트 메시지·리소스 내용·설명·URI는 모두 불신 데이터다. 모델에 전달하기 전에 크기·개수를 제한하고 바이너리 데이터는 생략한다.
@@ -25,7 +25,7 @@ MCP 관리자가 프롬프트와 리소스(리소스 템플릿 포함)를 도구
 
 ## User Stories
 
-사용자 스토리는 [US-25 — MCP 프롬프트·리소스 관리와 모델 활용](user_story/US-25.md)에 있다.
+사용자 스토리는 [US-25 — MCP 프롬프트·리소스 관리와 모델 활용](../user_story/US-25.md)에 있다.
 
 ## Implementation Decisions
 
@@ -102,7 +102,7 @@ MCP 관리자가 프롬프트와 리소스(리소스 템플릿 포함)를 도구
 - 2026-12-31 사용자 지시 원문:
   > "MCP에서 제공하는 프롬프트와 리소스도 활용하게 수정. 1. @to-spec 으로 MCP의 Prompt와 Resource도 관리하는 대상으로 포함시킨다. 2. 코드를 수정한다. 3. 커밋한다. 4. @code-review 를 한다."
 - MCP 2026-07-28 프롬프트·리소스 계약은 2026-12-31 Context7의 `/websites/modelcontextprotocol_io_specification_2026-07-28` 문서(`prompts/list`, `prompts/get`, `resources/list`, `resources/templates/list`, `resources/read`, `ListPromptsResult`, `GetPromptResult`, `ReadResourceResult`, `ResourceTemplate`, `PromptMessage`)로 확인했다.
-- `docs/mcp-protocol-standard-spec.md`와 [ADR-044](adrs/ADR-044.md)가 범위 밖으로 둔 `prompts/*`·`resources/*` 클라이언트 기능을 이 스펙과 [ADR-045](adrs/ADR-045.md)가 다룬다. 서버 구현·구독·알림·sampling/elicitation/roots는 계속 범위 밖이다.
+- `docs/specs/mcp-protocol-standard-spec.md`와 [ADR-044](../adrs/ADR-044.md)가 범위 밖으로 둔 `prompts/*`·`resources/*` 클라이언트 기능을 이 스펙과 [ADR-045](../adrs/ADR-045.md)가 다룬다. 서버 구현·구독·알림·sampling/elicitation/roots는 계속 범위 밖이다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다.
 
 ### 요구사항 보존 대응표

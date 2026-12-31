@@ -1,6 +1,6 @@
 # MCP 스키마 검증과 중립 모델 위젯 매칭 작업 기록
 
-- **스펙**: [MCP 스키마 검증과 중립 모델 위젯 매칭 스펙](../../mcp-schema-widget-spec.md)
+- **스펙**: [MCP 스키마 검증과 중립 모델 위젯 매칭 스펙](../../specs/mcp-schema-widget-spec.md)
 - **사용자 승인**: 2026-12-29 `@to-spec` 지시 후 "진행" 승인.
 - **추적**: 요구사항 원문 → 스펙 Implementation Decisions → 아래 작업 → 검증 증거.
 

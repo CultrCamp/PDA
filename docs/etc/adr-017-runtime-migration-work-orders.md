@@ -5,7 +5,7 @@ sessionId: session-261222-181724-1g0b
 # 전체 작업 범위 및 계약
 
 ### Overview & Goals
-커밋 `5a088ca6b63aa5887ad8754ca8ddfd29fa1246a4` (`docs: remove runtime approval gates across product documentation (#76)`)에서 갱신된 **ADR-017**, **SRS v1.3**, **DATA_MODEL**, **SECURITY**, **IA**, **AGENT_SPEC**, **AGENTS.md**, **`vendor/ASSET_MANIFEST.md`**, **`docs/issue-3-policy.md`**에 맞춰 저장소 내 전체 소스코드를 이행한다.
+커밋 `5a088ca6b63aa5887ad8754ca8ddfd29fa1246a4` (`docs: remove runtime approval gates across product documentation (#76)`)에서 갱신된 **ADR-017**, **SRS v1.3**, **DATA_MODEL**, **SECURITY**, **IA**, **AGENT_SPEC**, **AGENTS.md**, **`vendor/ASSET_MANIFEST.md`**, **`docs/etc/issue-3-policy.md`**에 맞춰 저장소 내 전체 소스코드를 이행한다.
 
 본 계획은 **백엔드(Agent A)**와 **프론트엔드(Agent B)**의 물리적 디렉터리 경계를 100% 분리하여, 두 에이전트가 **공유 파일 0개·충돌 0건**으로 동시에 작업할 수 있도록 두 개의 자족적 작업지시서와 고정 API 계약을 정의한다.
 
@@ -15,8 +15,8 @@ sessionId: session-261222-181724-1g0b
 
 | 구분 | 문서 근거 (`5a088ca6`) | 현재 소스코드 격차 | 담당 |
 | --- | --- | --- | --- |
-| 1. 도구 정책·승인 경로 제거 | ADR-017, SRS FR-16/NFR-05, SECURITY, DATA_MODEL, `docs/issue-3-policy.md` | `ToolDefinition.reviewed`, `CONFIRM`, `Approval`, `ApprovalSigner`, `waiting_approval`, `POST /api/v1/tools/calls/{id}/approval`, `approval_token`, `SMART_HOME_WRITE` 일괄 거부 잔존 | Agent A |
-| 2. 도구 DB 스키마 v1/v2 호환 | `docs/issue-3-policy.md`, DATA_MODEL, AGENTS.md | `migrations/0007_tool_policy.sql`의 `schema_version = '1'` CHECK 제약 및 `tool_audit` append-only 제약으로 인해 기존 v1 레코드 보존·확장 마이그레이션(`0015`)과 v1 읽기 호환 필요 | Agent A |
+| 1. 도구 정책·승인 경로 제거 | ADR-017, SRS FR-16/NFR-05, SECURITY, DATA_MODEL, `docs/etc/issue-3-policy.md` | `ToolDefinition.reviewed`, `CONFIRM`, `Approval`, `ApprovalSigner`, `waiting_approval`, `POST /api/v1/tools/calls/{id}/approval`, `approval_token`, `SMART_HOME_WRITE` 일괄 거부 잔존 | Agent A |
+| 2. 도구 DB 스키마 v1/v2 호환 | `docs/etc/issue-3-policy.md`, DATA_MODEL, AGENTS.md | `migrations/0007_tool_policy.sql`의 `schema_version = '1'` CHECK 제약 및 `tool_audit` append-only 제약으로 인해 기존 v1 레코드 보존·확장 마이그레이션(`0015`)과 v1 읽기 호환 필요 | Agent A |
 | 3. 서버·인증·배포 설정 동기화 | SECURITY, ADR-017, AGENTS.md | `auth.py`의 `"Tool DENY and approvals remain enforced."` 경고, `auth_process.py`·`server.py`·`env_config.py`·`deploy/auth.example.json`의 `tool_approval_key_ref`·`ApprovalSigner` 잔존 | Agent A |
 | 4. 캐릭터팩 허용 목록 제거 | `vendor/ASSET_MANIFEST.md`, ADR-017, `0012_character_model_id_format.sql` | 백엔드 `characters.py`의 `ModelId = Literal["hanaka-haru", "iruka"]` 하드코딩(심지어 번들 `baek-sundeok`도 422), 프론트 `CharacterSettings.tsx`의 `<select>` 고정 및 `AvatarStage.tsx`의 번들 외 `hanaka-haru` 강제 폴백 | Agent A (백엔드) + Agent B (프론트엔드) |
 | 5. 성격 경험 성장 승인 게이트 제거 | ADR-017, SRS FR-03 | `PersonalityExperienceContext.approved` 조건(`engine.py`, `model.py`, `chat.py`, `personality_gold_set.json`) 및 `main_agent.py`의 `"approved conversations"` 문구 잔존 | Agent A |
@@ -103,7 +103,7 @@ graph LR
 # Agent A 작업지시서 (백엔드)
 
 ### 역할 및 목표
-당신은 **Agent A (Python 백엔드·DB·배포 설정 전담)**이다. 커밋 `5a088ca6b63aa5887ad8754ca8ddfd29fa1246a4`에 갱신된 ADR-017, SRS v1.3, DATA_MODEL, SECURITY, `docs/issue-3-policy.md`, `vendor/ASSET_MANIFEST.md`에 따라 **모든 Python 백엔드 코드, DB 마이그레이션, 배포 설정, Python 테스트**를 업데이트한다.
+당신은 **Agent A (Python 백엔드·DB·배포 설정 전담)**이다. 커밋 `5a088ca6b63aa5887ad8754ca8ddfd29fa1246a4`에 갱신된 ADR-017, SRS v1.3, DATA_MODEL, SECURITY, `docs/etc/issue-3-policy.md`, `vendor/ASSET_MANIFEST.md`에 따라 **모든 Python 백엔드 코드, DB 마이그레이션, 배포 설정, Python 테스트**를 업데이트한다.
 
 ### 수정 권한 경계 (충돌 방지)
 - **수정 허용 영역**: `packages/security/**`, `packages/persistence/**`, `packages/memory/**`, `packages/agent-runtime/**`, `apps/api/**`, `apps/worker/**`, `migrations/0015_tool_policy_immediate.sql`(신규), `deploy/auth.example.json`, `tests/**`

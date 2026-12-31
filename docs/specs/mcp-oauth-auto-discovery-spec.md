@@ -1,7 +1,7 @@
 # MCP OAuth2 자동 설정과 CIMD 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — MCP HTTP 인증 입력을 전부 optional로 바꾸고 아코디언으로 접으며, 입력하지 않으면 서버가 자동으로 처리한다. 후속 확인으로 OAuth2 설정만 대상으로 하고 Client ID Metadata Documents(CIMD)도 지원한다.
-- **관련**: [FR-11](srs/FR-11.md), [ADR-030](adrs/ADR-030.md), [ADR-031](adrs/ADR-031.md), [ADR-039](adrs/ADR-039.md), [IA](IA.md), [DATA_MODEL](DATA_MODEL.md), [SECURITY](SECURITY.md), [US-22](user_story/US-22.md)
+- **관련**: [FR-11](../srs/FR-11.md), [ADR-030](../adrs/ADR-030.md), [ADR-031](../adrs/ADR-031.md), [ADR-039](../adrs/ADR-039.md), [IA](../IA.md), [DATA_MODEL](../DATA_MODEL.md), [SECURITY](../SECURITY.md), [US-22](../user_story/US-22.md)
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -18,7 +18,7 @@ OAuth2가 아닌 인증 방식(`none`, Bearer, 사용자 Header, 쿼리 파라�
 
 ## User Stories
 
-사용자 스토리는 [US-22 — MCP OAuth2 자동 설정과 CIMD](user_story/US-22.md)에 있다.
+사용자 스토리는 [US-22 — MCP OAuth2 자동 설정과 CIMD](../user_story/US-22.md)에 있다.
 
 ## Implementation Decisions
 
@@ -58,7 +58,7 @@ OAuth2가 아닌 인증 방식(`none`, Bearer, 사용자 Header, 쿼리 파라�
 ## Further Notes
 
 - 2026-12-30 사용자 지시: 처음에는 MCP HTTP 인증 입력 전체를 선택 입력·아코디언으로 요청했고, 후속 확인에서 대상은 OAuth2 설정만이며 CIMD도 지원한다고 확정했다. OAuth2 외 인증 방식의 기존 필수 검증은 유지한다.
-- 구현과 검증 결과는 [ROADMAP](ROADMAP.md)의 2026-12-30 변경 기록에 남긴다.
+- 구현과 검증 결과는 [ROADMAP](../ROADMAP.md)의 2026-12-30 변경 기록에 남긴다.
 - 로컬 문서를 정본으로 하고 GitHub 이슈는 사본으로 관리한다.
 
 ### 요구사항 보존 대응표

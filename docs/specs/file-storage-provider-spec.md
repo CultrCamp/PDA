@@ -1,7 +1,7 @@
 # FileStorageProvider와 영속 파일 저장소 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — 사용자나 모델이 생성·업로드한 파일을 저장하는 영속 Blob 저장소 `FileStorageProvider`를 추가한다. 시스템 파일 I/O뿐 아니라 S3 등 원격 스토리지를 지원하기 위한 결정이며, 설치 YAML과 서버 초기 설정에서 설정한다. 처음 정의할 프로바이더는 `SystemFileIOProvider`와 `S3CompatibleProvider`다. 같은 날 추가 지시: 사용자가 입력한 주소는 무조건 신뢰한다.
-- **관련**: [FR-17](srs/FR-17.md), [FR-24/25/26](srs/FR-24-25-26.md), [ADR-017](adrs/ADR-017.md), [ADR-026](adrs/ADR-026.md), [ADR-041](adrs/ADR-041.md), [US-19](user_story/US-19.md)
+- **관련**: [FR-17](../srs/FR-17.md), [FR-24/25/26](../srs/FR-24-25-26.md), [ADR-017](../adrs/ADR-017.md), [ADR-026](../adrs/ADR-026.md), [ADR-041](../adrs/ADR-041.md), [US-19](../user_story/US-19.md)
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -22,7 +22,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-19 — FileStorageProvider와 첨부 저장 전환](user_story/US-19.md)에 있다.
+사용자 스토리는 [US-19 — FileStorageProvider와 첨부 저장 전환](../user_story/US-19.md)에 있다.
 
 ## Implementation Decisions
 
@@ -52,7 +52,7 @@
   - `path_style`로 virtual-hosted-style과 path-style 주소 방식을 선택한다. S3 호환 서버 호환성을 위해 둘 다 지원한다.
   - 일반 크기 객체는 단일 PUT, 큰 객체는 multipart upload를 쓴다. 완료 전에는 객체가 보이지 않으며 실패·취소 시 multipart를 abort한다. abort 후 남은 파트 정리를 위해 재시도·확인 정책을 둔다.
   - `HeadBucket` 또는 시험 객체 쓰기·읽기·삭제로 버킷 접근과 쓰기 권한을 확인한다. 404는 객체 없음, 403은 접근 거부로 매핑하되, 버킷 나열 권한이 없으면 없는 객체가 403으로 올 수 있음을 소비자 오류 매핑에 반영한다.
-  - 자격 증명은 YAML에 평문으로 저장하되([ADR-026](adrs/ADR-026.md)) API 응답·화면·로그에 다시 노출하지 않는다. `access_key_id`는 편집을 위해 표시할 수 있고 `secret_access_key`는 write-only로 저장 여부만 표시한다.
+  - 자격 증명은 YAML에 평문으로 저장하되([ADR-026](../adrs/ADR-026.md)) API 응답·화면·로그에 다시 노출하지 않는다. `access_key_id`는 편집을 위해 표시할 수 있고 `secret_access_key`는 write-only로 저장 여부만 표시한다.
 
 - **YAML 설정**
   - 설치 YAML 최상위 `file_storage` 섹션 하나로 활성 프로바이더를 정한다. `adapter_type` 값에 따라 해당 어댑터 필드만 허용하고 다른 어댑터 필드는 거부한다.
@@ -90,7 +90,7 @@
   - 초기 설정 검증 오류는 `invalid_file_storage_config`, `file_storage_root_unwritable`, `file_storage_unreachable`, `file_storage_access_denied`, `file_storage_bucket_missing`, `file_storage_timeout` 같은 코드와 필드 위치를 제공하고 비밀값을 포함하지 않는다.
 
 - **문서 정합화**
-  - [ADR-041](adrs/ADR-041.md), [FR-17](srs/FR-17.md), [FR-24/25/26](srs/FR-24-25-26.md), DEPLOYMENT의 YAML 예시·초기 설정 설명, DATA_MODEL의 `attachment_blob`·첨부 저장 설명, README 설정 필드 목록을 구현과 함께 갱신한다. IA·설정 화면 문서는 운영 UI 변경이 없으므로 초기 설정 1단계 설명만 갱신한다.
+  - [ADR-041](../adrs/ADR-041.md), [FR-17](../srs/FR-17.md), [FR-24/25/26](../srs/FR-24-25-26.md), DEPLOYMENT의 YAML 예시·초기 설정 설명, DATA_MODEL의 `attachment_blob`·첨부 저장 설명, README 설정 필드 목록을 구현과 함께 갱신한다. IA·설정 화면 문서는 운영 UI 변경이 없으므로 초기 설정 1단계 설명만 갱신한다.
 
 ## Testing Decisions
 
@@ -127,7 +127,7 @@
 - 2026-12-30 사용자 추가 지시: 사용자가 입력한 주소는 무조건 신뢰한다. 파일 저장소 endpoint에도 예외 없이 적용해 사설·루프백·HTTP 주소를 별도 허용 설정 없이 사용하고, 주소 형식만 검증한다.
 - 2026-12-30 사용자 추가 지시: 기존 PostgreSQL Blob을 설정된 파일 저장소(SystemFileIO 또는 S3 호환)로 마이그레이션하는 스크립트 작성을 범위에 포함한다.
 - 이 스펙은 로컬 문서로 기록하며, `to-spec` 규칙에 따라 GitHub 이슈는 만들지 않았다.
-- 결정은 [ADR-041](adrs/ADR-041.md)에 기록했다.
+- 결정은 [ADR-041](../adrs/ADR-041.md)에 기록했다.
 - S3 multipart 동작과 주소 방식, HeadBucket·GetObject 오류 의미는 Amazon S3 공식 문서(2026-12-30 확인)를 근거로 했다.
 - 기본 루트 `./deploy/.smoke-secrets/files`는 기존 gitignore·소유자 전용 비밀 디렉터리 관례를 따른다. 배포 문서에서 영속 볼륨 마운트와 백업 대상을 명시해야 한다.
 
@@ -135,14 +135,14 @@
 
 | 원문 및 승인 근거 | 보존할 동작·제약 | 변경 후 위치 또는 담당 이슈 | 처리 상태와 변경 승인 근거 | 검증 기준·증거 |
 | --- | --- | --- | --- | --- |
-| 2026-12-30 사용자 지시: 사용자·모델 파일 영속 Blob 저장소 `FileStorageProvider`, `SystemFileIOProvider`·`S3CompatibleProvider`, YAML·초기 설정 지원 | 파일 저장소 계층, 두 프로바이더, YAML·bootstrap 설정 | [FR-24/25/26](srs/FR-24-25-26.md), [FR-17](srs/FR-17.md), [ADR-041](adrs/ADR-041.md), 이 스펙 | 추가: 새 결정 | `tests/test_install_config.py`, `tests/test_bootstrap_setup.py`, `tests/test_file_storage_provider.py` (구현 시) |
-| [FR-17](srs/FR-17.md) MUST (#33): 형식 대조·격리 파싱·동의·TTL·삭제 정리 | 첨부 검증·파싱·동의·TTL·삭제 불변식 | FR-17 유지, 이 스펙의 첨부 저장 전환 | 유지: 저장 위치만 프로바이더로 변경 | 기존 `tests/test_attachments.py`, `tests/test_attachment_api.py` + 첨부 저장 통합 테스트 |
-| [FR-10](srs/FR-10.md) 임시 모드 비영속·종료 시 첨부 정리 | 임시 대화 첨부가 영속 저장소에 남지 않음 | FR-17, 이 스펙 | 유지: 메모리 임시 저장소 유지 | `tests/test_ephemeral.py`, 첨부 저장 통합 테스트 |
-| [ADR-026](adrs/ADR-026.md): 설치용 YAML, 초기 설정, Setup Token, 원자적 `0600` 저장, `.env`·환경변수 금지 | YAML 검증·저장·재기동·비밀 비노출 | FR-24/25/26, ADR-041 | 유지·확장: bootstrap 1단계에 `file_storage` 추가 | `tests/test_bootstrap_setup.py`, `tests/test_setup_api.py` |
-| [ADR-017](adrs/ADR-017.md): 등록·설정·활성화 후 즉시 사용·테스트 | 초기 설정에서 파일 저장소 연결 검사 후 즉시 사용 | FR-24/25/26, ADR-041 | 유지 | bootstrap 검증·완료 테스트 |
+| 2026-12-30 사용자 지시: 사용자·모델 파일 영속 Blob 저장소 `FileStorageProvider`, `SystemFileIOProvider`·`S3CompatibleProvider`, YAML·초기 설정 지원 | 파일 저장소 계층, 두 프로바이더, YAML·bootstrap 설정 | [FR-24/25/26](../srs/FR-24-25-26.md), [FR-17](../srs/FR-17.md), [ADR-041](../adrs/ADR-041.md), 이 스펙 | 추가: 새 결정 | `tests/test_install_config.py`, `tests/test_bootstrap_setup.py`, `tests/test_file_storage_provider.py` (구현 시) |
+| [FR-17](../srs/FR-17.md) MUST (#33): 형식 대조·격리 파싱·동의·TTL·삭제 정리 | 첨부 검증·파싱·동의·TTL·삭제 불변식 | FR-17 유지, 이 스펙의 첨부 저장 전환 | 유지: 저장 위치만 프로바이더로 변경 | 기존 `tests/test_attachments.py`, `tests/test_attachment_api.py` + 첨부 저장 통합 테스트 |
+| [FR-10](../srs/FR-10.md) 임시 모드 비영속·종료 시 첨부 정리 | 임시 대화 첨부가 영속 저장소에 남지 않음 | FR-17, 이 스펙 | 유지: 메모리 임시 저장소 유지 | `tests/test_ephemeral.py`, 첨부 저장 통합 테스트 |
+| [ADR-026](../adrs/ADR-026.md): 설치용 YAML, 초기 설정, Setup Token, 원자적 `0600` 저장, `.env`·환경변수 금지 | YAML 검증·저장·재기동·비밀 비노출 | FR-24/25/26, ADR-041 | 유지·확장: bootstrap 1단계에 `file_storage` 추가 | `tests/test_bootstrap_setup.py`, `tests/test_setup_api.py` |
+| [ADR-017](../adrs/ADR-017.md): 등록·설정·활성화 후 즉시 사용·테스트 | 초기 설정에서 파일 저장소 연결 검사 후 즉시 사용 | FR-24/25/26, ADR-041 | 유지 | bootstrap 검증·완료 테스트 |
 | 2026-12-30 사용자 추가 지시: 사용자가 입력한 주소는 무조건 신뢰한다 | S3 endpoint 주소를 차단·허용 목록 없이 신뢰, 형식만 검증 | FR-24/25/26, ADR-041, 이 스펙 | 추가·변경: SSRF 사설 주소 차단과 `allow_private_network` 설정 제거 | 설치 설정·S3 계약 테스트 |
 | 2026-12-30 사용자 추가 지시: 기존 PostgreSQL Blob을 설정된 파일 저장소로 마이그레이션하는 스크립트 | PostgreSQL `attachment_blob` 암호문을 SystemFileIO 또는 S3 호환 저장소로 이전·검증·재개·역방향 복사 | FR-17, ADR-041, 이 스펙 | 추가 | 마이그레이션 스크립트 테스트 |
-| [NFR-10](srs/NFR.md): 로그·응답 비밀값 비노출 | S3 비밀 키 write-only, 오류·로그 정화 | ADR-041, 이 스펙 | 유지·강화 | 설치 설정·bootstrap·S3 계약 테스트 |
-| [DATA_MODEL](DATA_MODEL.md): 민감 데이터 암호화, 무분별한 Blob 저장 금지 | 첨부 원문은 애플리케이션 암호문으로만 저장 | FR-17, 이 스펙 | 유지: 프로바이더는 암호문만 저장 | 첨부 저장 통합 테스트 |
+| [NFR-10](../srs/NFR.md): 로그·응답 비밀값 비노출 | S3 비밀 키 write-only, 오류·로그 정화 | ADR-041, 이 스펙 | 유지·강화 | 설치 설정·bootstrap·S3 계약 테스트 |
+| [DATA_MODEL](../DATA_MODEL.md): 민감 데이터 암호화, 무분별한 Blob 저장 금지 | 첨부 원문은 애플리케이션 암호문으로만 저장 | FR-17, 이 스펙 | 유지: 프로바이더는 암호문만 저장 | 첨부 저장 통합 테스트 |
 | 기존 첨부 API·제한·응답 형식 | 업로드·조회·다운로드·삭제·목록 계약 유지 | FR-17, 이 스펙 | 유지 | `tests/test_attachment_api.py`, `tests/test_attachment_postgres.py` |
 | 기존 PostgreSQL 첨부 데이터 | 업그레이드 후 읽기·자동 백필·호환 기간 유지 | 이 스펙, ADR-041 | 유지·이전 | 마이그레이션·백필 테스트 |
