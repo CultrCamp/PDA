@@ -50,6 +50,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-044](adrs/ADR-044.md) | MCP 2026-07-28 표준 프로토콜 구현과 레거시 폴백 | FR-11 |
 | [ADR-045](adrs/ADR-045.md) | MCP 프롬프트·리소스 관리와 모델 활용 | FR-06/11/16 |
 | [ADR-046](adrs/ADR-046.md) | PDA 통합 로깅 아키텍처, server.logging 설정 자동 보완 및 양방향 감사 연계 | FR-23, NFR-10 |
+| [ADR-047](adrs/ADR-047.md) | tinyasr 번들 온디바이스 STT Provider와 로컬 VAD | FR-06/13/14/23 |
 
 ## 상태와 번호
 
