@@ -645,6 +645,7 @@ def install_voice(app: FastAPI) -> None:
                         raise HTTPException(401)
                 if (
                     reproof_challenge is None
+                    and binding.via_ticket
                     and binding.binding_level >= 1
                     and binding.session_id is not None
                     and binding.device_id is not None

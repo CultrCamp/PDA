@@ -693,17 +693,16 @@ def test_legacy_transition_to_device_bound_lifecycle(
             )
             assert tool_without_proof.status_code == 401
             assert tool_without_proof.json()["code"] == "device_proof_required"
-            sse_without_ticket = client.get("/api/v1/events/stream?after=0")
-            assert sse_without_ticket.status_code == 401
-            assert sse_without_ticket.json()["code"] == "connection_ticket_required"
-            with (
-                pytest.raises(WebSocketDisconnect),
-                client.websocket_connect(
-                    "wss://testserver/api/v1/events/ws",
-                    headers={"Origin": ORIGIN},
-                ),
-            ):
-                pass
+            # Stream connections from the registered trusted device are
+            # accepted without a connection ticket.
+            with client.stream("GET", "/api/v1/events/stream?after=0") as sse:
+                assert sse.status_code == 200
+                assert next(sse.iter_lines()) == ": keepalive"
+            with client.websocket_connect(
+                "wss://testserver/api/v1/events/ws",
+                headers={"Origin": ORIGIN},
+            ) as socket:
+                assert socket.receive_json() == {"type": "keepalive"}
 
             # Valid Device Proof API use, including a user-activity mutation.
             api_proof = _proof(

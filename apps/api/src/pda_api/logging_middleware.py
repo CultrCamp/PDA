@@ -15,16 +15,25 @@ Structured event ``api.http.request`` fields
 ``error_class``
     Exception class name for an unhandled exception only. The exception
     message and traceback are never copied into the event.
+``auth_session_id``
+    Internal auth session row identifier (UUID) for an authenticated frontend
+    request, attached only when the request passed session authentication.
+``device_id``
+    Internal registered device row identifier (UUID) for a device-bound
+    session; omitted for unbound sessions and unauthenticated requests.
 
 Privacy policy
 --------------
 
 The middleware never logs the raw URL, query string, cookies, request or
 response headers, request or response body, or client IP address, including on
-4xx/5xx responses. The client-supplied ``X-Request-Id`` header is ignored;
-``request_id`` is always generated server-side. Levels are ``info`` for
-2xx/3xx, ``warning`` for 4xx, and ``error`` for 5xx and unhandled exceptions.
-Durations use :class:`pda_logging.timing.MonotonicTimer` (``time.monotonic()``).
+4xx/5xx responses. Session and device identifiers are internal row UUIDs
+recorded by the auth service on the request state; session tokens, CSRF
+tokens, cookies and device proofs are never logged. The client-supplied
+``X-Request-Id`` header is ignored; ``request_id`` is always generated
+server-side. Levels are ``info`` for 2xx/3xx, ``warning`` for 4xx, and ``error``
+for 5xx and unhandled exceptions. Durations use
+:class:`pda_logging.timing.MonotonicTimer` (``time.monotonic()``).
 
 Quiet routes
 ------------
@@ -379,6 +388,29 @@ def _normalize_quiet_level(level: str) -> str:
     return normalized
 
 
+def _identity_value(value: Any) -> str | None:
+    """Return a canonical UUID string for an auth row identifier, else None."""
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, str):
+        try:
+            return str(UUID(value))
+        except ValueError:
+            return None
+    return None
+
+
+def _auth_identity(scope: Scope) -> tuple[str | None, str | None]:
+    """Read the auth session/device row identifiers stored on the request state."""
+    state = scope.get("state")
+    if not isinstance(state, dict):
+        return None, None
+    return (
+        _identity_value(state.get("auth_session_id")),
+        _identity_value(state.get("auth_device_id")),
+    )
+
+
 def _emit_request_event(
     *,
     method: str,
@@ -389,6 +421,8 @@ def _emit_request_event(
     outcome: str,
     reason: str | None,
     error_class: str | None = None,
+    session_id: str | None = None,
+    device_id: str | None = None,
 ) -> None:
     fields: dict[str, Any] = {
         "method": method,
@@ -397,6 +431,10 @@ def _emit_request_event(
     }
     if error_class is not None:
         fields["error_class"] = error_class
+    if session_id is not None:
+        fields["auth_session_id"] = session_id
+    if device_id is not None:
+        fields["device_id"] = device_id
     try:
         emit(
             _COMPONENT,
@@ -461,6 +499,7 @@ class RequestLoggingMiddleware:
                 error_class, reason = classify_exception(exc)
                 final_status = status_code if status_code is not None else 500
                 route = _route_template(scope)
+                session_id, device_id = _auth_identity(scope)
                 _emit_request_event(
                     method=method,
                     route=route,
@@ -470,6 +509,8 @@ class RequestLoggingMiddleware:
                     outcome="failed",
                     reason=reason,
                     error_class=error_class,
+                    session_id=session_id,
+                    device_id=device_id,
                 )
                 _record_http_metric(method, route, "failed", duration_ms)
                 raise
@@ -480,6 +521,7 @@ class RequestLoggingMiddleware:
             level, outcome, reason = _classify_status(final_status)
             if level == "info" and final_status < 400 and route in self.quiet_routes:
                 level = self.quiet_level
+            session_id, device_id = _auth_identity(scope)
             _emit_request_event(
                 method=method,
                 route=route,
@@ -488,6 +530,8 @@ class RequestLoggingMiddleware:
                 level=level,
                 outcome=outcome,
                 reason=reason,
+                session_id=session_id,
+                device_id=device_id,
             )
             _record_http_metric(method, route, outcome, duration_ms)
 
