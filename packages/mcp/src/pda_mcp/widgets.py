@@ -9,6 +9,24 @@ Every path uses a ``SandboxedEnvironment`` with autoescape and
 ``StrictUndefined``, bounded template/data/render sizes, bounded loop
 iterations, a wall-clock timeout, and an ``nh3`` allow-list sanitizer. Widgets
 are read-only; no script, form, event handler, or external resource survives.
+
+Render failures emit ``widget.render.failed`` diagnostics with one of seven
+stages (:class:`WidgetRenderStage`): ``lookup`` (widget/integration lookup),
+``mode_check`` (render path and payload contract), ``data`` (data
+preparation), ``validate`` (schema/size/depth checks), ``render`` (template
+execution), ``sanitize`` (HTML sanitization), and ``persist`` (post-render
+storage/notification hook). Safe granular reason codes include
+``widget_not_found``, ``widget_lookup_failed``, ``widget_id_required``,
+``widget_mode_mismatch``, ``widget_template_required``,
+``widget_source_required``, ``widget_payload_not_allowed``,
+``widget_data_missing``, ``widget_data_invalid``, ``widget_data_too_large``,
+``widget_data_too_deep``, ``widget_source_invalid``, ``widget_source_too_large``,
+``widget_source_too_deep``, ``template_required``, ``template_too_large``,
+``template_invalid``, ``template_unsafe``, ``render_syntax_error``,
+``render_template_error``, ``render_timeout``, ``render_loop_limit``,
+``render_too_large``, ``render_failed``, ``sanitize_failed``, and
+``persist_failed``. Diagnostics never include template source, raw widget
+data, unsanitized HTML, user input, or raw external exception strings.
 """
 
 from __future__ import annotations
@@ -25,7 +43,9 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures import wait as wait_futures
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -37,6 +57,8 @@ from jinja2.sandbox import SandboxedEnvironment, SecurityError
 from jinja2.visitor import NodeTransformer, NodeVisitor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from pda_logging import LogLevel, get_logger
+from pda_logging.timing import MonotonicTimer
 from pda_mcp.model import (
     IntegrationRepository,
     WidgetMode,
@@ -119,12 +141,164 @@ _ALLOWED_ATTRIBUTES: dict[str, set[str]] = {
 }
 
 
-class WidgetRenderError(ValueError):
-    """A widget request failed validation, rendering, or sanitization."""
+class WidgetRenderStage(StrEnum):
+    """The seven diagnostic stages of a widget render attempt."""
 
-    def __init__(self, code: str) -> None:
+    LOOKUP = "lookup"
+    MODE_CHECK = "mode_check"
+    DATA = "data"
+    VALIDATE = "validate"
+    RENDER = "render"
+    SANITIZE = "sanitize"
+    PERSIST = "persist"
+
+
+_WIDGET_LOGGER = get_logger("widget")
+_WIDGET_RENDER_FAILED_EVENT = "widget.render.failed"
+_WIDGET_RENDER_ACTIVE: ContextVar[bool] = ContextVar(
+    "pda_mcp_widget_render_active",
+    default=False,
+)
+_SAFE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_SAFE_WIDGET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_SAFE_TEMPLATE_HASH_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
+_TEMPLATE_HASH_LOG_CHARS = 12
+
+
+class WidgetRenderError(ValueError):
+    """A widget request failed validation, rendering, or sanitization.
+
+    ``code`` remains the existing stable exception code. ``stage`` and
+    ``reason`` carry optional diagnostic context for ``widget.render.failed``
+    structured logs without changing the exception contract.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        stage: WidgetRenderStage | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
+        self.stage = stage
+        self.reason = reason or code
+
+
+def _annotate_failure(
+    exc: WidgetRenderError,
+    stage: WidgetRenderStage,
+    reason: str | None = None,
+) -> WidgetRenderError:
+    if exc.stage is None:
+        exc.stage = stage
+    if reason is not None and exc.reason == exc.code:
+        exc.reason = reason
+    return exc
+
+
+def _safe_reason(value: str | None) -> str:
+    if isinstance(value, str) and _SAFE_REASON_RE.match(value):
+        return value
+    return "render_failed"
+
+
+def _safe_widget_id(widget_id: str | None, *, is_generated: bool) -> str:
+    if widget_id is not None and _SAFE_WIDGET_ID_RE.match(widget_id):
+        return widget_id
+    if is_generated:
+        return "generated"
+    return "none"
+
+
+def _safe_template_hash(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or not _SAFE_TEMPLATE_HASH_RE.match(candidate):
+        return None
+    return candidate[:_TEMPLATE_HASH_LOG_CHARS]
+
+
+def _unexpected_reason(stage: WidgetRenderStage) -> str:
+    if stage is WidgetRenderStage.LOOKUP:
+        return "widget_lookup_failed"
+    if stage is WidgetRenderStage.SANITIZE:
+        return "sanitize_failed"
+    if stage is WidgetRenderStage.PERSIST:
+        return "persist_failed"
+    return "render_failed"
+
+
+def _emit_widget_render_failed(
+    *,
+    stage: WidgetRenderStage,
+    reason: str,
+    duration_ms: int,
+    mode: str,
+    widget_id: str | None,
+    is_generated: bool,
+    widget_version: int | None = None,
+    template_hash: str | None = None,
+) -> None:
+    safe_duration = max(0, int(duration_ms))
+    safe_reason = _safe_reason(reason)
+    fields: dict[str, object] = {
+        "stage": stage.value,
+        "widget_id": _safe_widget_id(widget_id, is_generated=is_generated),
+        "is_generated": is_generated,
+        "mode": mode if mode in {"template", "guideline", "generated"} else "unknown",
+        "reason": safe_reason,
+        "duration_ms": safe_duration,
+    }
+    if (
+        widget_version is not None
+        and isinstance(widget_version, int)
+        and not isinstance(widget_version, bool)
+        and widget_version >= 0
+    ):
+        fields["widget_version"] = widget_version
+    safe_hash = _safe_template_hash(template_hash)
+    if safe_hash is not None:
+        fields["template_hash"] = safe_hash
+    _WIDGET_LOGGER.emit(
+        _WIDGET_RENDER_FAILED_EVENT,
+        level=LogLevel.WARNING,
+        message="widget render failed",
+        outcome="failed",
+        reason=safe_reason,
+        duration_ms=safe_duration,
+        fields=fields,
+    )
+
+
+@dataclass(slots=True)
+class _WidgetRenderDiagnostics:
+    mode: str
+    widget_id: str | None
+    is_generated: bool
+    stage: WidgetRenderStage = WidgetRenderStage.LOOKUP
+    widget_version: int | None = None
+    template_hash: str | None = None
+
+    def emit_failure(
+        self,
+        *,
+        stage: WidgetRenderStage | None,
+        reason: str,
+        duration_ms: int,
+    ) -> None:
+        _emit_widget_render_failed(
+            stage=stage or self.stage,
+            reason=reason,
+            duration_ms=duration_ms,
+            mode=self.mode,
+            widget_id=self.widget_id,
+            is_generated=self.is_generated,
+            widget_version=self.widget_version,
+            template_hash=self.template_hash,
+        )
 
 
 class WidgetRequest(BaseModel):
@@ -1279,14 +1453,44 @@ def _render_jinja(
     loop_limit: int,
 ) -> str:
     if not isinstance(template, str) or not template.strip():
-        raise WidgetRenderError("template_required")
+        raise WidgetRenderError(
+            "template_required",
+            stage=WidgetRenderStage.VALIDATE,
+            reason="template_required",
+        )
     if len(template.encode("utf-8")) > _MAX_TEMPLATE_BYTES:
-        raise WidgetRenderError("template_too_large")
-    _validate_data(data)
+        raise WidgetRenderError(
+            "template_too_large",
+            stage=WidgetRenderStage.VALIDATE,
+            reason="template_too_large",
+        )
+    try:
+        _validate_data(data)
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.DATA
+            if exc.code == "widget_data_invalid"
+            else WidgetRenderStage.VALIDATE,
+        )
+        raise
     budget = _LoopBudget(loop_limit, time.monotonic() + timeout)
-    wrapped = _wrap(data, budget)
+    try:
+        wrapped = _wrap(data, budget)
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.DATA
+            if exc.code == "widget_data_invalid"
+            else WidgetRenderStage.VALIDATE,
+        )
+        raise
     if not isinstance(wrapped, _TrackedDict):
-        raise WidgetRenderError("widget_data_invalid")
+        raise WidgetRenderError(
+            "widget_data_invalid",
+            stage=WidgetRenderStage.DATA,
+            reason="widget_data_invalid",
+        )
     context = {key: wrapped._data[key] for key in wrapped._data}
     env = _environment(budget)
 
@@ -1295,11 +1499,32 @@ def _render_jinja(
         try:
             compiled = env.from_string(template)
         except TemplateSyntaxError as exc:
-            raise WidgetRenderError("template_invalid") from exc
+            raise WidgetRenderError(
+                "template_invalid",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_syntax_error",
+            ) from exc
         except SecurityError as exc:
-            raise WidgetRenderError("template_unsafe") from exc
+            raise WidgetRenderError(
+                "template_unsafe",
+                stage=WidgetRenderStage.RENDER,
+                reason="template_unsafe",
+            ) from exc
         budget.check_deadline()
-        rendered = compiled.render(context)
+        try:
+            rendered = compiled.render(context)
+        except SecurityError as exc:
+            raise WidgetRenderError(
+                "render_failed",
+                stage=WidgetRenderStage.RENDER,
+                reason="template_unsafe",
+            ) from exc
+        except TemplateError as exc:
+            raise WidgetRenderError(
+                "render_failed",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_template_error",
+            ) from exc
         budget.check_deadline()
         return rendered
 
@@ -1313,23 +1538,70 @@ def _render_jinja(
         budget.cancel()
         future.cancel()
         wait_futures([future], timeout=_CANCEL_GRACE_SECONDS)
-        raise WidgetRenderError("render_timeout") from exc
-    except WidgetRenderError:
+        raise WidgetRenderError(
+            "render_timeout",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_timeout",
+        ) from exc
+    except WidgetRenderError as exc:
+        _annotate_failure(exc, WidgetRenderStage.RENDER)
         raise
-    except (SecurityError, TemplateError, TypeError, ValueError, KeyError) as exc:
-        raise WidgetRenderError("render_failed") from exc
+    except SecurityError as exc:
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.RENDER,
+            reason="template_unsafe",
+        ) from exc
+    except TemplateError as exc:
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_template_error",
+        ) from exc
+    except (TypeError, ValueError, KeyError) as exc:
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_failed",
+        ) from exc
     except Exception as exc:
-        raise WidgetRenderError("render_failed") from exc
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_failed",
+        ) from exc
     finally:
         if timed_out and not future.done():
             executor.shutdown(wait=False, cancel_futures=True)
         else:
             executor.shutdown(wait=True, cancel_futures=True)
     if not isinstance(rendered, str):
-        raise WidgetRenderError("render_failed")
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_failed",
+        )
     if len(rendered.encode("utf-8")) > MAX_RENDER_BYTES:
-        raise WidgetRenderError("render_too_large")
-    return sanitize_html(rendered)
+        raise WidgetRenderError(
+            "render_too_large",
+            stage=WidgetRenderStage.RENDER,
+            reason="render_too_large",
+        )
+    try:
+        return sanitize_html(rendered)
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.SANITIZE,
+            "render_too_large" if exc.code == "render_too_large" else "sanitize_failed",
+        )
+        raise
+    except Exception as exc:
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.SANITIZE,
+            reason="sanitize_failed",
+        ) from exc
 
 
 def render_template(
@@ -1340,7 +1612,20 @@ def render_template(
     loop_limit: int = MAX_LOOP_ITERATIONS,
 ) -> str:
     """Render one Jinja2 template under sandbox and resource limits."""
-    return _render_jinja(template, data, timeout=timeout, loop_limit=loop_limit)
+    timer = MonotonicTimer()
+    try:
+        return _render_jinja(template, data, timeout=timeout, loop_limit=loop_limit)
+    except WidgetRenderError as exc:
+        if not _WIDGET_RENDER_ACTIVE.get():
+            _emit_widget_render_failed(
+                stage=exc.stage or WidgetRenderStage.RENDER,
+                reason=exc.reason or exc.code,
+                duration_ms=timer.elapsed_ms(),
+                mode="generated",
+                widget_id=None,
+                is_generated=True,
+            )
+        raise
 
 
 class _TextBlock(BaseModel):
@@ -1437,22 +1722,60 @@ def _escape(value: str) -> str:
     return html_lib.escape(value, quote=True)
 
 
-def render_declarative(
+def _render_declarative(
     source: Mapping[str, object],
     data: Mapping[str, object],
 ) -> str:
-    """Render model-produced declarative widget JSON with the trusted renderer."""
     if not isinstance(source, dict):
-        raise WidgetRenderError("widget_source_invalid")
-    _validate_data(data)
-    _check_depth(source)
-    if _json_bytes(source) > MAX_SOURCE_BYTES:
-        raise WidgetRenderError("widget_source_too_large")
-    resolved = _resolve_refs(source, data)
+        raise WidgetRenderError(
+            "widget_source_invalid",
+            stage=WidgetRenderStage.VALIDATE,
+            reason="widget_source_invalid",
+        )
+    try:
+        _validate_data(data)
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.DATA
+            if exc.code == "widget_data_invalid"
+            else WidgetRenderStage.VALIDATE,
+        )
+        raise
+    try:
+        _check_depth(source)
+    except WidgetRenderError as exc:
+        _annotate_failure(exc, WidgetRenderStage.VALIDATE, "widget_source_too_deep")
+        raise
+    try:
+        source_bytes = _json_bytes(source)
+    except WidgetRenderError as exc:
+        _annotate_failure(exc, WidgetRenderStage.VALIDATE, "widget_source_invalid")
+        raise
+    if source_bytes > MAX_SOURCE_BYTES:
+        raise WidgetRenderError(
+            "widget_source_too_large",
+            stage=WidgetRenderStage.VALIDATE,
+            reason="widget_source_too_large",
+        )
+    try:
+        resolved = _resolve_refs(source, data)
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.DATA
+            if exc.code == "widget_data_missing"
+            else WidgetRenderStage.VALIDATE,
+        )
+        raise
     try:
         widget = _DeclarativeWidget.model_validate(resolved)
     except ValidationError as exc:
-        raise WidgetRenderError("widget_source_invalid") from exc
+        raise WidgetRenderError(
+            "widget_source_invalid",
+            stage=WidgetRenderStage.VALIDATE,
+            reason="widget_source_invalid",
+        ) from exc
     parts: list[str] = ['<section class="pda-widget" data-widget-mode="guideline">']
     if widget.title:
         parts.append(
@@ -1490,7 +1813,11 @@ def render_declarative(
             columns = len(block.columns)
             for row in block.rows:
                 if len(row) != columns:
-                    raise WidgetRenderError("widget_source_invalid")
+                    raise WidgetRenderError(
+                        "widget_source_invalid",
+                        stage=WidgetRenderStage.VALIDATE,
+                        reason="widget_source_invalid",
+                    )
             header = "".join(f"<th>{_escape(column)}</th>" for column in block.columns)
             body = "".join(
                 "<tr>" + "".join(f"<td>{_escape(cell)}</td>" for cell in row) + "</tr>"
@@ -1501,7 +1828,42 @@ def render_declarative(
                 f"<tbody>{body}</tbody></table>"
             )
     parts.append("</section>")
-    return sanitize_html("".join(parts))
+    try:
+        return sanitize_html("".join(parts))
+    except WidgetRenderError as exc:
+        _annotate_failure(
+            exc,
+            WidgetRenderStage.SANITIZE,
+            "render_too_large" if exc.code == "render_too_large" else "sanitize_failed",
+        )
+        raise
+    except Exception as exc:
+        raise WidgetRenderError(
+            "render_failed",
+            stage=WidgetRenderStage.SANITIZE,
+            reason="sanitize_failed",
+        ) from exc
+
+
+def render_declarative(
+    source: Mapping[str, object],
+    data: Mapping[str, object],
+) -> str:
+    """Render model-produced declarative widget JSON with the trusted renderer."""
+    timer = MonotonicTimer()
+    try:
+        return _render_declarative(source, data)
+    except WidgetRenderError as exc:
+        if not _WIDGET_RENDER_ACTIVE.get():
+            _emit_widget_render_failed(
+                stage=exc.stage or WidgetRenderStage.VALIDATE,
+                reason=exc.reason or exc.code,
+                duration_ms=timer.elapsed_ms(),
+                mode="guideline",
+                widget_id=None,
+                is_generated=False,
+            )
+        raise
 
 
 class WidgetEngine:
@@ -1534,25 +1896,80 @@ class WidgetEngine:
         return None
 
     async def render(self, owner_id: UUID, request: WidgetRequest) -> RenderedWidget:
-        if request.mode == "template":
-            return await self._render_registered(owner_id, request)
-        if request.mode == "guideline":
-            return await self._render_guideline(owner_id, request)
-        return await self._render_generated(request)
+        diagnostics = _WidgetRenderDiagnostics(
+            mode=request.mode,
+            widget_id=request.widget_id,
+            is_generated=request.mode == "generated",
+        )
+        timer = MonotonicTimer()
+        token = _WIDGET_RENDER_ACTIVE.set(True)
+        try:
+            if request.mode == "template":
+                return await self._render_registered(owner_id, request, diagnostics)
+            if request.mode == "guideline":
+                return await self._render_guideline(owner_id, request, diagnostics)
+            return await self._render_generated(request, diagnostics)
+        except WidgetRenderError as exc:
+            diagnostics.emit_failure(
+                stage=exc.stage,
+                reason=exc.reason or exc.code,
+                duration_ms=timer.elapsed_ms(),
+            )
+            raise
+        except Exception:
+            diagnostics.emit_failure(
+                stage=diagnostics.stage,
+                reason=_unexpected_reason(diagnostics.stage),
+                duration_ms=timer.elapsed_ms(),
+            )
+            raise
+        finally:
+            _WIDGET_RENDER_ACTIVE.reset(token)
 
     async def _render_registered(
-        self, owner_id: UUID, request: WidgetRequest
+        self,
+        owner_id: UUID,
+        request: WidgetRequest,
+        diagnostics: _WidgetRenderDiagnostics,
     ) -> RenderedWidget:
+        diagnostics.stage = WidgetRenderStage.LOOKUP
         if not request.widget_id:
-            raise WidgetRenderError("widget_id_required")
+            raise WidgetRenderError(
+                "widget_id_required",
+                stage=WidgetRenderStage.LOOKUP,
+                reason="widget_id_required",
+            )
         if request.template is not None or request.source is not None:
-            raise WidgetRenderError("widget_payload_not_allowed")
+            raise WidgetRenderError(
+                "widget_payload_not_allowed",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_payload_not_allowed",
+            )
         found = await self._find_widget(owner_id, request.widget_id)
         if found is None:
-            raise WidgetRenderError("widget_not_found")
+            raise WidgetRenderError(
+                "widget_not_found",
+                stage=WidgetRenderStage.LOOKUP,
+                reason="widget_not_found",
+            )
         spec, _integration = found
-        if spec.mode is not WidgetMode.TEMPLATE or not spec.template:
-            raise WidgetRenderError("widget_mode_mismatch")
+        diagnostics.widget_id = spec.widget_id
+        diagnostics.widget_version = spec.version
+        diagnostics.stage = WidgetRenderStage.MODE_CHECK
+        if spec.mode is not WidgetMode.TEMPLATE:
+            raise WidgetRenderError(
+                "widget_mode_mismatch",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_mode_mismatch",
+            )
+        if not spec.template:
+            raise WidgetRenderError(
+                "widget_mode_mismatch",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_template_required",
+            )
+        diagnostics.template_hash = spec.template_hash or template_hash(spec.template)
+        diagnostics.stage = WidgetRenderStage.DATA
         html = await self._render_jinja_async(spec.template, request.data)
         return RenderedWidget(
             widget_id=spec.widget_id,
@@ -1565,23 +1982,59 @@ class WidgetEngine:
         )
 
     async def _render_guideline(
-        self, owner_id: UUID, request: WidgetRequest
+        self,
+        owner_id: UUID,
+        request: WidgetRequest,
+        diagnostics: _WidgetRenderDiagnostics,
     ) -> RenderedWidget:
+        diagnostics.stage = WidgetRenderStage.MODE_CHECK
         if request.source is None:
-            raise WidgetRenderError("widget_source_required")
+            raise WidgetRenderError(
+                "widget_source_required",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_source_required",
+            )
         if request.template is not None:
-            raise WidgetRenderError("widget_payload_not_allowed")
+            raise WidgetRenderError(
+                "widget_payload_not_allowed",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_payload_not_allowed",
+            )
         guideline: str | None = None
         version = 1
         if request.widget_id is not None:
+            diagnostics.stage = WidgetRenderStage.LOOKUP
             found = await self._find_widget(owner_id, request.widget_id)
             if found is None:
-                raise WidgetRenderError("widget_not_found")
+                raise WidgetRenderError(
+                    "widget_not_found",
+                    stage=WidgetRenderStage.LOOKUP,
+                    reason="widget_not_found",
+                )
             spec, _integration = found
-            if spec.mode is not WidgetMode.GUIDELINE or not spec.guideline:
-                raise WidgetRenderError("widget_mode_mismatch")
+            diagnostics.widget_id = spec.widget_id
+            diagnostics.widget_version = spec.version
+            diagnostics.template_hash = spec.template_hash or None
+            diagnostics.stage = WidgetRenderStage.MODE_CHECK
+            if spec.mode is not WidgetMode.GUIDELINE:
+                raise WidgetRenderError(
+                    "widget_mode_mismatch",
+                    stage=WidgetRenderStage.MODE_CHECK,
+                    reason="widget_mode_mismatch",
+                )
+            if not spec.guideline:
+                raise WidgetRenderError(
+                    "widget_mode_mismatch",
+                    stage=WidgetRenderStage.MODE_CHECK,
+                    reason="widget_source_required",
+                )
             guideline = spec.guideline
             version = spec.version
+        try:
+            diagnostics.template_hash = canonical_hash(request.source)
+        except Exception:  # noqa: BLE001 - diagnostic metadata is best effort
+            diagnostics.template_hash = None
+        diagnostics.stage = WidgetRenderStage.DATA
         html = await self._render_declarative_async(request.source, request.data)
         return RenderedWidget(
             widget_id=request.widget_id,
@@ -1594,11 +2047,26 @@ class WidgetEngine:
             data=dict(request.data),
         )
 
-    async def _render_generated(self, request: WidgetRequest) -> RenderedWidget:
+    async def _render_generated(
+        self,
+        request: WidgetRequest,
+        diagnostics: _WidgetRenderDiagnostics,
+    ) -> RenderedWidget:
+        diagnostics.stage = WidgetRenderStage.MODE_CHECK
         if request.template is None:
-            raise WidgetRenderError("widget_template_required")
+            raise WidgetRenderError(
+                "widget_template_required",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_template_required",
+            )
         if request.widget_id is not None or request.source is not None:
-            raise WidgetRenderError("widget_payload_not_allowed")
+            raise WidgetRenderError(
+                "widget_payload_not_allowed",
+                stage=WidgetRenderStage.MODE_CHECK,
+                reason="widget_payload_not_allowed",
+            )
+        diagnostics.template_hash = template_hash(request.template)
+        diagnostics.stage = WidgetRenderStage.DATA
         html = await self._render_jinja_async(request.template, request.data)
         return RenderedWidget(
             widget_id=None,
@@ -1625,11 +2093,19 @@ class WidgetEngine:
                 timeout=self.timeout_seconds + 0.1,
             )
         except TimeoutError as exc:
-            raise WidgetRenderError("render_timeout") from exc
+            raise WidgetRenderError(
+                "render_timeout",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_timeout",
+            ) from exc
         except WidgetRenderError:
             raise
         except Exception as exc:
-            raise WidgetRenderError("render_failed") from exc
+            raise WidgetRenderError(
+                "render_failed",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_failed",
+            ) from exc
 
     async def _render_declarative_async(
         self, source: Mapping[str, object], data: Mapping[str, object]
@@ -1640,11 +2116,19 @@ class WidgetEngine:
                 timeout=self.timeout_seconds,
             )
         except TimeoutError as exc:
-            raise WidgetRenderError("render_timeout") from exc
+            raise WidgetRenderError(
+                "render_timeout",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_timeout",
+            ) from exc
         except WidgetRenderError:
             raise
         except Exception as exc:
-            raise WidgetRenderError("render_failed") from exc
+            raise WidgetRenderError(
+                "render_failed",
+                stage=WidgetRenderStage.RENDER,
+                reason="render_failed",
+            ) from exc
 
 
 class WidgetRenderArguments(ToolArguments):
@@ -1702,7 +2186,21 @@ def build_widget_render_tool(
                 raise TimeoutError("Widget render timed out") from exc
             raise
         if on_rendered is not None:
-            on_rendered(rendered)
+            persist_timer = MonotonicTimer()
+            try:
+                on_rendered(rendered)
+            except Exception:
+                _emit_widget_render_failed(
+                    stage=WidgetRenderStage.PERSIST,
+                    reason="persist_failed",
+                    duration_ms=persist_timer.elapsed_ms(),
+                    mode=rendered.mode,
+                    widget_id=rendered.widget_id,
+                    is_generated=rendered.mode == "generated",
+                    widget_version=rendered.version,
+                    template_hash=rendered.template_hash,
+                )
+                raise
         if compact:
             return {
                 "widget_id": rendered.widget_id,
@@ -1752,6 +2250,7 @@ __all__ = [
     "WidgetEngine",
     "WidgetRenderArguments",
     "WidgetRenderError",
+    "WidgetRenderStage",
     "WidgetRequest",
     "build_widget_render_tool",
     "render_declarative",
