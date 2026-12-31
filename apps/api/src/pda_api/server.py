@@ -1290,6 +1290,36 @@ def _configure_server_logging(config: ServerEnvConfig) -> None:
     configure_logging(_logging_runtime_config(config))
 
 
+# Third-party loggers that stay at their default threshold unless explicitly
+# raised. Bootstrap mode needs all of them to observe setup/startup failures.
+_BOOTSTRAP_THIRD_PARTY_LOGGERS: tuple[str, ...] = ("aiosqlite", "httpx", "uvicorn")
+
+
+def _bootstrap_logging_runtime_config() -> LoggingRuntimeConfig:
+    """Forcibly enable all logging while the server is in first-boot setup.
+
+    ``config.yaml`` does not exist yet, so bootstrap cannot read logging
+    settings from it. Trace level, debug, trace-level allowlisted third-party
+    loggers, console output and disabled sampling make every setup event
+    observable without a file writer.
+    """
+    return LoggingRuntimeConfig(
+        level="trace",
+        debug=True,
+        third_party_levels={
+            name: "trace" for name in _BOOTSTRAP_THIRD_PARTY_LOGGERS
+        },
+        format="console",
+        file=None,
+        sampling="off",
+    )
+
+
+def _configure_bootstrap_logging() -> None:
+    """Install the forced bootstrap logging runtime until config.yaml exists."""
+    configure_logging(_bootstrap_logging_runtime_config())
+
+
 def _handle_boot_config_error(exc: InstallConfigError, path: Path) -> None:
     """Map a boot loader error to first-boot setup or a clean process exit."""
     if exc.code == "config_missing":
@@ -1323,6 +1353,7 @@ def create_server_app_from_config() -> FastAPI:
         _handle_boot_config_error(exc, yaml_path)
         install = None
     if install is None:
+        _configure_bootstrap_logging()
         bootstrap_app = create_bootstrap_setup_app(config_path=yaml_path)
         bootstrap_app.user_middleware.append(Middleware(RequestLoggingMiddleware))
         return bootstrap_app
@@ -1341,6 +1372,7 @@ def _run_bootstrap_setup(
     bind_host: str | None = None,
 ) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
+    _configure_bootstrap_logging()
     saved = False
     server_holder: dict[str, uvicorn.Server] = {}
 

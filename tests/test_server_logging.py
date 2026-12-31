@@ -5,22 +5,25 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from fastapi import FastAPI
 
 from pda_api import server as server_module
+from pda_api.setup_token import announce_setup_token
 from pda_logging import (
+    TRACE_LEVEL_NUM,
     LoggingRuntimeConfig,
     LogLevel,
     SafeFormatter,
     shutdown_logging,
 )
 from pda_persistence.env_config import ServerEnvConfig
-from pda_persistence.install_config import InstallConfig
+from pda_persistence.install_config import InstallConfig, write_install_config
 
 POSIX_ONLY = pytest.mark.skipif(
     os.name != "posix",
@@ -69,6 +72,157 @@ def _install_config(
         server=ServerEnvConfig.model_validate(server_data),
         providers=(),
     )
+
+
+def test_bootstrap_logging_runtime_config_forcibly_enables_all_logging() -> None:
+    config = server_module._bootstrap_logging_runtime_config()
+
+    assert isinstance(config, LoggingRuntimeConfig)
+    assert config.level == LogLevel.TRACE
+    assert config.debug is True
+    assert config.sampling == "off"
+    assert config.file is None
+    assert config.format == "console"
+    assert config.third_party_levels == {
+        "aiosqlite": LogLevel.TRACE,
+        "httpx": LogLevel.TRACE,
+        "uvicorn": LogLevel.TRACE,
+    }
+
+
+def test_bootstrap_logging_keeps_redaction_and_setup_token_stdout_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server_module._configure_bootstrap_logging()
+
+    logging.getLogger("pda_test").warning("api_key=SYNTH_BOOTSTRAP_SECRET")
+    announce_setup_token("SYNTH_BOOTSTRAP_TOKEN")
+    assert shutdown_logging(timeout=2.0) is True
+
+    captured = capsys.readouterr()
+    assert "SYNTH_BOOTSTRAP_SECRET" not in captured.err
+    assert "<redacted>" in captured.err
+    assert "setup_token=SYNTH_BOOTSTRAP_TOKEN" in captured.out
+    assert "SYNTH_BOOTSTRAP_TOKEN" not in captured.err
+
+
+def test_create_server_app_from_config_switches_bootstrap_logging_to_config_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    target = tmp_path / "logs" / "server.log"
+    bootstrap_app = FastAPI()
+    monkeypatch.setattr(
+        server_module, "resolve_config_path", lambda explicit=None: config_path
+    )
+    monkeypatch.setattr(
+        server_module, "create_bootstrap_setup_app", lambda **kwargs: bootstrap_app
+    )
+
+    assert server_module.create_server_app_from_config() is bootstrap_app
+
+    root = logging.getLogger()
+    assert root.level == TRACE_LEVEL_NUM
+    assert len(root.handlers) == 1
+    for name in ("aiosqlite", "httpx", "uvicorn"):
+        assert logging.getLogger(name).level == TRACE_LEVEL_NUM, name
+
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                    "origin": "https://localhost:9444",
+                    "logging": {"level": "warning", "file": str(target)},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        server_module, "create_server_app", lambda *args, **kwargs: object()
+    )
+
+    assert server_module.create_server_app_from_config() is not None
+
+    assert root.level == logging.WARNING
+    assert logging.getLogger("aiosqlite").level == logging.WARNING
+    assert logging.getLogger("httpx").level == logging.NOTSET
+    assert logging.getLogger("uvicorn").level == logging.NOTSET
+    assert len(root.handlers) == 1
+    assert isinstance(root.handlers[0].formatter, SafeFormatter)
+
+    logging.getLogger("pda_test").warning("configured-marker")
+    logging.getLogger("pda_test").debug("trace-marker")
+    assert shutdown_logging(timeout=2.0) is True
+    content = target.read_text(encoding="utf-8")
+    assert content.count("configured-marker") == 1
+    assert "trace-marker" not in content
+
+
+def test_main_replaces_bootstrap_logging_with_config_yaml_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    target = tmp_path / "logs" / "server.log"
+    install = _install_config({"level": "warning", "file": str(target)})
+    monkeypatch.setattr(
+        server_module, "resolve_config_path", lambda explicit=None: config_path
+    )
+    monkeypatch.setattr(
+        server_module,
+        "_ensure_localhost_cert",
+        lambda _directory: (tmp_path / "key.pem", tmp_path / "cert.pem"),
+    )
+    bootstrap_levels: list[int] = []
+
+    def fake_bootstrap_app(
+        *, config_path: Path, on_saved: Callable[[], None] | None = None
+    ) -> FastAPI:
+        bootstrap_levels.append(logging.getLogger().level)
+        write_install_config(config_path, install)
+        if on_saved is not None:
+            on_saved()
+        return FastAPI()
+
+    monkeypatch.setattr(
+        server_module, "create_bootstrap_setup_app", fake_bootstrap_app
+    )
+
+    class FakeServer:
+        def __init__(self, config: Any) -> None:
+            self.config = config
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(server_module.uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(
+        server_module, "create_server_app", lambda *args, **kwargs: object()
+    )
+    run_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        server_module.uvicorn,
+        "run",
+        lambda *args, **kwargs: run_calls.append(kwargs),
+    )
+
+    server_module.main(["--config", str(config_path)])
+
+    assert bootstrap_levels == [TRACE_LEVEL_NUM]
+    assert len(run_calls) == 1
+    root = logging.getLogger()
+    assert root.level == logging.WARNING
+    assert logging.getLogger("aiosqlite").level == logging.WARNING
+    assert logging.getLogger("httpx").level == logging.NOTSET
+    assert len(root.handlers) == 1
+
+    logging.getLogger("pda_test").warning("main-configured-marker")
+    assert shutdown_logging(timeout=2.0) is True
+    assert "main-configured-marker" in target.read_text(encoding="utf-8")
 
 
 def test_legacy_logging_shims_are_removed() -> None:
