@@ -24,6 +24,7 @@ from fido2.webauthn import (
 from pydantic import BaseModel, ConfigDict, PositiveInt, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_logging.logging_audit import AuditRecord
 from pda_persistence.auth import (
     Audit,
     AuthState,
@@ -34,6 +35,14 @@ from pda_persistence.auth import (
     Credential,
     Recovery,
     Session,
+)
+from pda_security.audit_bridge import (
+    AUTH_POLICY_VERSION,
+    AuditBridgeResult,
+    AuthAuditBridge,
+    auth_audit_record,
+    emit_audit_write_failed,
+    normalize_trace_id,
 )
 
 COOKIE = "__Host-pda-session"
@@ -115,9 +124,18 @@ class AuthSettings(BaseModel):
 
 
 class AuthService:
-    def __init__(self, settings: AuthSettings, store: AuthStore | None) -> None:
+    def __init__(
+        self,
+        settings: AuthSettings,
+        store: AuthStore | None,
+        *,
+        audit_bridge: AuthAuditBridge | None = None,
+    ) -> None:
         self.settings = settings
         self.store = store
+        self.audit_bridge = (
+            audit_bridge if audit_bridge is not None else AuthAuditBridge()
+        )
         self.server = Fido2Server(
             PublicKeyCredentialRpEntity(
                 id=urlsplit(settings.origin).hostname, name="PDA"
@@ -237,20 +255,69 @@ class AuthService:
             error_code=error_code,
         )
 
+    def _bridge_audit_record(
+        self, audit: Audit, request: Request | WebSocket
+    ) -> AuditRecord:
+        actor_scope = f"owner:{audit.actor_id}" if audit.actor_id else "anonymous"
+        return auth_audit_record(
+            action=audit.event,
+            actor_scope=actor_scope,
+            object_ref=audit.target_id or "auth:request",
+            outcome=audit.outcome,
+            reason=audit.error_code,
+            trace_id=str(audit.trace_id),
+            request_id=normalize_trace_id(
+                getattr(request.state, "request_id", None)
+            ),
+            policy_version=AUTH_POLICY_VERSION,
+            metadata={"status_code": audit.status_code},
+        )
+
+    def _record_auth_audit(
+        self,
+        tx: AuthTransaction,
+        audit: Audit,
+        request: Request | WebSocket,
+        *,
+        denied: bool,
+    ) -> AuditBridgeResult:
+        record = self._bridge_audit_record(audit, request)
+
+        def write(_record: AuditRecord) -> str:
+            tx.audit.append(audit)
+            return record.event_id
+
+        return self.audit_bridge.record_in_transaction(
+            record, write=write, denied=denied
+        )
+
+    def _emit_committed_audits(self, records: list[AuditRecord]) -> None:
+        for record in records:
+            self.audit_bridge.emit_committed(record)
+
     async def record_rejection(
         self, request: Request | WebSocket, action: str, failure: HTTPException
     ) -> None:
+        committed: list[AuditRecord] = []
         try:
             async with self.transaction() as tx:
-                tx.audit.append(
-                    self.audit_record(tx.state, request, action, time.time(), failure)
+                audit = self.audit_record(
+                    tx.state, request, action, time.time(), failure
                 )
+                result = self._record_auth_audit(
+                    tx, audit, request, denied=True
+                )
+                if result.committed:
+                    committed.append(result.record)
         except AuthUnavailable:
             # The request is already denied. Preserve that denial if durable
             # auditing is down, and emit only bounded, nonsecret metadata.
             logger.warning(
                 "auth_rejection_audit_unavailable status=%s", failure.status_code
             )
+            emit_audit_write_failed(domain="auth", action=action, denied=True)
+            return
+        self._emit_committed_audits(committed)
 
     async def authorize(
         self,
@@ -270,47 +337,65 @@ class AuthService:
             raise
         failure = None
         owner_id = None
-        async with self.transaction() as tx:
-            now = time.time()
-            context = self.audit_context(tx.state, request, now)
-            try:
-                if tx.state.owner_id is None:
-                    raise HTTPException(401)
-                if self.settings.mode == "disabled":
-                    if not revalidate and purpose == "api":
-                        self.rate(
-                            tx.state,
-                            f"api:disabled:{tx.state.owner_id}",
-                            now,
-                            limit=self.settings.api_limit,
-                            window=self.settings.api_window,
-                        )
-                else:
-                    session = self.session(tx.state, request, now)
-                    if session.recovery:
+        action_name = (
+            "disabled_access"
+            if self.settings.mode == "disabled"
+            else "session_access"
+        )
+        pending_audits: list[AuditRecord] = []
+        try:
+            async with self.transaction() as tx:
+                now = time.time()
+                context = self.audit_context(tx.state, request, now)
+                try:
+                    if tx.state.owner_id is None:
                         raise HTTPException(401)
-                    if mutation and not isinstance(request, WebSocket):
-                        self.csrf(session, request)
-                    if not revalidate:
-                        session.seen = now
-                owner_id = tx.state.owner_id
-            except HTTPException as exc:
-                failure = exc
-            if failure is not None or (
-                not revalidate and self.settings.mode == "disabled"
-            ):
-                tx.audit.append(
-                    self.audit_record(
+                    if self.settings.mode == "disabled":
+                        if not revalidate and purpose == "api":
+                            self.rate(
+                                tx.state,
+                                f"api:disabled:{tx.state.owner_id}",
+                                now,
+                                limit=self.settings.api_limit,
+                                window=self.settings.api_window,
+                            )
+                    else:
+                        session = self.session(tx.state, request, now)
+                        if session.recovery:
+                            raise HTTPException(401)
+                        if mutation and not isinstance(request, WebSocket):
+                            self.csrf(session, request)
+                        if not revalidate:
+                            session.seen = now
+                    owner_id = tx.state.owner_id
+                except HTTPException as exc:
+                    failure = exc
+                if failure is not None or (
+                    not revalidate and self.settings.mode == "disabled"
+                ):
+                    audit = self.audit_record(
                         tx.state,
                         request,
-                        "disabled_access"
-                        if self.settings.mode == "disabled"
-                        else "session_access",
+                        action_name,
                         now,
                         failure,
                         context=context,
                     )
+                    audit_result = self._record_auth_audit(
+                        tx, audit, request, denied=failure is not None
+                    )
+                    if audit_result.committed:
+                        pending_audits.append(audit_result.record)
+                    elif failure is None:
+                        raise AuthUnavailable
+        except AuthUnavailable:
+            if failure is not None:
+                emit_audit_write_failed(
+                    domain="auth", action=action_name, denied=True
                 )
+                raise failure from None
+            raise
+        self._emit_committed_audits(pending_audits)
         if failure:
             raise failure
         if owner_id is None:
@@ -495,25 +580,38 @@ def install_auth(
             raise failure
         result = {}
         failure = None
-        async with service.transaction() as tx:
-            now = time.time()
-            context = service.audit_context(tx.state, request, now)
-            try:
-                service.rate(tx.state, "auth", now, record=False)
-                result = dispatch(service, tx, action, body, request, response, now)
-            except HTTPException as exc:
-                failure = exc
-            except (ValueError, KeyError, TypeError) as exc:
-                failure = AuthFailure(401, "invalid_credential")
-                del exc
-            if failure is not None and failure.status_code != 429:
-                service.rate(tx.state, "auth", now)
-            tx.audit.append(
-                service.audit_record(
+        pending_audits: list[AuditRecord] = []
+        try:
+            async with service.transaction() as tx:
+                now = time.time()
+                context = service.audit_context(tx.state, request, now)
+                try:
+                    service.rate(tx.state, "auth", now, record=False)
+                    result = dispatch(service, tx, action, body, request, response, now)
+                except HTTPException as exc:
+                    failure = exc
+                except (ValueError, KeyError, TypeError) as exc:
+                    failure = AuthFailure(401, "invalid_credential")
+                    del exc
+                if failure is not None and failure.status_code != 429:
+                    service.rate(tx.state, "auth", now)
+                audit = service.audit_record(
                     tx.state, request, action, now, failure, body=body, context=context
                 )
-            )
-            service.prune(tx.state, now)
+                audit_result = service._record_auth_audit(
+                    tx, audit, request, denied=failure is not None
+                )
+                if audit_result.committed:
+                    pending_audits.append(audit_result.record)
+                elif failure is None:
+                    raise AuthUnavailable
+                service.prune(tx.state, now)
+        except AuthUnavailable:
+            if failure is not None:
+                emit_audit_write_failed(domain="auth", action=action, denied=True)
+                raise failure from None
+            raise
+        service._emit_committed_audits(pending_audits)
         if failure:
             raise failure
         return result
