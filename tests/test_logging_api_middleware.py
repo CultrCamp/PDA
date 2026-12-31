@@ -420,7 +420,7 @@ def test_configure_logging_enables_api_http_request_events(
             "postgres_username": "owner",
         }
     )
-    server_module._configure_logging(debug=False)
+    server_module._configure_logging(debug=True)
     app = create_server_app(config, config_path=Path("config.yaml"))
 
     async def request() -> int:
@@ -435,6 +435,7 @@ def test_configure_logging_enables_api_http_request_events(
     output = capsys.readouterr().err
     assert "api.http.request" in output
     assert "route=/health/live" in output
+    assert " DEBUG api api.http.request " in output
     assert "SYNTH_SECRET_QUERY" not in output
 
 
@@ -497,7 +498,11 @@ def test_run_bootstrap_setup_installs_request_logging_and_disables_uvicorn_log_c
 
 
 def test_create_server_app_preserves_trace_header_and_matches_event_trace() -> None:
-    sink, stream = _configure()
+    stream = io.StringIO()
+    sink = MemoryCaptureSink()
+    configure_logging(
+        LoggingRuntimeConfig(level="debug", stream=stream, extra_sinks=(sink,))
+    )
     config = ServerEnvConfig.model_validate(
         {
             "postgres_host": "db.example.test",
@@ -524,6 +529,7 @@ def test_create_server_app_preserves_trace_header_and_matches_event_trace() -> N
     assert event.fields["route"] == "/health/live"
     assert event.fields["method"] == "GET"
     assert event.fields["status_code"] == 200
+    assert event.level.value == "debug"
     assert event.trace is not None
     assert event.trace["trace_id"] == trace_header
     _assert_no_secret_markers(event.to_json() + stream.getvalue())

@@ -7,7 +7,6 @@ import ipaddress
 import logging
 import logging.handlers
 import os
-import re
 import secrets
 import time
 from collections.abc import AsyncGenerator
@@ -62,6 +61,9 @@ from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_logging import LoggingRuntimeConfig, configure_logging
+from pda_logging.runtime import (
+    install_websocket_keepalive_filter as _install_websocket_keepalive_filter,
+)
 from pda_mail.client import MailService
 from pda_mail.service import MailAccountService
 from pda_mail.sidechannel import SidechannelMailDispatcher
@@ -1217,40 +1219,7 @@ def _ensure_localhost_cert(cert_dir: Path) -> tuple[Path, Path]:
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _QUIET_LOGGERS = ("aiosqlite",)
 _TRACE_LOG_LEVEL = 5
-_WEBSOCKET_KEEPALIVE_LOGGER = "uvicorn.error"
-_WEBSOCKET_CONTROL_FRAME = re.compile(r"^[<>] (?:PING|PONG)\b")
-_WEBSOCKET_KEEPALIVE_FRAME = re.compile(
-    r"""^[<>] (?:TEXT|BINARY|CONT)\b.*["']type["']\s*:\s*["']keepalive["']"""
-)
-_WEBSOCKET_KEEPALIVE_STATUS = re.compile(r"\bkeepalive (?:ping|pong)\b")
 _log_file_handler: logging.FileHandler | None = None
-
-
-def _is_websocket_keepalive_or_ping_pong(message: str) -> bool:
-    return bool(
-        _WEBSOCKET_CONTROL_FRAME.match(message)
-        or _WEBSOCKET_KEEPALIVE_FRAME.match(message)
-        or _WEBSOCKET_KEEPALIVE_STATUS.search(message)
-    )
-
-
-class _WebSocketKeepaliveFilter(logging.Filter):
-    """Lower keepalive and ping/pong frame logs below DEBUG (TRACE)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno != logging.DEBUG:
-            return True
-        if not _is_websocket_keepalive_or_ping_pong(record.getMessage()):
-            return True
-        record.levelno = _TRACE_LOG_LEVEL
-        record.levelname = "TRACE"
-        return record.levelno >= logging.getLogger(record.name).getEffectiveLevel()
-
-
-def _install_websocket_keepalive_filter() -> None:
-    logger = logging.getLogger(_WEBSOCKET_KEEPALIVE_LOGGER)
-    if not any(isinstance(item, _WebSocketKeepaliveFilter) for item in logger.filters):
-        logger.addFilter(_WebSocketKeepaliveFilter())
 
 
 def _restrict_log_permissions(path: Path, mode: int) -> None:
@@ -1331,6 +1300,14 @@ def _configure_logging(
     log_max_bytes: int = DEFAULT_LOG_MAX_BYTES,
     log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
 ) -> None:
+    """Configure the server logging runtime with noise suppression.
+
+    ``aiosqlite`` stays at ``warning`` and above, and WebSocket keepalive /
+    ping / pong frame logs on ``uvicorn.error`` are demoted to ``trace`` so
+    they are hidden at ``info`` and ``debug`` but remain observable when the
+    logger threshold is explicitly lowered to ``trace``.
+    """
+
     global _log_file_handler
     level = logging.DEBUG if debug else logging.INFO
     logging.addLevelName(_TRACE_LOG_LEVEL, "TRACE")

@@ -26,6 +26,15 @@ response headers, request or response body, or client IP address, including on
 2xx/3xx, ``warning`` for 4xx, and ``error`` for 5xx and unhandled exceptions.
 Durations use :class:`pda_logging.timing.MonotonicTimer` (``time.monotonic()``).
 
+Quiet routes
+------------
+
+Successful (2xx/3xx) requests to readiness and repetitive status-polling route
+templates listed in :data:`DEFAULT_QUIET_ROUTES` (or the middleware's
+``quiet_routes`` argument) are demoted from ``info`` to ``debug`` by default,
+or ``trace`` when ``quiet_level="trace"``. 4xx/5xx responses, denials and
+unhandled exceptions are never demoted: they keep ``warning``/``error``.
+
 Uvicorn access log policy
 -------------------------
 
@@ -44,7 +53,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from typing import Any, Self
 from uuid import UUID
@@ -63,6 +72,7 @@ from pda_logging.redaction import classify_exception
 from pda_logging.timing import MonotonicTimer
 
 __all__ = [
+    "DEFAULT_QUIET_ROUTES",
     "RequestLoggingMiddleware",
     "isolate_uvicorn_loggers",
     "restore_uvicorn_loggers",
@@ -71,6 +81,21 @@ __all__ = [
 _COMPONENT = "api"
 _EVENT = "api.http.request"
 _UNMATCHED_ROUTE = "<unmatched>"
+DEFAULT_QUIET_ROUTES: frozenset[str] = frozenset(
+    {
+        # Real PDA liveness/readiness probes (apps/api/src/pda_api/main.py).
+        "/health/live",
+        "/health/ready",
+        # Standard Kubernetes/container probe aliases.
+        "/healthz",
+        "/readyz",
+        # Unauthenticated startup/status polling used by the web shell.
+        "/api/v1/setup/status",
+        "/api/v1/setup/bootstrap/status",
+        "/api/v1/auth/status",
+    }
+)
+_QUIET_LEVELS = frozenset({"debug", "trace"})
 _SAFE_METHODS = frozenset(
     {
         "CONNECT",
@@ -224,6 +249,37 @@ def _classify_status(status_code: int) -> tuple[str, str, str | None]:
     return "error", "failed", reason
 
 
+def _normalize_quiet_routes(
+    quiet_routes: Iterable[str] | None,
+) -> frozenset[str]:
+    if quiet_routes is None:
+        return DEFAULT_QUIET_ROUTES
+    if isinstance(quiet_routes, (str, bytes)):
+        raise TypeError("quiet_routes must be an iterable of route templates")
+    normalized: set[str] = set()
+    for route in quiet_routes:
+        if (
+            not isinstance(route, str)
+            or not route.startswith("/")
+            or len(route) > 512
+            or any(character.isspace() for character in route)
+        ):
+            raise ValueError(
+                "quiet_routes entries must be route templates starting with '/'"
+            )
+        normalized.add(route)
+    return frozenset(normalized)
+
+
+def _normalize_quiet_level(level: str) -> str:
+    if not isinstance(level, str):
+        raise TypeError("quiet_level must be 'debug' or 'trace'")
+    normalized = level.strip().lower()
+    if normalized not in _QUIET_LEVELS:
+        raise ValueError("quiet_level must be 'debug' or 'trace'")
+    return normalized
+
+
 def _emit_request_event(
     *,
     method: str,
@@ -263,11 +319,22 @@ class RequestLoggingMiddleware:
     Non-HTTP scopes (WebSocket, lifespan) pass through untouched, so streaming
     bodies and WebSocket traffic pay no buffering cost. The event is emitted
     after the response completes using the matched route template recorded on
-    the ASGI scope by the router.
+    the ASGI scope by the router. Successful requests to ``quiet_routes``
+    (readiness and repetitive status polling) are demoted from ``info`` to
+    ``quiet_level`` (``debug`` by default, or ``trace``); 4xx/5xx responses
+    keep ``warning``/``error`` regardless of the route.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        quiet_routes: Iterable[str] | None = None,
+        *,
+        quiet_level: str = "debug",
+    ) -> None:
         self.app = app
+        self.quiet_routes = _normalize_quiet_routes(quiet_routes)
+        self.quiet_level = _normalize_quiet_level(quiet_level)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -308,10 +375,13 @@ class RequestLoggingMiddleware:
 
             duration_ms = timer.stop()
             final_status = status_code if status_code is not None else 500
+            route = _route_template(scope)
             level, outcome, reason = _classify_status(final_status)
+            if level == "info" and final_status < 400 and route in self.quiet_routes:
+                level = self.quiet_level
             _emit_request_event(
                 method=method,
-                route=_route_template(scope),
+                route=route,
                 status_code=final_status,
                 duration_ms=duration_ms,
                 level=level,

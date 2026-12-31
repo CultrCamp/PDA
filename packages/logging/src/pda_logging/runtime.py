@@ -9,6 +9,10 @@ and ``pda_logging.redaction``). It owns the process-wide logging runtime:
   handlers, and isolates the ``uvicorn``, ``uvicorn.error`` and
   ``uvicorn.access`` loggers so their events propagate through the same
   envelope/formatter without duplicate output.
+* Noise suppression: ``aiosqlite`` defaults to ``warning`` and above, and
+  WebSocket keepalive / ping / pong frame records on ``uvicorn.error`` are
+  demoted to ``trace`` so they are hidden at ``info``/``debug`` but still
+  observable when ``trace`` is explicitly enabled.
 * :func:`shutdown_logging` drains bounded asynchronous writers within a
   timeout, closes file handles and removes the installed root handler.
 * :func:`emit` and :func:`emit_once` build :class:`EventEnvelope` events,
@@ -38,6 +42,7 @@ import math
 import os
 import queue
 import random
+import re
 import sys
 import threading
 import time
@@ -82,10 +87,13 @@ __all__ = [
     "LoggingRuntime",
     "LoggingRuntimeConfig",
     "SafeSink",
+    "WebSocketKeepaliveFilter",
     "configure_logging",
     "emit",
     "emit_once",
     "get_logger",
+    "install_websocket_keepalive_filter",
+    "is_websocket_keepalive_or_ping_pong",
     "shutdown_logging",
 ]
 
@@ -113,7 +121,58 @@ _SAMPLING_OFF = "off"
 _SINK_FAILED_REASON = "logging_sink_failed"
 _DEFAULT_AIOSQLITE_LEVEL = LogLevel.WARNING
 _UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_WEBSOCKET_KEEPALIVE_LOGGER = "uvicorn.error"
+_WEBSOCKET_CONTROL_FRAME = re.compile(r"^[<>] (?:PING|PONG)\b")
+_WEBSOCKET_KEEPALIVE_FRAME = re.compile(
+    r"""^[<>] (?:TEXT|BINARY|CONT)\b.*["']type["']\s*:\s*["']keepalive["']"""
+)
+_WEBSOCKET_KEEPALIVE_STATUS = re.compile(r"\bkeepalive (?:ping|pong)\b")
 _SENTINEL = object()
+
+
+def is_websocket_keepalive_or_ping_pong(message: str) -> bool:
+    """Return whether ``message`` is a WebSocket keepalive or ping/pong log."""
+
+    return bool(
+        _WEBSOCKET_CONTROL_FRAME.match(message)
+        or _WEBSOCKET_KEEPALIVE_FRAME.match(message)
+        or _WEBSOCKET_KEEPALIVE_STATUS.search(message)
+    )
+
+
+class WebSocketKeepaliveFilter(logging.Filter):
+    """Demote WebSocket keepalive and ping/pong frame logs to ``trace``.
+
+    ``uvicorn.error`` logs every keepalive and ping/pong frame at ``debug`` or
+    ``info``. Those records are lowered to ``trace`` so they never appear at
+    ``info`` or ``debug``; they remain observable when the logger threshold is
+    explicitly set to ``trace``. Records at ``warning`` and above are left
+    untouched so real handshake or transport failures are never suppressed.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= WARNING_LEVEL_NUM:
+            return True
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - never break logging on bad args
+            return True
+        if not is_websocket_keepalive_or_ping_pong(message):
+            return True
+        record.levelno = TRACE_LEVEL_NUM
+        record.levelname = "TRACE"
+        return (
+            record.levelno
+            >= logging.getLogger(record.name).getEffectiveLevel()
+        )
+
+
+def install_websocket_keepalive_filter() -> None:
+    """Install the keepalive demotion filter on ``uvicorn.error`` once."""
+
+    logger = logging.getLogger(_WEBSOCKET_KEEPALIVE_LOGGER)
+    if not any(isinstance(item, WebSocketKeepaliveFilter) for item in logger.filters):
+        logger.addFilter(WebSocketKeepaliveFilter())
 
 
 class LogSink(Protocol):
@@ -945,11 +1004,18 @@ def _isolate_uvicorn(config: LoggingRuntimeConfig) -> None:
             logger.setLevel(_LEVEL_NUMBERS[override])
         else:
             logger.setLevel(logging.NOTSET)
+        if name == _WEBSOCKET_KEEPALIVE_LOGGER:
+            install_websocket_keepalive_filter()
 
 
 def _reset_managed_loggers() -> None:
     for name in _MANAGED_LOGGERS:
         logging.getLogger(name).setLevel(logging.NOTSET)
+    for name in _MANAGED_LOGGERS | {_WEBSOCKET_KEEPALIVE_LOGGER}:
+        logger = logging.getLogger(name)
+        for item in list(logger.filters):
+            if isinstance(item, WebSocketKeepaliveFilter):
+                logger.removeFilter(item)
     _MANAGED_LOGGERS.clear()
     root = logging.getLogger()
     root.setLevel(logging.WARNING)
