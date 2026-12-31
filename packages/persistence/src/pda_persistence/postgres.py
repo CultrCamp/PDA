@@ -30,6 +30,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from pda_attachments import ParsedAttachment
+from pda_logging import LogLevel, get_logger
+from pda_logging.redaction import classify_exception
+from pda_logging.timing import MonotonicTimer
 from pda_persistence.attachments import (
     PostgresAttachmentStore,
     attach_to_message,
@@ -223,6 +226,66 @@ def _conversation_select():
 
 
 logger = logging.getLogger(__name__)
+_RETENTION_LOGGER = get_logger("retention")
+
+
+def _emit_retention_cleanup(
+    *,
+    stage: str,
+    event: str,
+    outcome: str,
+    reason: str,
+    duration_ms: int,
+    processed_count: int,
+    deleted_count: int,
+    deletion_scope: dict[str, int],
+) -> None:
+    """Emit one safe structured TTL/retention cleanup event (LOG-33).
+
+    Only aggregate counts, allow-listed stage/outcome/reason codes and a
+    monotonic duration are recorded. Deleted content, paths and record or
+    conversation identifiers are never included; trace context is suppressed
+    so no tracking identifiers are attached. Cleanup is local-store only:
+    events never claim external provider or immediate all-backup deletion and
+    ``external_deletion_guaranteed`` is always ``False``.
+    """
+
+    safe_duration = max(0, int(duration_ms))
+    fields: dict[str, object] = {
+        "stage": stage,
+        "processed_count": max(0, int(processed_count)),
+        "deleted_count": max(0, int(deleted_count)),
+        "deletion_scope": {
+            key: max(0, int(value)) for key, value in deletion_scope.items()
+        },
+        "outcome": outcome,
+        "reason": reason,
+        "duration_ms": safe_duration,
+        "external_deletion_guaranteed": False,
+    }
+    if outcome == "ok":
+        level = LogLevel.INFO
+    elif outcome == "partial":
+        level = LogLevel.WARNING
+    else:
+        level = LogLevel.ERROR
+    try:
+        _RETENTION_LOGGER.emit(
+            event,
+            level=level,
+            message=(
+                "retention cleanup finished"
+                if event == "retention.cleanup.finished"
+                else "retention cleanup failed"
+            ),
+            outcome=outcome,
+            reason=reason,
+            duration_ms=safe_duration,
+            fields=fields,
+            trace={},
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break cleanup
+        return
 
 
 async def _invalidate_connection(connection: AsyncConnection) -> None:
@@ -2165,6 +2228,58 @@ class PostgresChat:
             )
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
+        """Emit safe retention cleanup telemetry around TTL cleanup.
+
+        Events record only aggregate counts, allow-listed stage/outcome/reason
+        codes and a monotonic duration. Deleted content, paths and record or
+        conversation identifiers are never included, and events never claim
+        external provider or immediate all-backup deletion
+        (``external_deletion_guaranteed`` is always ``False``).
+        """
+        timer = MonotonicTimer()
+        try:
+            result = await self._cleanup_expired(owner_id, now)
+        except Exception as error:
+            _, reason = classify_exception(error)
+            _emit_retention_cleanup(
+                stage="chat_ttl",
+                event="retention.cleanup.failed",
+                outcome="failed",
+                reason=reason,
+                duration_ms=timer.stop(),
+                processed_count=0,
+                deleted_count=0,
+                deletion_scope={
+                    "messages": 0,
+                    "conversations": 0,
+                    "outbox_events": 0,
+                    "attachments": 0,
+                },
+            )
+            raise
+        deletion_scope = {
+            "messages": result.messages_expired,
+            "conversations": result.conversations_archived,
+            "outbox_events": result.outbox_events_pruned,
+            "attachments": result.attachments_expired,
+        }
+        _emit_retention_cleanup(
+            stage="chat_ttl",
+            event="retention.cleanup.finished",
+            outcome="ok",
+            reason="completed",
+            duration_ms=timer.stop(),
+            processed_count=sum(deletion_scope.values()),
+            deleted_count=(
+                result.messages_expired
+                + result.outbox_events_pruned
+                + result.attachments_expired
+            ),
+            deletion_scope=deletion_scope,
+        )
+        return result
+
+    async def _cleanup_expired(self, owner_id: UUID, now: datetime) -> CleanupResult:
         """Expire originals past TTL, mark provenance, prune outbox text, archive stale conversations."""
         async with self._connection() as session, session.begin():
             policy = (

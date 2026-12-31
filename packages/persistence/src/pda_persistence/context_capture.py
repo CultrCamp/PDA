@@ -32,6 +32,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from pda_logging import LogLevel, get_logger
+from pda_logging.redaction import classify_exception
+from pda_logging.timing import MonotonicTimer
 from pda_persistence.capture_limits import (
     DEFAULT_CAPTURE_STEP_MAX_BYTES,
     DEFAULT_CAPTURE_TOTAL_MAX_BYTES,
@@ -60,6 +63,66 @@ from pda_providers.capture import (
 
 _BINDING_PREFIX = b"context-capture:"
 RETENTION_BATCH_SIZE = 1000
+_RETENTION_LOGGER = get_logger("retention")
+
+
+def _emit_retention_cleanup(
+    *,
+    stage: str,
+    event: str,
+    outcome: str,
+    reason: str,
+    duration_ms: int,
+    processed_count: int,
+    deleted_count: int,
+    deletion_scope: dict[str, int],
+) -> None:
+    """Emit one safe structured TTL/retention cleanup event (LOG-33).
+
+    Only aggregate counts, allow-listed stage/outcome/reason codes and a
+    monotonic duration are recorded. Deleted content, paths and record or
+    conversation identifiers are never included; trace context is suppressed
+    so no tracking identifiers are attached. Cleanup is local-store only:
+    events never claim external provider or immediate all-backup deletion and
+    ``external_deletion_guaranteed`` is always ``False``.
+    """
+
+    safe_duration = max(0, int(duration_ms))
+    fields: dict[str, object] = {
+        "stage": stage,
+        "processed_count": max(0, int(processed_count)),
+        "deleted_count": max(0, int(deleted_count)),
+        "deletion_scope": {
+            key: max(0, int(value)) for key, value in deletion_scope.items()
+        },
+        "outcome": outcome,
+        "reason": reason,
+        "duration_ms": safe_duration,
+        "external_deletion_guaranteed": False,
+    }
+    if outcome == "ok":
+        level = LogLevel.INFO
+    elif outcome == "partial":
+        level = LogLevel.WARNING
+    else:
+        level = LogLevel.ERROR
+    try:
+        _RETENTION_LOGGER.emit(
+            event,
+            level=level,
+            message=(
+                "retention cleanup finished"
+                if event == "retention.cleanup.finished"
+                else "retention cleanup failed"
+            ),
+            outcome=outcome,
+            reason=reason,
+            duration_ms=safe_duration,
+            fields=fields,
+            trace={},
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break cleanup
+        return
 
 
 def _canonical_body_text(body: object) -> str:
@@ -685,31 +748,67 @@ class PostgresContextCapture:
         return CaptureDeleteResultView(deleted_count=deleted_count)
 
     async def cleanup_expired(self, owner_id: UUID, now: datetime) -> int:
-        current = await self.get_settings(owner_id)
-        cutoff = now - timedelta(days=current.retention_days)
-        async with self._connection() as session, session.begin():
-            rows = (
-                (
-                    await session.execute(
-                        update(context_capture)
-                        .where(
-                            context_capture.c.owner_id == owner_id,
-                            context_capture.c.deleted_at.is_(None),
-                            context_capture.c.started_at <= cutoff,
+        """Emit safe retention cleanup telemetry around capture TTL cleanup.
+
+        Events record only aggregate counts, allow-listed stage/outcome/reason
+        codes and a monotonic duration. Deleted content, paths and record or
+        conversation identifiers are never included, and events never claim
+        external provider or immediate all-backup deletion
+        (``external_deletion_guaranteed`` is always ``False``).
+        """
+        timer = MonotonicTimer()
+        try:
+            current = await self.get_settings(owner_id)
+            cutoff = now - timedelta(days=current.retention_days)
+            async with self._connection() as session, session.begin():
+                rows = (
+                    (
+                        await session.execute(
+                            update(context_capture)
+                            .where(
+                                context_capture.c.owner_id == owner_id,
+                                context_capture.c.deleted_at.is_(None),
+                                context_capture.c.started_at <= cutoff,
+                            )
+                            .values(
+                                deleted_at=now,
+                                components_cipher=b"",
+                                recalled_memory_ids=[],
+                            )
+                            .returning(
+                                context_capture.c.id, context_capture.c.character_id
+                            )
                         )
-                        .values(
-                            deleted_at=now,
-                            components_cipher=b"",
-                            recalled_memory_ids=[],
-                        )
-                        .returning(context_capture.c.id, context_capture.c.character_id)
                     )
+                    .mappings()
+                    .all()
                 )
-                .mappings()
-                .all()
+                await _write_capture_tombstones(session, rows, now)
+                deleted_count = len(rows)
+        except Exception as error:
+            _, reason = classify_exception(error)
+            _emit_retention_cleanup(
+                stage="context_capture_ttl",
+                event="retention.cleanup.failed",
+                outcome="failed",
+                reason=reason,
+                duration_ms=timer.stop(),
+                processed_count=0,
+                deleted_count=0,
+                deletion_scope={"captures": 0},
             )
-            await _write_capture_tombstones(session, rows, now)
-            return len(rows)
+            raise
+        _emit_retention_cleanup(
+            stage="context_capture_ttl",
+            event="retention.cleanup.finished",
+            outcome="ok",
+            reason="completed",
+            duration_ms=timer.stop(),
+            processed_count=deleted_count,
+            deleted_count=deleted_count,
+            deletion_scope={"captures": deleted_count},
+        )
+        return deleted_count
 
     @staticmethod
     def _base_step_values(step: CaptureStepRecord) -> dict[str, object]:
