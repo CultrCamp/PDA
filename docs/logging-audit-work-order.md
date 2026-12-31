@@ -1,6 +1,6 @@
 # 로깅·감사 보완 작업지시서
 
-> **통합 공지 (2026-12-31):** 2026-12-31 사용자 지시에 따라 이 작업지시서의 #269~#277 요구사항은 2026-12-31 승인된 [PDA 로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md)과 [ADR-046](adrs/ADR-046.md)로 통합되었으며, 새 통합 스펙과 통합 이슈·하위 이슈의 대상 마일스톤은 `v1.0.0`이다. 통합 이슈는 [#492 PDA 로깅 시스템 전면 개선 (통합 이슈)](https://github.com/CultrCamp/PDA/issues/492)이며, 하위 이슈 `LOG-01`~`LOG-44`가 `v1.0.0`·`ready-for-agent`로 게시되어 있다. 다만 기존 게시 이슈 #269~#277은 `AGENTS.md` §1.2에 따라 임의로 수정하지 않고 기존 `v1.1.0` 마일스톤을 유지한다. 통합 범위에는 운영 로그와 `logging_audit`의 양방향 연결이 포함된다. 이 문서 본문의 #269~#277 요구사항은 모두 유지되며, 통합된 요구사항과 검증은 스펙과 ADR-046에서 추적한다.
+> **통합 공지 (2026-12-31):** 2026-12-31 사용자 지시에 따라 이 작업지시서의 #269~#277 요구사항은 2026-12-31 승인된 [PDA 로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md)과 [ADR-046](adrs/ADR-046.md)로 통합되었으며, 새 통합 스펙과 통합 이슈·하위 이슈의 대상 마일스톤은 `v1.0.0`이다. 통합 이슈는 [#492 PDA 로깅 시스템 전면 개선 (통합 이슈)](https://github.com/CultrCamp/PDA/issues/492)이며, 하위 이슈 `LOG-01`~`LOG-44`가 `v1.0.0`·`ready-for-agent`로 게시되어 있다. 다만 기존 게시 이슈 #269~#277은 `AGENTS.md` §1.2에 따라 임의로 수정하지 않고 기존 `v1.1.0` 마일스톤을 유지한다. 통합 범위에는 운영 로그와 `logging_audit`의 양방향 연결이 포함된다. 이 문서 본문의 #269~#277 요구사항은 모두 유지되며, 통합된 요구사항과 검증은 스펙과 ADR-046에서 추적한다. 통합 로깅의 핵심 모듈이 구현되었고(운영 부팅 콘텐츠 sink 배선은 미완료), 검증 명령·결과·미검증 항목은 [ADR-046 검증 기록](adrs/ADR-046.md#검증-기록)에 있다.
 
 상태: 사용자 승인 완료. 명세는 로컬에만 보관하며 작업 이슈 #269~#277의 게시·메타데이터·의존성을 검증했다.
 대상 마일스톤: v1.1.0. 게시 라벨: ready-for-agent.
@@ -56,7 +56,7 @@
 - 다른 운영 로그·오류·traceback·DEBUG·감사 출력에는 합성 원문·비밀·주소·경로가 불필요하게 포함되지 않음을 검증한다. 임시 대화는 로그 ON에서도 원문 비영속을 검증한다. 기존 원문 보존 테스트는 유지·확장한다.
 - 로그·감사 저장 실패를 주입하고 원래 deny, unknown slot 유지, effect 중복 금지, 감사 receipt 재처리 결과를 검증한다.
 - 음성 재생 피드백은 기존 클라이언트 단위 테스트의 오디오 클록과 통합한다. UI 변경이 있으면 실제 워크트리 서버로 브라우저 증거를 남기며 테스트 로그인 서버를 만들지 않는다.
-- 실제 AI 호출·외부 발송·운영 인프라 변경 없이 Mock 계약을 사용한다. 실제공자·실기기·ARM64·청취·운영 dashboard 미검증은 pending으로 명시한다.
+- 실제 AI 호출·외부 발송·운영 인프라 변경 없이 Mock 계약을 사용한다. 실제 제공자·실기기·ARM64·청취·운영 dashboard 미검증은 pending으로 명시한다.
 - 각 티켓은 적용 범위의 unit/integration/contract와 타입·정적 검사를 수행하고 명령·결과·migration/rollback·한계를 기록한다. 인수 기준은 증거가 확인된 항목만 체크한다.
 
 ## Out of Scope
@@ -82,3 +82,10 @@
 - 게시 결과: 작업 이슈 #269~#277 총 9건. 모두 v1.1.0·ready-for-agent·OPEN이며 부모 없이 native blocking을 연결했다. 명세 이슈는 생성하지 않았다. 인수 기준은 모두 미체크이며 기존 #41 등 다른 이슈를 수정·종료하지 않았다.
 
 - 승인 요구사항과 스토리 1~28의 보존 위치·담당 이슈·검증 상태는 [US-13 검증 담당](user_story/US-13.md#검증-담당)에 연결한다.
+
+## 구현·검증 상태 (2026-12-31)
+
+- 이 브랜치에 `pda-logging` 코어, `server.logging.*` 설정·부팅 마이그레이션·보완, 격리 콘텐츠 sink 모듈·정책, `AuditCoordinator`·`LoggingAuditBridge`·`LoggingAuditView` 양방향 감사 연계, 각 하위 시스템 계측이 구현되었다. 이 문서의 #269~#277 승인 요구사항은 모두 유지되며 기존 게시 이슈 #269~#277은 수정하지 않는다.
+- `uv run pytest tests/test_logging_*.py -q` → `489 passed, 1 skipped`(Windows 호스트에서 POSIX 권한 비트 검사 1건 skip, 크로스 플랫폼 프록시 테스트로 권한 호출 검증), `uv run pytest tests/test_install_config.py -q` → `88 passed, 1 skipped`(POSIX mode bit 1건 skip), `uv run ruff check apps packages tests` → `All checks passed!`, `uv run ty check packages/logging` → `All checks passed!`.
+- 미완료·미검증: 운영 부팅 경로의 콘텐츠 sink 배선(`pda_api.server`·`DynamicAgentWorker`가 `chat_logging` 불리언만 전달하고 `open_content_file_sink`, 나머지 콘텐츠 토글, `content_file`, `retention_days`를 정책에 주입하지 않음), POSIX 호스트의 실제 `0600`/`0700` 권한 비트, PGlite 또는 실제 PostgreSQL 기반 스위트(`tests/node_modules/@electric-sql/pglite` 미설치), 실제 외부 LLM·STT·TTS·Notification Provider, ARM64 이미지·런타임, 실기기·실브라우저, 실제 음성 청취·운영 dashboard·실제 배포.
+- 상세 구현 정합성과 검증 기록은 [ADR-046 검증 기록](adrs/ADR-046.md#검증-기록)을 따른다.

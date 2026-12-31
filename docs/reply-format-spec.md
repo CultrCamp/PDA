@@ -2,7 +2,7 @@
 
 - **출처**: 2026-12-26 사용자 지시(`@to-spec`) — 현재 구현을 정본으로 ADR-015를 개정한다.
 - **관련**: [ADR-015](adrs/ADR-015.md), [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [US-11](user_story/US-11.md)
-- **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
+- **상태**: 설계 문서. 이 문서의 개정은 구현·검증 완료를 뜻하지 않는다. 2026-12-31 통합 로깅 진단 추가는 응답 계약을 바꾸지 않으며 [ADR-046 검증 기록](adrs/ADR-046.md#검증-기록)을 따른다.
 
 ## Problem Statement
 
@@ -28,10 +28,11 @@ ADR-015의 기존 결정 문구와 2026-12-25 "Main 채팅과 렌더 도구의 �
 - **스트리밍 파싱과 폴백**: 서버는 text delta를 증분 파싱해 `chat`과 `voice`를 디코딩 즉시 각각 발행한다. 코드 펜스, JSONC 주석, 후행 쉼표, 임의 필드 순서, 중첩 part 컨테이너, 문자열 이스케이프와 surrogate pair를 처리한다. JSONC가 아닌 응답은 전체 텍스트를 `chat`과 `voice`로 사용한다. `chat`/`voice` 한쪽만 없으면 다른 쪽을 복제하고, 둘 다 없고 text part가 있으면 text part를 이어 붙인다. `parts` 파싱 실패는 `parts_error`로 표시하고 `chat`을 보존한 채 text-only로 폴백한다. `version` 파싱 실패는 `-1`로 표시한다. 한 모델 시도의 응답 텍스트가 16,000자를 넘으면 실패한다.
 - **parts 검증**: 버전은 1 또는 미지정만 허용하고 part 수는 최대 16개다. text part 연결이 `chat`과 다르거나 알려진 part가 스키마에 맞지 않으면 위젯을 모두 버리고 `chat` 기반 text-only로 폴백한다. 알 수 없는 part 타입은 문자열 `text` 필드가 있으면 보존하고 없으면 버린다. text part 없이 widget part만 있으면 `chat` text part를 맨 앞에 삽입한다. widget 모드별 필수·금지 필드(template은 `widget_id` 필수, guideline은 `source` 필수, generated는 비어 있지 않은 `template` 필수)와 템플릿 길이 상한(65,536자)을 검증한다.
 - **이벤트와 순서**: 대화 이벤트는 `chat.queued`, `chat.started`, `chat.delta`, `chat.voice`, `chat.part`, `chat.completed`, `chat.failed`, `chat.cancelled`다. `chat` 텍스트는 `chat.delta`, `voice`는 `chat.voice`로 스트리밍한다. 렌더를 마친 위젯은 턴 종료 이벤트 전에 `chat.part`로 한 번만 보내고 완료와 같은 트랜잭션에서 저장·발행한다. 취소·barge-in 세대는 위젯 part와 지연 이벤트를 발행하지 않는다(ADR-007/013, FR-06).
-- **저장**: assistant 메시지 본문은 화면에 표시한 텍스트(`intermediate_chat + chat`)이고 part는 text part와 렌더 완료된 widget record다. widget record는 정제 HTML, 템플릿 해시, 위젯 버전, mode, widget_id를 가진 `WidgetPart`와 템플릿·가이드라인·`source`·`data`를 보존한다. 다른 기기와 이력은 저장된 part를 재생하며 도구를 다시 실행하지 않는다. 모델의 원본 JSONC 응답 원문은 대화 저장소에 저장하지 않고 선택적 채팅 로그에만 남긴다. 임시 대화는 영속 저장하지 않는다(ADR-011). 렌더 실패·타임아웃 시 해당 위젯만 건너뛰고 text part가 없으면 `chat` text part를 보충한다.
+- **저장**: assistant 메시지 본문은 화면에 표시한 텍스트(`intermediate_chat + chat`)이고 part는 text part와 렌더 완료된 widget record다. widget record는 정제 HTML, 템플릿 해시, 위젯 버전, mode, widget_id를 가진 `WidgetPart`와 템플릿·가이드라인·`source`·`data`를 보존한다. 다른 기기와 이력은 저장된 part를 재생하며 도구를 다시 실행하지 않는다. 모델의 원본 JSONC 응답 원문은 대화 저장소에 저장하지 않고, 통합 로깅의 `server.logging.log_raw_model_jsonc: true`(기본 `false`)인 경우 격리된 콘텐츠 sink에만 남긴다(`chat_logging` 원문과 같은 방식의 trace 기반 dedup key로 중복 방지). 임시 대화는 영속 저장하지 않는다(ADR-011). 렌더 실패·타임아웃 시 해당 위젯만 건너뛰고 text part가 없으면 `chat` text part를 보충한다.
 - **도구 실행 루프**: Main은 한 턴에서 최대 4번의 모델 시도와 최대 8번의 도구 호출을 실행한다. 첫 시도는 턴 요청 ID를, 이후 시도는 새 요청 ID를 쓴다. Provider 응답이 끝나 단일 Gateway 슬롯을 반환한 뒤 도구를 순서대로 실행하고 다음 추론은 슬롯을 다시 얻어 시작한다. 도구 실행 중에는 슬롯을 점유하지 않는다. 도구 호출을 반환한 시도의 assistant 원문과 `tool_calls`, 도구 결과는 다음 모델 요청 메시지로 전달한다. 도구 호출 전후의 사용자용 중간 문장과 최종 답변은 같은 텍스트 스트림으로 전달하고 중간 문장은 최종 저장 텍스트 앞에 붙인다. 도구 호출 조각과 내부 요청·결과 메시지는 채팅으로 내보내거나 이력에 저장하지 않는다. 스텝·도구 호출 한도 초과와 도구 호출 조립 오류는 `ToolLoopError`로 실패 처리하고 취소 확인은 다음 스텝과 각 도구 실행 전에 한다.
 - **정본 근거**: 현재 구현의 근거는 Main 프롬프트(`main-v1.md`), `ReplyStreamParser`, `validate_reply_parts`, 채팅 워커의 part 렌더·저장 흐름, `PostgresChat.finish`, `MainAgent.run_turn`, 그리고 [FR-06](srs/FR-06.md)이다. 프롬프트 사본은 런타임과 에이전트 패키지에 같은 내용으로 존재한다.
 - **문서 범위**: 2026-12-26 개정은 ADR-015와 이 스펙, 사용자 스토리 문서만 다룬다. FR-06·AGENT_SPEC·DATA_MODEL·IA·SECURITY와 런타임 코드·프롬프트는 수정하지 않는다. FR-06의 `widget` 표현과 추가 승인 섹션의 `parts`(widget part) 표현 차이는 후속 문서 정리 항목으로 기록한다.
+- **로깅 진단과 응답 계약(2026-12-31, [ADR-046](adrs/ADR-046.md))**: `reply_format` JSONC 파서는 응답 포맷·프롬프트·검증 규칙을 바꾸지 않고 `reply.parse.finished` 구조화 진단(파싱 버전, `chat`/`voice` 존재·길이·복제 여부, `parts` 개수·타입·검증, 레거시 `widget` 존재·무시 여부, `parts_error`, `mode`, 복구 경로)만 기록한다. 진단 필드에는 원문을 담지 않으며, 원본 JSONC 응답은 `server.logging.log_raw_model_jsonc: true`일 때만 격리된 콘텐츠 sink로 가고 `chat_logging`의 원문과 같은 방식의 trace 기반 dedup key로 중복 저장을 피한다. 이 진단 추가는 응답 계약을 변경하지 않는다. 현재 운영 부팅 경로는 `log_raw_model_jsonc`와 `content_file`을 정책에 주입하지 않으므로 운영 부팅에서의 원본 JSONC 콘텐츠 sink 저장은 미배선·미검증이다(파서 진단·정책·훅은 단위 테스트로 검증).
 - **발행 규칙**: 프로젝트 규칙상 `to-spec`은 GitHub 이슈를 만들지 않는다. 이 스펙 문서가 설계 정본이다.
 
 ## Testing Decisions
@@ -47,6 +48,7 @@ ADR-015의 기존 결정 문구와 2026-12-25 "Main 채팅과 렌더 도구의 �
   - `tests/test_parts.py`: 버전·개수·text 연결 일치·widget 모드별 payload 검증과 text-only 폴백.
   - `tests/test_widget_engine.py`, `tests/test_widget_persistence.py`: 3경로 렌더, 렌더 실패 폴백, 저장·이력 재생, `chat.part` 순서, 취소 시 part 미발행.
   - `tests/test_chat_worker.py`, `tests/test_chat_tool_loop.py`, `tests/test_chat_widget_tool.py`, `tests/test_chat_tool_boundaries.py`: 스트리밍 이벤트, 도구 루프, 중간 문장 결합, 한도·취소, `widget.render` 연결.
+- **로깅 진단 정합성 seam (2026-12-31)**: `tests/test_reply_format.py`가 `reply.parse.finished` 진단 필드·원문 미기록·`log_raw_model_jsonc` 콘텐츠 sink 훅·dedup을, `tests/test_logging_before_after.py`·`tests/test_logging_e2e_trace.py`가 JSONC `parts_error` 진단과 응답 계약 불변을 확인한다. 2026-12-31 실행 결과: `uv run pytest tests/test_logging_*.py -q` → `489 passed, 1 skipped`(Windows 호스트의 POSIX 권한 비트 검사 1건 skip, 응답 계약과 무관), `uv run ruff check apps packages tests` → `All checks passed!`, `uv run ty check packages/logging` → `All checks passed!`. 상세·미검증 항목은 [ADR-046 검증 기록](adrs/ADR-046.md#검증-기록)을 따른다.
 - **수동 검증**: 별도 브라우저 검증은 필요하지 않다. 개정 전후 ADR-015 문구와 구현·FR-06을 직접 대조하고, 실행한 테스트 명령과 결과를 작업 요약에 남긴다.
 
 ## Out of Scope

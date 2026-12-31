@@ -75,22 +75,57 @@ server:
   redis_port: 6379
   redis_db: 0
   # mcp_schedule_data_dir: ./deploy/.smoke-secrets/schedule
-  # log_file: ./deploy/logs/server.log
-  # log_max_bytes: 10485760
-  # log_backup_count: 5
+  # logging:
+  #   level: info
+  #   file: ./deploy/logs/server.log
+  #   max_bytes: 10485760
+  #   backup_count: 5
+  #   chat_logging: false
+  #   content_file: ./deploy/logs/content.log
   # allow_private_network: false  # Decision Provider 등 서버 발 요청용 (MCP HTTP는 이 설정과 무관)
 providers: []
 ```
 
 **번들 일정 MCP 저장 경로:** 선택적 `server.mcp_schedule_data_dir`는 번들 일정 MCP의 로컬 저장 디렉터리입니다. 기본값은 `./deploy/.smoke-secrets/schedule`이며, 서버 작업 디렉터리 기준 상대 경로는 번들 시딩 시 절대 경로로 해석되어 일정 MCP의 `--data-dir` 인수로 전달됩니다. 일정·할 일(VTODO)·리마인더는 리소스별 `<resource>.json` 파일(`version: 1`)에 저장되고, 현재 번들 시딩은 `default` 리소스를 사용합니다. 이 디렉터리는 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 읽기 전용 루트 파일시스템이나 Compose 프로필에서는 쓰기 가능한 볼륨(예: `/state/schedule`)을 마운트하고 경로를 설정합니다. 파일에는 개인 일정 내용이 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다. 값을 바꾸면 다음 기동 또는 초기 설정 완료 시 번들 일정 통합의 인수가 갱신되며 기존 활성·위젯 토글은 유지됩니다. 필드가 없는 기존 YAML은 기본값을 사용합니다.
 
-**로그 파일·회전·보존(`server.log_file`):** 선택적 `server.log_file`을 설정하면 서버는 기본 로그 스트림 외에 해당 파일에 로그를 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되고 기동 시 절대 경로로 정규화됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않습니다. 로그 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고, 회전된 파일(`<log_file>.1` … `<log_file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 로그는 `server.log_max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.log_backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(log_backup_count + 1) × log_max_bytes`로 제한됩니다. `chat_logging: true`이면 대화 원문이 기록될 수 있으므로 로그 볼륨은 소유자만 접근 가능한 영속 경로로 마운트하고 백업·보존 정책을 별도로 정합니다. 경로를 열 수 없으면 서버는 `log_file_unavailable` 경고를 표준 로그 스트림에 남기고 파일 로그 없이 계속 기동합니다.
+**로그 파일·회전·보존(`server.logging.file`):** 선택적 `server.logging.file`을 설정하면 서버는 콘솔과 같은 이벤트를 해당 파일에 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않습니다. 로그 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고, 회전된 파일(`<file>.1` … `<file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 운영 로그는 `server.logging.max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.logging.backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(backup_count + 1) × max_bytes`로 제한됩니다. 운영 로그에는 `retention_days`를 적용하지 않습니다. 파일 sink를 열 수 없으면 예외를 요청 처리 경로로 전파하지 않고 파일 로그 없이 콘솔 로그로 계속 기동합니다. sink 쓰기 실패는 `SafeSink`가 격리해 `logging_sink_failed` 대체 기록과 실패 집계만 남깁니다. `server.logging.file`이 `null`이면 운영 로그는 콘솔에만 출력합니다. 대화 원문은 운영 로그 파일이 아니라 아래의 격리 content sink에만 기록됩니다.
 
-**통합 로깅 설정(`server.logging.*`, ADR-046 승인 설계 — 미구현·미검증):** 2026-12-31 승인된 [ADR-046](adrs/ADR-046.md)와 [로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md)에 따라 서버 로깅 설정은 `server.logging` 아래 중첩 구조로 통합할 설계입니다. `level`, `component_levels`, `third_party_levels`, `format`, `timestamp_format`, `timezone`, `file`, `max_bytes`, `backup_count`, `retention_days`, `max_field_length`, `max_line_bytes`, `sampling`과 독립 내용 토글 `chat_logging`, `log_user_messages`, `log_assistant_responses`, `log_tool_io`, `tool_io_scope`, `log_raw_model_jsonc`, `log_stream_frames`, `log_network_metadata`, 격리 content sink 경로 `content_file`을 포함합니다. 내용 토글은 모두 기본 `false`이며 대화 원문은 사용자가 명시적으로 켤 때만 기록됩니다. 기존 `server.chat_logging`, `server.log_file`, `server.log_max_bytes`, `server.log_backup_count`는 각각 `server.logging.chat_logging`, `server.logging.file`, `server.logging.max_bytes`, `server.logging.backup_count`로 이전할 계획입니다. 이 절의 `server.logging.*` 구조는 승인된 설계이며 아직 구현·검증되지 않았습니다. 현재 릴리스는 계속 `server.chat_logging`, `server.log_file`, `server.log_max_bytes`, `server.log_backup_count` 최상위 키를 사용하며, `ServerEnvConfig`는 `extra="forbid"`이므로 현재 바이너리 설정에 `server.logging` 키를 넣으면 검증에 실패합니다.
+**통합 로깅 설정(`server.logging.*`, ADR-046 구현됨):** [ADR-046](adrs/ADR-046.md)과 [로깅 시스템 전면 개선 스펙](logging-system-overhaul-spec.md)에 따라 로깅 설정은 `server.logging` 아래 중첩 구조를 사용합니다. `schema_version`은 1을 유지하며, 설치 YAML의 `server`는 `extra="forbid"`로 검증합니다. 키와 기본값은 다음과 같습니다.
 
-**기본값 백필과 롤백(ADR-046 승인 설계 — 미구현·미검증):** 서버는 기동 시 `server.logging.*`에 없는 기본값을 설치용 YAML(`config.yaml`)에 백필할 예정입니다. 백필은 원자적으로 쓰고 파일 권한을 `0600`으로 유지합니다. 설정 파일이 읽기 전용이거나 쓸 수 없으면 백필을 건너뛰고 기본값으로 안전하게 기동하며 파일 내용을 손상시키지 않습니다. 새 구조로 저장한 뒤 이전 바이너리로 롤백하면 이전 바이너리가 `server.logging.*`를 해석하지 못해 기동에 실패합니다(`ServerEnvConfig`의 `extra="forbid"`). 따라서 롤백 전에 마이그레이션 이전 YAML 백업을 복원해야 합니다. 보완 쓰기는 자동 백업 파일을 만들지 않으므로 운영자가 마이그레이션 전 YAML을 별도로 보관합니다.
+| 키 | 기본값 | 허용 값·비고 |
+|---|---|---|
+| `level` | `info` | `trace` \| `debug` \| `info` \| `warning` \| `error` |
+| `component_levels` | `{}` | 허용된 컴포넌트 로거 이름 또는 `pda_*` 하위 로거 패턴과 레벨 |
+| `third_party_levels` | `{}` | 알려진 서드파티 로거(`aiosqlite`, `httpx`, `uvicorn` 등)와 레벨 |
+| `format` | `console` | `console` \| `json` |
+| `timestamp_format` | `iso8601` | `iso8601`만 허용(봉투 시각은 항상 UTC) |
+| `timezone` | `null` | 콘솔 표시용 IANA 시간대, `null`이면 `server.timezone` |
+| `file` | `null` | 운영 로그 파일 경로(비어 있지 않고 제어 문자 없음, 최대 4096자) |
+| `max_bytes` | `10485760` | 1024–1073741824 |
+| `backup_count` | `5` | 0–100 |
+| `retention_days` | `null` | 1–3650, content sink 회전 백업에만 적용 |
+| `max_field_length` | `2048` | 64–65536 |
+| `max_line_bytes` | `16384` | 256–1048576 |
+| `sampling` | `off` | `off` 또는 0.0–1.0(감사·terminal·오류 제외) |
+| `chat_logging` | `false` | FR-23 사용자 선택 LLM 대화 원문 기록 |
+| `log_user_messages` | `false` | content sink 전용 |
+| `log_assistant_responses` | `false` | content sink 전용 |
+| `log_tool_io` | `false` | content sink 전용 |
+| `tool_io_scope` | `off` | `off` \| `args` \| `result` \| `both` |
+| `log_raw_model_jsonc` | `false` | content sink 전용 |
+| `log_stream_frames` | `false` | content sink 전용 |
+| `log_network_metadata` | `false` | content sink 전용 |
+| `content_file` | `null` | 격리 content sink 경로(미설정 시 아래 규칙) |
 
-**격리 원문 로그 파일(`server.logging.content_file`, ADR-046 승인 설계 — 미구현·미검증):** 내용 토글이 켜져 있어도 대화 원문은 일반 운영·감사 로그와 물리적으로 분리된 전용 content sink(`server.logging.content_file`)에만 기록합니다. 이 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고 회전된 파일도 `0600`을 유지합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며 부모 디렉터리 권한 규칙은 `server.logging.file`과 같습니다. 접근은 소유자로 제한하고, 보존 기간(`server.logging.retention_days`)과 크기 기반 회전(`server.logging.max_bytes`, `server.logging.backup_count`)에 따라 보존 한도를 넘은 회전 파일과 보존 기간이 지난 파일을 삭제합니다. 백업 사본의 삭제는 운영자 백업 정책을 따릅니다. 임시 대화 원문은 이 파일에도 기록하지 않습니다. 경로를 열 수 없으면 서버는 경고를 표준 로그 스트림에 남기고 원문 파일 기록 없이 계속 기동합니다.
+내용 토글은 모두 서로 독립적이며 기본 `false`/`off`입니다. `chat_logging: true`는 세부 토글과 무관하게 사용자 요청 전문과 필터되지 않은 LLM 응답 전문을 content sink에 보존합니다. `server.debug: true`는 명시적 `server.logging.level`이 없을 때만 `debug`로 해석하며, 레거시 설정 마이그레이션에서는 기본값을 기록하기 전에 `server.logging.level: debug`를 도출합니다. 기존 `server.chat_logging`·`server.log_file`·`server.log_max_bytes`·`server.log_backup_count`는 각각 `server.logging.chat_logging`·`server.logging.file`·`server.logging.max_bytes`·`server.logging.backup_count`로 부팅 시 자동 마이그레이션되고 레거시 키는 제거됩니다. 새 키와 레거시 키가 충돌하면 새 키를 우선하며 빈 문자열 `server.log_file`은 `null`로 해석합니다. 환경변수는 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE`만 사용하며 `--config` 인자가 우선합니다.
+
+**기본값 백필과 롤백(ADR-046 구현됨):** `pda_persistence.install_config.load_install_config_for_boot`가 `python -m pda_api.server`와 `python -m pda_worker.notify` 기동 시 설치 YAML을 읽어 `server.logging.*` 누락 기본값을 보완하고 레거시 키를 정규화합니다. 보완은 같은 디렉터리의 `<설정 파일>.lock` advisory lock 안에서 YAML을 다시 읽은 뒤 검증·정규화하고, 같은 디렉터리의 임시 파일에 flush·fsync 후 원자적으로 교체하며 `0600` 권한을 적용합니다. 요청 처리·설정 조회(`load_install_config`)는 YAML을 다시 쓰지 않습니다. 설정 파일이 읽기 전용이거나 잠금·쓰기가 불가능하면 보완 쓰기를 건너뛰고 정규화된 설정을 메모리에서만 사용하며 서버는 계속 기동합니다. 이때 `logging_config_backfill_skipped reason=<사유> filename=<파일 이름>` 안전 경고만 남기며 사유 코드는 `read_only_fs`, `permission_denied`, `write_failed`, `lock_failed` 중 하나이고 절대 경로·원시 예외 문자열은 기록하지 않습니다. YAML 손상·미지원 스키마·잘못된 값은 기존 `config_corrupt`·`unsupported_schema_version`·`invalid_config` 오류로 거부합니다. 새 구조로 저장한 뒤 이전 바이너리로 롤백하면 이전 바이너리가 `server.logging.*`를 해석하지 못해 기동에 실패합니다(`ServerEnvConfig`의 `extra="forbid"`). 따라서 롤백 전에 마이그레이션 이전 YAML 백업을 복원하거나 레거시 키 형태로 되돌려야 합니다. 보완 쓰기는 자동 백업 파일을 만들지 않으므로 운영자가 마이그레이션 전 YAML을 별도로 보관합니다. YAML 주석 보존 tradeoff: 표준 라이브러리 `PyYAML`은 주석과 일부 서식을 보존하지 못하므로 부팅 보완·마이그레이션·설정 저장 시 주석이 사라질 수 있습니다. 이는 제3자 YAML 의존성(`ruamel.yaml` 등)을 추가하지 않는 결정의 대가이며, 주석이 중요한 운영 메모는 별도 문서에 둡니다.
+
+**격리 원문 로그 파일(`server.logging.content_file`, ADR-046 모듈 구현·부팅 배선 미완료):** 내용 토글이 켜져 있어도 대화 원문은 일반 운영·감사 로그와 물리적으로 분리된 전용 content sink에만 기록합니다. 경로는 `server.logging.content_file`이 우선하고, `null`이면 `server.logging.file`이 설정된 경우 `<server.logging.file>.content`, 운영 로그 파일도 없으면 `./deploy/logs/content.log`를 사용합니다. 기록은 JSON Lines이며 이 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고 회전된 파일도 `0600`을 유지합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며 부모 디렉터리 권한 규칙은 `server.logging.file`과 같습니다. 접근은 소유자로 제한하고, 크기 기반 회전(`server.logging.max_bytes`, `server.logging.backup_count`)과 보존 기간(`server.logging.retention_days`)에 따라 보존 한도를 넘은 회전 파일과 보존 기간이 지난 회전 백업(`<content file>.<digits>`)을 삭제합니다. 운영 로그 파일은 이 보존 정리 대상이 아닙니다. 쓰기는 유계 비동기 큐를 사용하며 큐 포화·쓰기 실패는 드롭·실패 건수로 집계합니다. 백업 사본의 삭제는 운영자 백업 정책을 따릅니다. 임시 대화 원문은 이 파일에도 기록하지 않습니다. 경로를 열 수 없으면 서버는 `logging_content_sink_unavailable` 안전 경고(사유 코드와 파일 이름만)를 남기고 원문 파일 기록 없이 계속 기동합니다. 콘텐츠 sink 쓰기 실패는 원문을 운영 로그로 대체하지 않고 `logging.content_sink_failed` 안전 이벤트와 드롭 집계만 남깁니다.
+
+**콘텐츠 sink 부팅 배선 격차(2026-12-31):** `ContentCapturePolicy`, `ContentFileSink`, `open_content_file_sink`, 격리 라우팅과 설정 검증은 구현·단위 테스트되었으나, 현재 운영 부팅 경로(`pda_api.server`·`DynamicAgentWorker`)는 `server.logging.chat_logging` 불리언만 전달하고 `open_content_file_sink`, 나머지 콘텐츠 토글(`log_user_messages`, `log_assistant_responses`, `log_tool_io`, `tool_io_scope`, `log_raw_model_jsonc`, `log_stream_frames`, `log_network_metadata`), `content_file`, `retention_days`를 정책에 주입하지 않습니다. 따라서 운영 부팅에서 `chat_logging: true`의 콘텐츠 sink 저장은 미배선·미검증이며, 기본 OFF 경로와 정책·sink 단위 테스트만 검증되었습니다.
+
+**로깅 정합성 검증 상태(2026-12-31):** `uv run pytest tests/test_logging_*.py -q` → `489 passed, 1 skipped`(Windows 호스트에서 POSIX 권한 비트 검사 1건 skip, 크로스 플랫폼 프록시 테스트로 권한 호출 검증), `uv run pytest tests/test_install_config.py -q` → `88 passed, 1 skipped`(POSIX mode bit 1건 skip), `uv run ruff check apps packages tests` → `All checks passed!`, `uv run ty check packages/logging` → `All checks passed!`. 미검증 항목은 POSIX 호스트의 실제 `0600`/`0700` 권한 비트, PGlite/실제 PostgreSQL 기반 스위트(`tests/node_modules/@electric-sql/pglite` 미설치), 실제 외부 LLM·STT·TTS·Notification Provider, ARM64 이미지·런타임, 실기기·실브라우저, 실제 음성 청취·운영 배포입니다. 상세 기록은 [ADR-046 검증 기록](adrs/ADR-046.md#검증-기록)을 따른다.
 
 **사설 네트워크 허용(`server.allow_private_network`):** 기본값은 `false`이며, 이 경우 Decision Provider 엔드포인트(설치용 YAML로 적용하는 Decision Provider 포함) 등 다른 서버 발 요청은 loopback·사설·링크 로컬 등 비공개 네트워크 주소를 SSRF 방지 정책으로 차단합니다. 운영자가 신뢰하는 사설 엔드포인트를 명시적으로 사용할 때만 `true`로 설정합니다. 이 값을 켜면 해당 서버 발 요청의 사설 주소 차단이 해제되어 SSRF 보호가 약화되므로 신뢰할 수 있는 엔드포인트만 등록하고 외부에 노출하지 않아야 합니다. MCP HTTP endpoint·OAuth2 토큰 URL은 이 설정과 무관하게 소유자가 입력한 사설·루프백 주소를 허용합니다([ADR-043](adrs/ADR-043.md)). Web Push와 알림 채널의 대상 검증은 채널별 `allow_private_network` 설정을 따릅니다.
 
@@ -262,6 +297,6 @@ Release verification includes NFR-11/12: Korean/mixed-language character improve
 ## 10. 설정 참조 점검 (#122)
 
 - 서비스 런타임 코드(`apps/api`, `apps/worker`, `packages/*`)는 `.env`를 읽지 않으며, 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 외의 환경변수로 설정·비밀값을 조회하거나 덮어쓰지 않는다. 서버는 `--config`/`PDA_CONFIG_FILE`/기본 `deploy/config.yaml`의 YAML만 읽고, Provider 설정은 YAML에서 적용한다.
-- `PDA_CHAT_LOGGING`과 `PDA_AUTH_CONFIG` 환경변수 경로는 제거했다. 채팅 로그 설정은 YAML `server.chat_logging`이며 2026-12-31 통합 로깅 개선으로 `server.logging.chat_logging`으로 이전된다. 인증 프로세스 설정 파일은 `--config` 인자로 전달한다.
+- `PDA_CHAT_LOGGING`과 `PDA_AUTH_CONFIG` 환경변수 경로는 제거했다. 채팅 로그 설정은 YAML `server.logging.chat_logging`이며 레거시 `server.chat_logging`은 부팅 시 자동 마이그레이션된다. 인증 프로세스 설정 파일은 `--config` 인자로 전달한다.
 - 남은 참조는 다음으로 한정한다: 테스트 하네스(Playwright/preview 포트·옵션), 테스트 픽스처(`tests/auth_preview.py`, `tests/chat_fixture.py`의 설정 파일 위치 `PDA_CONFIG_FILE`), 자식 프로세스 실행을 위한 OS 환경(`PATH`, `SystemRoot` 등 `packages/mcp`), 과거 핸드오프·ADR 작업 기록 문서.
 - 배포 예제 `deploy/chat-smoke.compose.yml`과 `deploy/wslc_chat_smoke.py`는 `PDA_CONFIG_FILE`로 설정 파일 위치만 지정한다.
