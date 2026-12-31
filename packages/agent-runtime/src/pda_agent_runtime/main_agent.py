@@ -728,6 +728,10 @@ class MainAgent:
         capture: LLMCaptureContext | None = None,
         on_raw_text: Callable[[str], None] | None = None,
         on_raw_attempt: Callable[[str, tuple[LLMToolCall, ...]], None] | None = None,
+        on_raw_final: Callable[[str], None] | None = None,
+        raw_jsonc_sink: Callable[[str, str | None], None] | None = None,
+        log_raw_model_jsonc: bool = False,
+        already_captured_dedup_keys: set[str] | None = None,
         lifecycle: ChatTurnLifecycle | None = None,
     ) -> MainTurnResult | None:
         """Run one Main turn, including a bounded tool-calling loop.
@@ -846,7 +850,13 @@ class MainAgent:
 
             if not raw.strip():
                 raise LLMProviderError("Reply did not contain text")
-            finish = parser.finish()
+            if on_raw_final is not None:
+                on_raw_final(raw)
+            finish = parser.finish(
+                raw_jsonc_sink=raw_jsonc_sink,
+                log_raw_model_jsonc=log_raw_model_jsonc,
+                already_captured_dedup_keys=already_captured_dedup_keys,
+            )
             if not await publish_parser_deltas(finish.deltas):
                 return None
             return MainTurnResult(

@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import math
 import re
@@ -11,7 +10,11 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import ChatTurnLifecycle, MainAgent
-from pda_agent_runtime.reply_format import ReplyContent, ReplyDelta
+from pda_agent_runtime.reply_format import (
+    ReplyContent,
+    ReplyDelta,
+    raw_jsonc_dedup_key,
+)
 from pda_agent_runtime.specialist.tools import (
     ResultAllowlistSource,
     ToolClassSource,
@@ -25,6 +28,12 @@ from pda_attachments import (
 )
 from pda_attachments.text import clean_text
 from pda_emotion import EmotionEngine, EmotionRole, TurnEmotionContext
+from pda_logging.content import (
+    ContentCaptureConfig,
+    ContentCapturePolicy,
+    ContentCategory,
+    ContentSinkProtocol,
+)
 from pda_logging.context import (
     child_span,
     create_task_with_context,
@@ -258,6 +267,8 @@ class ChatWorker:
         frame_context: FrameContextResolver | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         chat_logging: bool = False,
+        content_policy: ContentCapturePolicy | None = None,
+        content_sink: ContentSinkProtocol | None = None,
         result_allowlists: ResultAllowlistSource | None = None,
         manifest: AgentManifest | None = None,
         tool_classes: ToolClassSource | None = None,
@@ -280,6 +291,16 @@ class ChatWorker:
         self._frame_context = frame_context
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
+        if content_policy is not None and content_sink is not None:
+            raise ValueError(
+                "Specify either content_policy or content_sink, not both"
+            )
+        if content_policy is None:
+            content_policy = ContentCapturePolicy(
+                ContentCaptureConfig(chat_logging=chat_logging),
+                content_sink,
+            )
+        self._content_policy = content_policy
         self._result_allowlists = result_allowlists
         self._manifest = manifest or AgentManifestRegistry.load_default().get(
             AgentRole.MAIN
@@ -531,6 +552,32 @@ class ChatWorker:
             )
             return None
 
+    def _chat_content_trace(self, claim: Claim) -> dict[str, str]:
+        return {
+            "trace_id": str(claim.turn.trace_id),
+            "turn_id": str(claim.turn.id),
+            "job_id": str(claim.turn.id),
+            "request_id": str(claim.request_id),
+        }
+
+    def _capture_chat_content(
+        self,
+        claim: Claim,
+        payload: dict[str, Any],
+        *,
+        dedup_key: str | None = None,
+    ) -> bool:
+        try:
+            return self._content_policy.capture(
+                ContentCategory.CHAT_LOGGING,
+                payload,
+                ephemeral=claim.ephemeral or claim.temporary,
+                trace=self._chat_content_trace(claim),
+                dedup_key=dedup_key,
+            )
+        except Exception:  # noqa: BLE001 - capture must never break chat.
+            return False
+
     async def _maintained_reply(
         self,
         claim: Claim,
@@ -610,49 +657,85 @@ class ChatWorker:
                 and prompt_hash
                 else None
             )
-            log_chat = (
-                self._chat_logging and not claim.ephemeral and not claim.temporary
+            ephemeral = claim.ephemeral or claim.temporary
+            capture_chat = self._content_policy.is_allowed(
+                ContentCategory.CHAT_LOGGING,
+                ephemeral=ephemeral,
+            )
+            capture_jsonc = self._content_policy.is_allowed(
+                ContentCategory.RAW_MODEL_JSONC,
+                ephemeral=ephemeral,
+            )
+            request_text = next(
+                (text for role, text in reversed(history) if role == "user"),
+                "",
             )
             raw_received: list[str] = []
+            captured_dedup_keys: set[str] = set()
+            final_captured = False
+            attempt_index = 0
 
             def on_raw_text(text: str) -> None:
-                if log_chat:
+                if capture_chat:
                     raw_received.append(text)
 
-            def on_raw_attempt(raw_text: str, calls: tuple[LLMToolCall, ...]) -> None:
-                if not log_chat:
+            def raw_jsonc_sink(raw_text: str, dedup_key: str | None) -> None:
+                if not capture_jsonc:
                     return
-                serialized_calls = json.dumps(
-                    [
-                        {
-                            "id": call.id,
-                            "name": call.name,
-                            "arguments": call.arguments,
-                        }
-                        for call in calls
-                    ],
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                logger.info(
-                    "chat_attempt trace_id=%s job_id=%s text=%s tool_calls=%s",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    raw_text,
-                    serialized_calls,
+                try:
+                    self._content_policy.capture(
+                        ContentCategory.RAW_MODEL_JSONC,
+                        {"raw_model_jsonc": raw_text},
+                        ephemeral=ephemeral,
+                        trace=self._chat_content_trace(claim),
+                        dedup_key=dedup_key,
+                    )
+                except Exception:  # noqa: BLE001 - capture must never break chat.
+                    return
+
+            def on_raw_attempt(raw_text: str, calls: tuple[LLMToolCall, ...]) -> None:
+                nonlocal attempt_index
+                if not capture_chat:
+                    return
+                attempt_index += 1
+                self._capture_chat_content(
+                    claim,
+                    {
+                        "assistant_response": raw_text,
+                        "status": "tool_call",
+                        "attempt": attempt_index,
+                        "tool_calls": [
+                            {
+                                "id": call.id,
+                                "name": call.name,
+                                "arguments": call.arguments,
+                            }
+                            for call in calls
+                        ],
+                    },
+                    dedup_key=(
+                        f"chat_logging.attempt:{claim.turn.id}:{attempt_index}"
+                    ),
                 )
 
-            if log_chat:
-                request_text = next(
-                    (text for role, text in reversed(history) if role == "user"),
-                    "",
+            def on_raw_final(raw_text: str) -> None:
+                nonlocal final_captured
+                if not capture_chat:
+                    return
+                dedup_key = raw_jsonc_dedup_key()
+                if dedup_key is not None:
+                    captured_dedup_keys.add(dedup_key)
+                self._capture_chat_content(
+                    claim,
+                    {
+                        "user_message": request_text,
+                        "assistant_response": raw_text,
+                        "status": "completed",
+                    },
+                    dedup_key=dedup_key,
                 )
-                logger.info(
-                    "chat_request trace_id=%s job_id=%s text=%s",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    request_text,
-                )
+                final_captured = True
+
             tools = await self._tool_session(claim)
             try:
                 result = await self._main.run_turn(
@@ -669,33 +752,46 @@ class ChatWorker:
                     capture=capture,
                     on_raw_text=on_raw_text,
                     on_raw_attempt=on_raw_attempt,
+                    on_raw_final=on_raw_final,
+                    raw_jsonc_sink=raw_jsonc_sink,
+                    log_raw_model_jsonc=capture_jsonc,
+                    already_captured_dedup_keys=captured_dedup_keys,
                     lifecycle=lifecycle,
                 )
             except (LLMProviderError, LLMGatewayBusy, ValueError, ToolLoopError) as exc:
-                if log_chat:
-                    logger.info(
-                        "chat_response trace_id=%s job_id=%s status=failed code=%s text=%s",
-                        claim.turn.trace_id,
-                        claim.turn.id,
-                        _reply_failure_code(exc),
-                        "".join(raw_received),
+                if capture_chat and not final_captured:
+                    self._capture_chat_content(
+                        claim,
+                        {
+                            "user_message": request_text,
+                            "assistant_response": "".join(raw_received),
+                            "status": "failed",
+                            "reason": _reply_failure_code(exc),
+                        },
+                        dedup_key=f"chat_logging.failed:{claim.turn.id}",
                     )
                 raise
             if result is None:
-                if log_chat:
-                    logger.info(
-                        "chat_response trace_id=%s job_id=%s status=cancelled text=%s",
-                        claim.turn.trace_id,
-                        claim.turn.id,
-                        "".join(raw_received),
+                if capture_chat and not final_captured:
+                    self._capture_chat_content(
+                        claim,
+                        {
+                            "user_message": request_text,
+                            "assistant_response": "".join(raw_received),
+                            "status": "cancelled",
+                        },
+                        dedup_key=f"chat_logging.cancelled:{claim.turn.id}",
                     )
                 return None
-            if log_chat:
-                logger.info(
-                    "chat_response trace_id=%s job_id=%s text=%s",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    result.raw,
+            if capture_chat and not final_captured:
+                self._capture_chat_content(
+                    claim,
+                    {
+                        "user_message": request_text,
+                        "assistant_response": result.raw,
+                        "status": "completed",
+                    },
+                    dedup_key=raw_jsonc_dedup_key(),
                 )
             try:
                 parts = await self._render_parts(
@@ -713,22 +809,6 @@ class ChatWorker:
                 raise
             if lifecycle is not None:
                 lifecycle.record_parts(parts)
-            if log_chat:
-                logger.info(
-                    "chat_voice trace_id=%s job_id=%s text=%s",
-                    claim.turn.trace_id,
-                    claim.turn.id,
-                    result.content.voice,
-                )
-                for position, part in enumerate(parts):
-                    if isinstance(part, WidgetRecord):
-                        logger.info(
-                            "chat_part trace_id=%s job_id=%s position=%d part=%s",
-                            claim.turn.trace_id,
-                            claim.turn.id,
-                            position,
-                            part.part.model_dump_json(),
-                        )
             return result.intermediate_chat + result.content.chat, parts
 
         async def renew() -> None:

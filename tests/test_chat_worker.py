@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +13,7 @@ import pytest
 from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotStore, LLMSlotUnavailable
 from pda_agent_runtime.main_agent import MainAgent
+from pda_logging.content import ContentCategory
 from pda_persistence.chat import (
     ChatRole,
     ChatUnavailable,
@@ -147,6 +148,14 @@ class _UnconfirmedCancelStreamingProvider:
         return CancelResult.UNCONFIRMED
 
 
+class _RecordingContentSink:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    def write_content(self, record: Mapping[str, Any]) -> None:
+        self.records.append(dict(record))
+
+
 class _QueuedCancelStore(_FakeStore):
     """Claims queued turns and reports durable cancellation after N deltas."""
 
@@ -155,8 +164,9 @@ class _QueuedCancelStore(_FakeStore):
         claims: list[Claim],
         *,
         cancel_after_deltas: dict[UUID, int] | None = None,
+        history: list[tuple[ChatRole, str]] | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(history=history)
         self._queue = list(claims)
         self._cancel_after = dict(cancel_after_deltas or {})
         self._delta_calls: dict[UUID, int] = {}
@@ -1420,6 +1430,7 @@ def test_chat_logging_logs_raw_request_and_response_when_enabled(
     claim = _running_claim()
     store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
     owner = uuid4()
+    content_sink = _RecordingContentSink()
     worker = ChatWorker(
         cast(PostgresChat, store),
         MainAgent(
@@ -1434,23 +1445,25 @@ def test_chat_logging_logs_raw_request_and_response_when_enabled(
         ),
         owner,
         chat_logging=True,
+        content_sink=content_sink,
     )
     with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
         assert asyncio.run(worker.tick()) is True
-    request_records = [
-        record
-        for record in caplog.records
-        if record.getMessage().startswith("chat_request")
-    ]
-    response_records = [
-        record
-        for record in caplog.records
-        if record.getMessage().startswith("chat_response")
-    ]
-    assert len(request_records) == 1
-    assert len(response_records) == 1
-    assert "raw request" in request_records[0].getMessage()
-    assert "raw response" in response_records[0].getMessage()
+    assert len(content_sink.records) == 1
+    record = content_sink.records[0]
+    assert record["content"] is True
+    assert record["category"] == ContentCategory.CHAT_LOGGING.value
+    assert record["user_message"] == "raw request"
+    assert record["assistant_response"] == "raw response"
+    assert record["status"] == "completed"
+    assert record["trace"]["trace_id"] == str(claim.turn.trace_id)
+    assert record["trace"]["turn_id"] == str(claim.turn.id)
+    assert record["trace"]["job_id"] == str(claim.turn.id)
+    assert record["trace"]["request_id"] == str(claim.request_id)
+    assert "chat_request" not in caplog.text
+    assert "chat_response" not in caplog.text
+    assert "raw request" not in caplog.text
+    assert "raw response" not in caplog.text
 
 
 @pytest.mark.parametrize("flag", ["ephemeral", "temporary"])
@@ -1491,6 +1504,7 @@ def test_chat_logging_logs_partial_stream_failure_text(
     claim = _running_claim()
     store = _FakeStore(claim_result=claim, history=[("user", "raw request")])
     owner = uuid4()
+    content_sink = _RecordingContentSink()
     worker = ChatWorker(
         cast(PostgresChat, store),
         MainAgent(
@@ -1509,23 +1523,26 @@ def test_chat_logging_logs_partial_stream_failure_text(
         ),
         owner,
         chat_logging=True,
+        content_sink=content_sink,
     )
     with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
         assert asyncio.run(worker.tick()) is True
 
     assert store.finished == [("chat.failed", None, "rate_limited")]
-    response_records = [
-        record
-        for record in caplog.records
-        if record.getMessage().startswith("chat_response")
-    ]
-    assert len(response_records) == 1
-    response = response_records[0].getMessage()
-    assert f"trace_id={claim.turn.trace_id}" in response
-    assert f"job_id={claim.turn.id}" in response
-    assert "status=failed" in response
-    assert "code=rate_limited" in response
-    assert "text=partial reply" in response
+    assert len(content_sink.records) == 1
+    record = content_sink.records[0]
+    assert record["content"] is True
+    assert record["category"] == ContentCategory.CHAT_LOGGING.value
+    assert record["user_message"] == "raw request"
+    assert record["assistant_response"] == "partial reply"
+    assert record["status"] == "failed"
+    assert record["reason"] == "rate_limited"
+    assert record["trace"]["trace_id"] == str(claim.turn.trace_id)
+    assert record["trace"]["job_id"] == str(claim.turn.id)
+    assert record["trace"]["request_id"] == str(claim.request_id)
+    assert "chat_response" not in caplog.text
+    assert "raw request" not in caplog.text
+    assert "partial reply" not in caplog.text
     failed_warnings = [
         record.getMessage()
         for record in caplog.records
@@ -1542,6 +1559,7 @@ def test_chat_logging_logs_partial_text_when_cancelled(
     store = _QueuedCancelStore(
         [claim],
         cancel_after_deltas={claim.turn.id: 0},
+        history=[("user", "raw request")],
     )
     owner = uuid4()
     slot_dir = tmp_path / "logging-cancelled-slot"
@@ -1552,27 +1570,32 @@ def test_chat_logging_logs_partial_text_when_cancelled(
         slot_store=LLMSlotStore(slot_dir, subscription_id=owner),
         timeout_seconds=2,
     )
+    content_sink = _RecordingContentSink()
     worker = ChatWorker(
         cast(PostgresChat, store),
         MainAgent(gateway, "mock-text"),
         owner,
         chat_logging=True,
+        content_sink=content_sink,
     )
     with caplog.at_level(logging.INFO, logger="pda_worker.chat"):
         assert asyncio.run(worker.tick()) is True
 
     assert store.finished == [("chat.cancelled", None, None)]
-    response_records = [
-        record
-        for record in caplog.records
-        if record.getMessage().startswith("chat_response")
-    ]
-    assert len(response_records) == 1
-    response = response_records[0].getMessage()
-    assert f"trace_id={claim.turn.trace_id}" in response
-    assert f"job_id={claim.turn.id}" in response
-    assert "status=cancelled" in response
-    assert "text=partial " in response
+    assert len(content_sink.records) == 1
+    record = content_sink.records[0]
+    assert record["content"] is True
+    assert record["category"] == ContentCategory.CHAT_LOGGING.value
+    assert record["user_message"] == "raw request"
+    assert record["assistant_response"] == "partial "
+    assert record["status"] == "cancelled"
+    assert record["trace"]["trace_id"] == str(claim.turn.trace_id)
+    assert record["trace"]["job_id"] == str(claim.turn.id)
+    assert record["trace"]["request_id"] == str(claim.request_id)
+    assert "chat_response" not in caplog.text
+    assert "raw request" not in caplog.text
+    assert "partial " not in caplog.text
+    assert "late " not in caplog.text
 
 
 @pytest.mark.parametrize("error_type", [LLMSlotUnavailable, OSError])
