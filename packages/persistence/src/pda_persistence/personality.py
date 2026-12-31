@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -12,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_logging import LogLevel, get_logger
 from pda_memory.model import (
     BaseEditor,
     BasePersonalityVersion,
@@ -65,6 +67,168 @@ def _busy_jobs(character_id: UUID, owner_id: UUID):
             chat_job.c.state.in_(("queued", "running")),
         )
     )
+
+
+PERSONALITY_STATE_CHANGE_EVENT = "personality.state.changed"
+PERSONALITY_COMMIT_BOUNDARY = "transaction_commit"
+_TRIGGER_BY_EDITOR: dict[str, str] = {
+    "user": "user_edit",
+    "experience": "experience",
+    "neutral_calibration": "neutral_calibration",
+}
+_SAFE_TRIGGERS = frozenset(
+    {"user_edit", "experience", "neutral_calibration", "restore", "unknown"}
+)
+_SAFE_COMMIT_BOUNDARIES = frozenset(
+    {"transaction_commit", "turn_commit", "temporary"}
+)
+_TRAIT_COLLECTION_FIELDS = ("tone_tags", "tastes", "habits")
+_RELATIONSHIP_FIELDS = ("warmth", "playfulness", "formality")
+_PERSONALITY_LOGGER = get_logger("personality")
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalityStateChange:
+    previous_values: dict[str, object]
+    new_values: dict[str, object]
+    trigger: str
+    state_version: int
+    commit_boundary: str = PERSONALITY_COMMIT_BOUNDARY
+
+
+def _text_change_metadata(
+    value: str, *, previous_length: int | None = None
+) -> dict[str, object]:
+    metadata: dict[str, object] = {"changed": True, "length": len(value)}
+    if previous_length is not None:
+        metadata["length_delta"] = len(value) - previous_length
+    return metadata
+
+
+def _collection_change_metadata(
+    values: tuple[str, ...], *, previous_count: int | None = None
+) -> dict[str, object]:
+    metadata: dict[str, object] = {"changed": True, "count": len(values)}
+    if previous_count is not None:
+        metadata["count_delta"] = len(values) - previous_count
+    return metadata
+
+
+def personality_traits_delta(
+    previous: PersonalityTraits, current: PersonalityTraits
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Return delta-only safe values for changed mutable trait fields.
+
+    Numeric relationship fields keep their values. Free-text trait collections
+    are represented only by change metadata and item counts, never by the raw
+    labels, so conversation-derived text never reaches log output.
+    """
+    previous_values: dict[str, object] = {}
+    new_values: dict[str, object] = {}
+    for name in _TRAIT_COLLECTION_FIELDS:
+        before = tuple(getattr(previous, name))
+        after = tuple(getattr(current, name))
+        if before == after:
+            continue
+        previous_values[name] = _collection_change_metadata(before)
+        new_values[name] = _collection_change_metadata(
+            after, previous_count=len(before)
+        )
+    for name in _RELATIONSHIP_FIELDS:
+        before = round(float(getattr(previous.relationship, name)), 6)
+        after = round(float(getattr(current.relationship, name)), 6)
+        if before == after:
+            continue
+        previous_values[name] = before
+        new_values[name] = after
+    return previous_values, new_values
+
+
+def personality_base_delta(
+    previous_tone: str,
+    previous_system_prompt: str,
+    tone: str,
+    system_prompt: str,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Return delta-only safe metadata for changed base tone and prompt fields.
+
+    The raw tone and system prompt text are never included in the returned
+    values; only change flags and lengths are exposed.
+    """
+    previous_values: dict[str, object] = {}
+    new_values: dict[str, object] = {}
+    if previous_tone != tone:
+        previous_values["tone"] = _text_change_metadata(previous_tone)
+        new_values["tone"] = _text_change_metadata(
+            tone, previous_length=len(previous_tone)
+        )
+    if previous_system_prompt != system_prompt:
+        previous_values["system_prompt"] = _text_change_metadata(previous_system_prompt)
+        new_values["system_prompt"] = _text_change_metadata(
+            system_prompt, previous_length=len(previous_system_prompt)
+        )
+    return previous_values, new_values
+
+
+def _personality_trigger(editor: str, *, restored: bool = False) -> str:
+    if restored:
+        return "restore"
+    trigger = _TRIGGER_BY_EDITOR.get(editor, "unknown")
+    return trigger if trigger in _SAFE_TRIGGERS else "unknown"
+
+
+def emit_personality_state_changed(
+    previous_values: dict[str, object],
+    new_values: dict[str, object],
+    *,
+    trigger: str,
+    state_version: int,
+    commit_boundary: str = PERSONALITY_COMMIT_BOUNDARY,
+    temporary: bool = False,
+) -> None:
+    """Emit one delta-only ``personality.state.changed`` event.
+
+    No-op changes (``changed_field_count == 0``) are emitted only at ``debug``
+    with ``outcome="noop"`` and ``reason="no_state_change"``. Temporary or
+    ephemeral changes are never emitted.
+    """
+    if temporary:
+        return
+    safe_trigger = trigger if trigger in _SAFE_TRIGGERS else "unknown"
+    safe_boundary = (
+        commit_boundary
+        if commit_boundary in _SAFE_COMMIT_BOUNDARIES
+        else "unknown"
+    )
+    changed_field_count = len(previous_values)
+    fields: dict[str, object] = {
+        "previous_values": dict(previous_values),
+        "new_values": dict(new_values),
+        "changed_field_count": changed_field_count,
+        "trigger": safe_trigger,
+        "state_version": int(state_version),
+        "commit_boundary": safe_boundary,
+    }
+    try:
+        if changed_field_count > 0:
+            _PERSONALITY_LOGGER.emit(
+                PERSONALITY_STATE_CHANGE_EVENT,
+                level=LogLevel.INFO,
+                message="personality state changed",
+                outcome="ok",
+                fields=fields,
+            )
+            return
+        _PERSONALITY_LOGGER.emit(
+            PERSONALITY_STATE_CHANGE_EVENT,
+            level=LogLevel.DEBUG,
+            message="personality state unchanged",
+            outcome="noop",
+            reason="no_state_change",
+            fields=fields,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never break persistence
+        return
 
 
 class PostgresPersonalityStore:
@@ -285,7 +449,10 @@ class PostgresPersonalityStore:
         editor: PersonalityEditor,
         reason: str,
         now: datetime,
+        temporary: bool = False,
     ) -> PersonalityState:
+        change: PersonalityStateChange | None = None
+        result: PersonalityState | None = None
         async with self._connection() as session, session.begin():
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
@@ -304,6 +471,8 @@ class PostgresPersonalityStore:
             current = self._state_from_row(row)
             if current.version != expected_version:
                 if current.version == expected_version + 1 and current.traits == traits:
+                    # Idempotent replay of an already committed update: no new
+                    # commit happened, so no state change event is emitted.
                     return current
                 raise PersonalityConflict("personality_version_conflict")
             new_version = current.version + 1
@@ -346,7 +515,28 @@ class PostgresPersonalityStore:
                 .first()
             )
             assert updated is not None
-            return self._state_from_row(updated)
+            result = self._state_from_row(updated)
+            previous_values, new_values = personality_traits_delta(
+                current.traits, traits
+            )
+            change = PersonalityStateChange(
+                previous_values=previous_values,
+                new_values=new_values,
+                trigger=_personality_trigger(
+                    editor, restored=reason.startswith("restored from ")
+                ),
+                state_version=new_version,
+            )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+            temporary=temporary,
+        )
+        return result
 
     async def apply_experience(
         self,
@@ -360,7 +550,10 @@ class PostgresPersonalityStore:
         expected_version: int,
         reason: str,
         now: datetime,
+        temporary: bool = False,
     ) -> tuple[PersonalityState, bool]:
+        change: PersonalityStateChange | None = None
+        result: PersonalityState | None = None
         async with self._connection() as session, session.begin():
             persona_id, _ = await self._persona(session, owner_id, character_id)
             await self._ensure_state(session, persona_id, now)
@@ -387,6 +580,7 @@ class PostgresPersonalityStore:
                 )
             )
             if duplicate:
+                # Duplicate replay does not commit a new state change.
                 return current, False
             if current.version != expected_version:
                 raise PersonalityConflict("personality_version_conflict")
@@ -439,7 +633,26 @@ class PostgresPersonalityStore:
                 .first()
             )
             assert updated is not None
-            return self._state_from_row(updated), True
+            result = self._state_from_row(updated)
+            previous_values, new_values = personality_traits_delta(
+                current.traits, traits
+            )
+            change = PersonalityStateChange(
+                previous_values=previous_values,
+                new_values=new_values,
+                trigger="experience",
+                state_version=new_version,
+            )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+            temporary=temporary,
+        )
+        return result, True
 
     def _decrypt_base(
         self, persona_id: UUID, cipher: bytes | None, key_version: int | None
@@ -503,12 +716,17 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
         audit_event: str,
-    ) -> BasePersonalityVersion:
+    ) -> tuple[BasePersonalityVersion, PersonalityStateChange]:
         await self._ensure_base(session, persona_id, now)
         traits = (
             (
                 await session.execute(
-                    select(persona_traits.c.tone, persona_traits.c.version)
+                    select(
+                        persona_traits.c.tone,
+                        persona_traits.c.version,
+                        persona_traits.c.base_system_prompt_cipher,
+                        persona_traits.c.base_system_prompt_key_version,
+                    )
                     .where(persona_traits.c.persona_id == persona_id)
                     .with_for_update()
                 )
@@ -519,6 +737,12 @@ class PostgresPersonalityStore:
         if traits is None:
             raise PersonalityConflict("persona_missing")
         parent_version = int(traits["version"])
+        previous_tone = str(traits["tone"])
+        previous_prompt = self._decrypt_base(
+            persona_id,
+            traits["base_system_prompt_cipher"],
+            traits["base_system_prompt_key_version"],
+        )
         new_version = parent_version + 1
         await self._chat.write_personality_base(session, persona_id, system_prompt)
         await session.execute(
@@ -570,16 +794,31 @@ class PostgresPersonalityStore:
                 status_code=200,
             )
         )
-        return BasePersonalityVersion(
-            persona_id=persona_id,
-            version=new_version,
-            parent_version=parent_version,
-            tone=tone,
-            system_prompt=system_prompt,
-            editor=editor,
-            reason=reason,
-            character_version=int(character_version),
-            created_at=now,
+        previous_values, new_values = personality_base_delta(
+            previous_tone, previous_prompt, tone, system_prompt
+        )
+        change = PersonalityStateChange(
+            previous_values=previous_values,
+            new_values=new_values,
+            trigger=_personality_trigger(
+                editor,
+                restored=audit_event == "character.personality_restored",
+            ),
+            state_version=new_version,
+        )
+        return (
+            BasePersonalityVersion(
+                persona_id=persona_id,
+                version=new_version,
+                parent_version=parent_version,
+                tone=tone,
+                system_prompt=system_prompt,
+                editor=editor,
+                reason=reason,
+                character_version=int(character_version),
+                created_at=now,
+            ),
+            change,
         )
 
     async def apply_base(
@@ -595,6 +834,8 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
+        result: BasePersonalityVersion | None = None
+        change: PersonalityStateChange | None = None
         async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
                 session, owner_id, character_id, lock=True
@@ -611,7 +852,7 @@ class PostgresPersonalityStore:
                 raise PersonalityConflict("conversation_busy")
             if character_version != expected_version:
                 raise PersonalityConflict("character_version_conflict")
-            return await self._write_base(
+            result, change = await self._write_base(
                 session,
                 owner_id,
                 persona_id,
@@ -626,6 +867,15 @@ class PostgresPersonalityStore:
                 if editor == "neutral_calibration"
                 else "character.personality_updated",
             )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+        )
+        return result
 
     async def restore_base(
         self,
@@ -637,6 +887,8 @@ class PostgresPersonalityStore:
         trace_id: UUID,
         now: datetime,
     ) -> BasePersonalityVersion:
+        result: BasePersonalityVersion | None = None
+        change: PersonalityStateChange | None = None
         async with self._connection() as session, session.begin():
             persona_id, character_version = await self._persona(
                 session, owner_id, character_id, lock=True
@@ -673,7 +925,7 @@ class PostgresPersonalityStore:
                 target["system_prompt_cipher"],
                 target["system_prompt_key_version"],
             )
-            return await self._write_base(
+            result, change = await self._write_base(
                 session,
                 owner_id,
                 persona_id,
@@ -686,6 +938,15 @@ class PostgresPersonalityStore:
                 now=now,
                 audit_event="character.personality_restored",
             )
+        assert result is not None and change is not None
+        emit_personality_state_changed(
+            change.previous_values,
+            change.new_values,
+            trigger=change.trigger,
+            state_version=change.state_version,
+            commit_boundary=change.commit_boundary,
+        )
+        return result
 
     def _calibration_from_row(self, row) -> NeutralCalibrationRecord:
         calibration_id = row["id"]
