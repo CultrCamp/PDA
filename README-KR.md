@@ -120,48 +120,155 @@ docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m
 
 ## 설정
 
-서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
+서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 버전이 있는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 설정 파일 경로는 `--config <경로>` CLI 인자, `PDA_CONFIG_FILE` 환경변수, 기본값 `deploy/config.yaml` 순서로 결정됩니다. `PDA_CONFIG_FILE`은 서비스가 읽는 유일한 환경변수이며 `.env` 파일 로딩이나 로깅·기타 설정용 런타임 환경변수는 없습니다. 따라서 YAML이 단일 설정 출처입니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
+
+### 최초 기동 부트스트랩과 로깅
+
+`config.yaml`이 없으면 서버는 최초 기동 부트스트랩 설정 모드로 시작합니다. 이때 모든 설정·기동 이벤트를 관찰할 수 있도록 운영 로깅이 강제로 켜집니다: `level: trace`, `debug: true`, `sampling: "off"`, 허용된 서드파티 로거 `aiosqlite`·`httpx`·`uvicorn`을 `trace`로 설정하고 콘솔에만 출력하며(`file: null`), 표준 로그 마스킹과 표준 출력(STDOUT) 전용 `setup_token=<token>` 안내는 그대로 유지됩니다. Setup Token은 표준 출력에만 출력되고 파일로 저장되지 않습니다. 초기 설정이 `config.yaml`을 저장하고 서버가 다시 시작되면 로깅은 `config.yaml`의 `server.logging`에서 다시 읽힙니다.
+
+### `config.yaml` 구조
+
+최상위 키는 `schema_version`(`1`), `server`, `providers`이며 알 수 없는 최상위 키는 거부됩니다. 선택적 `server.notifications` 블록(알림 채널 시드, 라우팅, 네트워크 정책)은 `server`에 속하며 서버가 YAML을 읽고 다시 저장할 때 보존됩니다. 아래 예시는 합성 자리표시자만 사용합니다. 배포 값으로 바꾸고 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
+
+```yaml
+schema_version: 1
+server:
+  origin: https://localhost:9444
+  timezone: Asia/Seoul
+  postgres_host: 127.0.0.1
+  postgres_port: 5432
+  postgres_database: pda
+  postgres_username: pda
+  postgres_password: change-me
+  redis_host: 127.0.0.1
+  redis_port: 6379
+  redis_db: 0
+  logging:
+    level: info
+    format: console
+    file: ./deploy/logs/server.log
+    max_bytes: 10485760
+    backup_count: 5
+    sampling: "off"
+    chat_logging: false
+    content_file: ./deploy/logs/content.log
+providers: []
+```
 
 `server` 필드(기본값 기준, `postgres_host`·`postgres_database`·`postgres_username` 필수):
 
 | 필드 | 기본값 | 필수 | 설명 |
 | --- | --- | --- | --- |
-| `postgres_host` | — | 예 | PostgreSQL 호스트 |
+| `postgres_host` | — | 예 | PostgreSQL 호스트 (공백과 `/`, `@`, `?`, `#` 불가) |
 | `postgres_port` | `5432` | 아니오 | PostgreSQL 포트 (1~65535) |
 | `postgres_database` | — | 예 | PostgreSQL 데이터베이스 |
 | `postgres_username` | — | 예 | PostgreSQL 사용자 |
-| `postgres_password` | — | 아니오 | PostgreSQL 비밀번호 |
-| `postgres_sslmode` | — | 아니오 | PostgreSQL SSL 모드 (`disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`) |
+| `postgres_password` | `null` | 아니오 | PostgreSQL 비밀번호 (최대 1024자, 빈 값은 `null`) |
+| `postgres_sslmode` | `null` | 아니오 | PostgreSQL SSL 모드 (`disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`) |
+| `redis_host` | `null` | 아니오 | Redis 호스트. 비어 있으면 Redis를 사용하지 않습니다 |
+| `redis_port` | `6379` | 아니오 | Redis 포트 (1~65535) |
+| `redis_username` | `null` | 아니오 | Redis 사용자 이름. `redis_host` 필요 |
+| `redis_password` | `null` | 아니오 | Redis 비밀번호. `redis_host` 필요 |
+| `redis_db` | `0` | 아니오 | Redis DB 번호 (0~65535) |
+| `redis_tls` | `false` | 아니오 | Redis TLS 사용. `redis_host` 필요 |
+| `redis_key_prefix` | `""` | 아니오 | Redis 키 접두사 |
+| `redis_channel_prefix` | `""` | 아니오 | Redis 채널 접두사 |
 | `origin` | `https://localhost:9444` | 아니오 | 쿠키와 WebAuthn에 사용하는 canonical HTTPS origin |
 | `auth_mode` | `enforce` | 아니오 | `enforce` 또는 `disabled`. `disabled`는 명시적으로 설정한 경우에만 적용됩니다 |
-| `redis_host` | — | 아니오 | Redis 호스트. 비어 있으면 Redis를 사용하지 않습니다 |
-| `redis_port` | `6379` | 아니오 | Redis 포트 (1~65535) |
-| `redis_db` | `0` | 아니오 | Redis DB 번호 |
-| `redis_username` / `redis_password` | — / — | 아니오 | Redis 인증 |
-| `redis_tls` | `false` | 아니오 | Redis TLS 사용 |
-| `timezone` | `Asia/Seoul` | 아니오 | 표시 시간대(IANA) |
+| `timezone` | `Asia/Seoul` | 아니오 | 표시 시간대(유효한 IANA 이름, 최대 64자) |
+| `auth_idle_seconds` | `1800` | 아니오 | 유휴 세션 타임아웃(초) |
+| `auth_absolute_seconds` | `86400` | 아니오 | 세션 절대 수명(초) |
+| `auth_challenge_seconds` | `120` | 아니오 | WebAuthn Challenge 유효 시간(초) |
+| `auth_reauth_seconds` | `300` | 아니오 | 최근 재인증 허용 시간(초) |
+| `auth_recovery_seconds` | `2592000` | 아니오 | 복구 코드 유효 시간(초) |
 | `chat_keys_ref` | `./deploy/.smoke-secrets/chat-keys.json` | 아니오 | 대화 내용 암호화용 AEAD 키 링 경로 |
+| `active_key_version` | `1` | 아니오 | 활성 대화 키 버전 |
 | `provider_keys_ref` | `./deploy/.smoke-secrets/provider-keys.json` | 아니오 | 프로바이더 자격 증명용 키 링 경로 |
+| `provider_active_key_version` | `1` | 아니오 | 활성 프로바이더 키 버전 |
 | `provider_slot_root` | `./deploy/.smoke-secrets/provider-slots` | 아니오 | 단일 요청 슬롯 영속 디렉터리 |
+| `llm_timeout_seconds` | `60` | 아니오 | LLM 요청 타임아웃 |
+| `llm_connect_timeout_seconds` | `10` | 아니오 | LLM 연결 타임아웃 |
+| `llm_include_stream_usage` | `true` | 아니오 | LLM 프로바이더에 스트림 사용량 요청 |
+| `allow_private_network` | `false` | 아니오 | Decision Provider 요청에 사설·LAN·루프백 엔드포인트 허용(SSRF 보호 약화). MCP HTTP는 이 설정과 무관합니다 |
+| `tool_call_ttl` | `300` | 아니오 | 도구 호출 승인 유효 시간(초) |
+| `tool_timeout_seconds` | `10` | 아니오 | 도구 실행 타임아웃(초) |
+| `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL(초) |
+| `mcp_command_allowlist` | `[]` | 아니오 | 허용된 STDIO MCP 명령(샌드박스 allowlist) |
+| `mcp_cwd_allowlist` | `[]` | 아니오 | 허용된 STDIO MCP 작업 디렉터리(샌드박스 allowlist) |
+| `mcp_timeout_seconds` | `10` | 아니오 | MCP 요청 타임아웃(초) |
+| `mcp_max_concurrency` | `4` | 아니오 | 최대 동시 MCP 호출 수 |
+| `mcp_schedules_ref` | `null` | 아니오 | 선택적 소스 스케줄 정의 파일 |
 | `mcp_schedule_data_dir` | `./deploy/.smoke-secrets/schedule` | 아니오 | 번들 일정 MCP 로컬 저장 디렉터리 (쓰기 가능한 영속 경로) |
 | `vapid_keys_ref` | `./deploy/.smoke-secrets/vapid-keys.json` | 아니오 | Web Push 키 쌍 경로 |
 | `vapid_subject` | `mailto:owner@example.invalid` | 아니오 | VAPID 연락처 subject |
-| `debug` | `false` | 아니오 | 리로드와 디버그 로깅 |
-| `log_file` | — | 아니오 | 로그 파일 경로. 지정하면 로그를 해당 파일에 추가 기록한다 |
-| `chat_logging` | `false` | 아니오 | 채팅 요청·응답 원문 로그(도구 호출 시도, 음성, 위젯 part 포함) |
-| `llm_timeout_seconds` | `60` | 아니오 | LLM 요청 타임아웃 |
-| `llm_connect_timeout_seconds` | `10` | 아니오 | LLM 연결 타임아웃 |
-| `tool_call_ttl` | `300` | 아니오 | 도구 호출 승인 유효 시간 |
-| `tool_timeout_seconds` | `10` | 아니오 | 도구 실행 타임아웃 |
-| `ephemeral_ttl_seconds` | `1800` | 아니오 | 임시 대화 TTL |
+| `notifications` | `null` | 아니오 | 선택적 알림 채널 시드·라우팅·네트워크 정책 블록(`server.notifications`). YAML을 다시 저장할 때 보존됩니다 |
+| `capture_retention_default_days` | `7` | 아니오 | 컨텍스트 캡처 기본 보존 일수 |
+| `capture_retention_min_days` | `1` | 아니오 | 컨텍스트 캡처 최소 보존 일수 |
+| `capture_retention_max_days` | `30` | 아니오 | 컨텍스트 캡처 최대 보존 일수 (min <= default <= max) |
+| `context_capture_step_max_bytes` | `262144` | 아니오 | 단계별 캡처 페이로드 최대 바이트 (64~2147483647) |
+| `context_capture_total_max_bytes` | `52428800` | 아니오 | 전체 캡처 최대 바이트 (64~2147483647, 단계 한도 이상) |
+| `debug` | `false` | 아니오 | 리로드와 디버그 로깅. 명시적 `server.logging.level`이 없을 때만 `server.logging.level: debug`를 도출합니다 |
+| `logging` | `null` | 아니오 | 중첩 로깅 설정. [`server.logging` 설정](#serverlogging-설정) 참고. 누락 값은 부팅 백필이 채웁니다 |
+| `chat_logging` | `false` | 아니오 | 레거시 최상위 키. 부팅 시 `server.logging.chat_logging`으로 마이그레이션되고 제거됩니다 |
+| `log_file` | `null` | 아니오 | 레거시 최상위 키. 부팅 시 `server.logging.file`로 마이그레이션되고 제거됩니다 |
+| `log_max_bytes` | `10485760` | 아니오 | 레거시 최상위 키. 부팅 시 `server.logging.max_bytes`로 마이그레이션되고 제거됩니다 |
+| `log_backup_count` | `5` | 아니오 | 레거시 최상위 키. 부팅 시 `server.logging.backup_count`로 마이그레이션되고 제거됩니다 |
 
-그 밖의 `server` 필드: `redis_key_prefix`, `redis_channel_prefix`, `auth_idle_seconds`, `auth_absolute_seconds`, `auth_challenge_seconds`, `auth_reauth_seconds`, `auth_recovery_seconds`, `active_key_version`, `provider_active_key_version`, `llm_include_stream_usage`, `mcp_command_allowlist`, `mcp_timeout_seconds`, `mcp_max_concurrency`, `mcp_schedules_ref`.
+`mcp_schedule_data_dir`는 번들 일정 MCP가 일정·할 일(VTODO)·리마인더를 리소스별 JSON 파일(`<resource>.json`)로 저장하는 로컬 디렉터리입니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며, 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 일정 내용은 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다.
 
-MCP HTTP endpoint와 OAuth2 토큰 URL은 HTTPS여야 하며 SSRF 목적지 검증을 통과해야 합니다. 공인 HTTPS 호스트는 별도 hostname allowlist 없이 등록할 수 있으며, 기존의 `server.mcp_http_allowlist` 필드는 제거되었습니다(ADR-039). 기존 설치 YAML에 남은 키는 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `mcp_command_allowlist`와 `mcp_cwd_allowlist`는 샌드박스 allowlist로 유지됩니다. 소유자가 직접 입력한 MCP HTTP endpoint·OAuth2 토큰 URL의 loopback·사설 주소는 `server.allow_private_network` 설정 없이 허용되며, TLS 인증서 검증·리다이렉트 금지·DNS pinning·metadata/link-local 차단은 유지됩니다(ADR-043).
+`allow_private_network`의 기본값은 `false`입니다. Decision Provider 엔드포인트(설치용 YAML로 적용하는 Decision Provider 포함) 등 서버 발 요청은 loopback·사설·링크 로컬 등 비공개 목적지를 SSRF 방지 정책으로 차단합니다. 운영자가 신뢰하는 사설/LAN 엔드포인트를 명시적으로 사용할 때만 `true`로 설정합니다. 이 값을 켜면 해당 서버 발 요청의 사설 주소 차단이 해제되어 SSRF 보호가 약화되므로 신뢰할 수 있는 엔드포인트만 등록합니다. MCP HTTP endpoint와 OAuth2 토큰 URL은 이 설정과 무관하게 소유자가 입력한 사설·루프백 주소를 허용하며 TLS 인증서 검증·리다이렉트 금지·DNS pinning·metadata/link-local 차단은 유지합니다(ADR-043). Web Push와 알림 채널의 대상 검증은 채널별 설정을 따릅니다.
+
+MCP HTTP endpoint와 OAuth2 토큰 URL은 HTTPS여야 하며 SSRF 목적지 검증을 통과해야 합니다. 공인 HTTPS 호스트는 별도 hostname allowlist 없이 등록할 수 있으며, 기존의 `server.mcp_http_allowlist` 필드는 제거되었습니다(ADR-039). 기존 설치 YAML에 남은 키는 읽을 때 무시되고 다음 저장 시 제거됩니다. STDIO `mcp_command_allowlist`와 `mcp_cwd_allowlist`는 샌드박스 allowlist로 유지됩니다.
 
 MCP 클라이언트와 서버는 MCP 2026-07-28 표준을 사용하고, 레거시 서버는 `initialize` 핸드셰이크로 자동 폴백합니다. 클라이언트는 요청별 `_meta`와 Streamable HTTP 헤더를 보내고 JSON·SSE 응답을 모두 처리하며, STDIO는 영속 프로세스에서 줄바꿈으로 구분된 JSON-RPC를 사용합니다. 이 변경에는 설치 YAML·DB 스키마 변경이나 마이그레이션이 없습니다(ADR-044).
 
-`mcp_schedule_data_dir`는 번들 일정 MCP가 일정·할 일(VTODO)·리마인더를 리소스별 JSON 파일(`<resource>.json`)로 저장하는 로컬 디렉터리입니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석되며, 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 일정 내용은 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다.
+### `server.logging` 설정
+
+`server.logging`은 알 수 없는 키를 거부하는 `ServerLoggingConfig`로 검증합니다. 모든 키는 선택 사항이며 누락 값은 부팅 백필이 기본값으로 채웁니다. `sampling`에는 따옴표로 감싼 `"off"`를 사용합니다. 따옴표 없는 YAML `off`는 불리언으로 해석되어 거부됩니다.
+
+핵심 런타임 설정:
+
+| 키 | 기본값 | 허용 값·비고 |
+| --- | --- | --- |
+| `level` | `info` | `trace`, `debug`, `info`, `warning`, `error` |
+| `component_levels` | `{}` | 컴포넌트 로거 이름과 레벨의 매핑. 미리 정의된 컴포넌트 로거(`api`, `worker`, `gateway`, `tool`, `provider`, `speech`, `memory`, `emotion`, `personality`, `notification`, `audit`, `config`, `pda_*` 패키지 로거, `uvicorn`, `uvicorn.error`, `uvicorn.access` 등) 또는 최대 128자의 점 표기 `pda_*` 로거 이름만 허용 |
+| `third_party_levels` | `{}` | 허용된 서드파티 로거 이름과 레벨의 매핑. 허용 키: `aiosqlite`, `httpx`, `httpcore`, `uvicorn`, `uvicorn.error`, `uvicorn.access`, `asyncio`, `sqlalchemy`, `psycopg`, `redis`, `mcp`, `watchfiles`, `websockets`. `aiosqlite`는 재정의하지 않으면 기본 `warning`입니다 |
+| `format` | `console` | `console`(ID를 축약한 1줄 레이아웃) 또는 `json`(전체 ID를 담은 JSON Lines) |
+| `timestamp_format` | `iso8601` | `iso8601`만 허용. 이벤트 봉투 시각은 항상 UTC입니다 |
+| `timezone` | `null` | 콘솔 표시용 IANA 시간대. `null`이면 `server.timezone`을 사용합니다 |
+| `file` | `null` | 운영 로그 파일 경로. 상대 경로는 서버 작업 디렉터리 기준이며 비어 있지 않고 최대 4096자, 제어 문자 불가. `null`이면 콘솔에만 출력합니다 |
+| `max_bytes` | `10485760` (10 MiB) | 1024~1073741824 |
+| `backup_count` | `5` | 0~100 |
+| `retention_days` | `null` | 1~3650. 콘텐츠 sink 회전 백업에만 적용되며 운영 로그 파일에는 적용되지 않습니다 |
+| `max_field_length` | `2048` | 64~65536 |
+| `max_line_bytes` | `16384` | 256~1048576 |
+| `sampling` | `"off"` | `"off"` 또는 `0.0`~`1.0` 숫자. 불리언은 거부됩니다. 오류·`audit`/`audit.*`·terminal 이벤트는 샘플링에서 제외되지 않습니다 |
+
+`file`은 서버 작업 디렉터리 기준 상대 경로로 해석됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않으며, 로그 파일과 회전 파일(`<file>.1` … `<file>.N`)을 새로 생성하거나 `0600`으로 보정합니다. 로그는 재시작을 넘어 추가(append)되며 파일이 `max_bytes`에 도달하면 회전하고, `backup_count`개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제하므로 보존 로그 용량은 대략 `(backup_count + 1) × max_bytes`로 제한됩니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. `/tmp` 같은 공유 위치 대신 서비스 사용자 소유의 전용 로그 디렉터리를 사용합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 파일을 열 수 없으면 서버는 콘솔 로그만으로 계속 기동하며, sink 쓰기 실패는 안전 sink가 격리해(`logging_sink_failed`) 요청 실패 없이 처리합니다. `retention_days`는 운영 로그 파일에 적용되지 않습니다.
+
+독립 콘텐츠 캡처 토글(모두 기본 비활성이며 서로 독립적입니다):
+
+| 키 | 기본값 | 설명 |
+| --- | --- | --- |
+| `chat_logging` | `false` | FR-23 사용자 선택 대화 원문 기록. 세부 토글과 무관하게 사용자 요청 전문과 필터되지 않은 LLM 응답 전문을 content sink에 보존합니다 |
+| `log_user_messages` | `false` | 사용자 메시지 원문 캡처(content sink 전용) |
+| `log_assistant_responses` | `false` | 어시스턴트 응답 원문 캡처(content sink 전용) |
+| `log_tool_io` | `false` | 도구 입출력 원문 캡처(content sink 전용). 범위는 `tool_io_scope`로 제어합니다 |
+| `tool_io_scope` | `off` | `off`, `args`, `result`, `both`. 캡처할 도구 입출력 부분을 선택합니다 |
+| `log_raw_model_jsonc` | `false` | 원본 모델 JSONC 출력 캡처(content sink 전용) |
+| `log_stream_frames` | `false` | 원본 스트리밍 프레임 캡처(content sink 전용) |
+| `log_network_metadata` | `false` | 네트워크 메타데이터 캡처(content sink 전용) |
+| `content_file` | `null` | 격리 content sink 경로. `null`이면 `file`이 설정된 경우 `<file>.content`, 아니면 `./deploy/logs/content.log`를 사용합니다 |
+
+콘텐츠 등급 기록은 운영 로그·콘솔/JSON 출력·감사·메트릭과 물리적으로 분리된 전용 content sink에만 기록됩니다. `chat_logging: true`는 세부 토글과 무관하게 사용자 요청 전문과 필터되지 않은 LLM 응답 전문을 content sink에 보존하며, 임시 대화는 영속화하지 않습니다. content sink 경로는 `content_file`이 우선하고, `null`이면 `server.logging.file`이 설정된 경우 `<server.logging.file>.content`, 운영 로그 파일도 없으면 `./deploy/logs/content.log`입니다. 기록은 JSON Lines이며 POSIX에서 active/rotated 파일은 `0600`, 새 부모 디렉터리는 `0700`이고 Windows에서는 상속된 NTFS ACL을 따릅니다. 회전은 `max_bytes`와 `backup_count`를 재사용하며 `retention_days`는 지정한 일수보다 오래된 회전 백업만 삭제합니다(운영 로그 파일은 삭제하지 않습니다). 쓰기는 유계 비동기 큐를 사용하고 큐 포화·쓰기 실패는 건수로 집계되며 운영 로그로 대체 기록하지 않습니다(`logging_content_sink_unavailable`, `logging.content_sink_failed`).
+
+콘텐츠 sink의 운영 부팅 배선은 현재 미완료입니다(ADR-046): API 서버와 워커는 `chat_logging` 불리언만 전달하고 `open_content_file_sink`, 세부 콘텐츠 토글, `content_file`, `retention_days`를 운영 부팅 경로에 주입하지 않습니다. 콘텐츠 정책·sink·격리 라우팅은 구현되어 단위 테스트로 검증되었지만 운영 부팅에서의 콘텐츠 캡처 저장은 아직 배선·검증되지 않았습니다.
+
+`server.debug: true`는 리로드와 디버그 로깅을 활성화하고 명시적 `server.logging.level`이 없을 때만 `server.logging.level: debug`를 도출합니다. 부팅 백필은 기본값을 채우기 전에 `level: debug`를 기록하므로 디버그가 `info`로 조용히 강등되지 않습니다. 명시적 `server.logging.level`이 항상 우선합니다.
+
+레거시 최상위 `server.chat_logging`, `server.log_file`, `server.log_max_bytes`, `server.log_backup_count`는 부팅 시 `load_install_config_for_boot`(`python -m pda_api.server`와 `python -m pda_worker.notify`가 사용)가 각각 `server.logging.chat_logging`, `file`, `max_bytes`, `backup_count`로 자동 마이그레이션합니다. 마이그레이션된 레거시 키는 제거되며 새 중첩 키가 충돌 시 우선하고 빈 `server.log_file`은 `null`이 됩니다. 부팅 백필은 `<config>.lock` advisory lock 안에서 누락된 `server.logging` 기본값을 채우고 YAML을 `0600` 권한으로 원자적으로 교체합니다. 쓰기가 불가능하면(읽기 전용 파일시스템, 권한, 잠금, 쓰기 실패) 서버는 안전한 사유 코드와 파일 이름만 담은 `logging_config_backfill_skipped` 경고를 남기고 정규화된 메모리 설정으로 계속 기동합니다. 표준 라이브러리 `PyYAML`은 YAML 주석을 보존하지 못하므로 백필·설정 저장 시 주석이 사라질 수 있습니다. 운영 메모는 파일 밖에 둡니다. 중첩 `server.logging`으로 마이그레이션된 YAML은 이전 바이너리에서 거부되므로 롤백용으로 마이그레이션 이전 사본을 보관합니다.
+
+운영 절차와 롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), 로깅 프라이버시·마스킹 계약은 [docs/SECURITY.md](docs/SECURITY.md), 로깅 아키텍처 결정과 검증 기록은 [docs/adrs/ADR-046.md](docs/adrs/ADR-046.md)를 참고합니다.
 
 선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
 
