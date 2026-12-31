@@ -1,4 +1,5 @@
-import { withDeviceProofHeaders } from "../authApi.ts";
+import { authenticatedFetch } from "../authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "../sessionExpiry.ts";
 
 export const VISION_FRAME_TIMEOUT_MS = 12_000;
 export const VISION_UNAVAILABLE_MESSAGE = "Vision 미설정 · 텍스트만 전송";
@@ -60,14 +61,10 @@ function csrfToken(): string {
   );
 }
 
-async function csrfHeaders(
-  method: string,
-  url: string,
-  extra?: Record<string, string>,
-): Promise<Headers> {
+function csrfHeaders(extra?: Record<string, string>): Headers {
   const headers = new Headers(extra);
   headers.set("X-CSRF-Token", csrfToken());
-  return withDeviceProofHeaders(method, url, headers);
+  return headers;
 }
 
 export async function readVisionCapabilities(
@@ -76,12 +73,17 @@ export async function readVisionCapabilities(
 ): Promise<VisionCapabilities> {
   try {
     const url = "/api/v1/vision/capabilities";
-    const response = await fetchImpl(url, {
-      method: "GET",
-      cache: "no-store",
-      headers: await csrfHeaders("GET", url),
-      signal,
-    });
+    const response = await authenticatedFetch(
+      url,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: csrfHeaders(),
+        signal,
+      },
+      { fetchImpl },
+    );
+    if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return { available: false };
     const data = (await response.json()) as Partial<VisionCapabilities> | null;
     if (!data || typeof data !== "object" || data.available !== true) {
@@ -114,13 +116,17 @@ export async function analyzeFrame(
   let response: Response;
   try {
     const url = "/api/v1/vision/frames";
-    response = await fetchImpl(url, {
-      method: "POST",
-      cache: "no-store",
-      headers: await csrfHeaders("POST", url, { "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-      signal: combined,
-    });
+    response = await authenticatedFetch(
+      url,
+      {
+        method: "POST",
+        cache: "no-store",
+        headers: csrfHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload),
+        signal: combined,
+      },
+      { fetchImpl },
+    );
   } catch (error) {
     const code = signal?.aborted
       ? "aborted"
@@ -130,6 +136,7 @@ export async function analyzeFrame(
     throw new VisionRequestError(0, visionFailureMessage(code), code);
   }
 
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
       code?: unknown;
@@ -152,12 +159,17 @@ export async function cancelCaptureSession(
 ): Promise<void> {
   try {
     const url = `/api/v1/vision/frames/sessions/${encodeURIComponent(sessionId)}`;
-    await fetchImpl(url, {
-      method: "DELETE",
-      cache: "no-store",
-      keepalive: true,
-      headers: await csrfHeaders("DELETE", url),
-    });
+    const response = await authenticatedFetch(
+      url,
+      {
+        method: "DELETE",
+        cache: "no-store",
+        keepalive: true,
+        headers: csrfHeaders(),
+      },
+      { fetchImpl },
+    );
+    if (isSessionExpiredStatus(response.status)) expireSession();
   } catch {
     // Best-effort cleanup: never retried.
   }

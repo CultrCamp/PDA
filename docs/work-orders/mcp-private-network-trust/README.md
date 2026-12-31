@@ -1,6 +1,6 @@
 # MCP HTTP 사설·루프백 주소 허용 작업 기록
 
-- **스펙**: [MCP HTTP 사설·루프백 주소 허용 스펙](../../mcp-private-network-trust-spec.md)
+- **스펙**: [MCP HTTP 사설·루프백 주소 허용 스펙](../../specs/mcp-private-network-trust-spec.md)
 - **대응 요구사항·결정**: [FR-11](../../srs/FR-11.md), [FR-16](../../srs/FR-16.md), [ADR-043](../../adrs/ADR-043.md)
 - **사용자 승인**: 2026-12-30 `@to-spec` 지시로 설계 문서를 작성하고, 같은 날 "이 브랜치에서 구현 진행한다." 지시로 구현을 승인했다. 같은 날 코드리뷰 지적 사항 수정 지시를 받았다.
 - **추적**: 요구사항 원문 → 스펙 Implementation Decisions → 아래 작업 → 검증 증거.

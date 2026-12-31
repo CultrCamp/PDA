@@ -171,6 +171,11 @@ def _latest_handler(
     tools: list[dict[str, object]] | None = None,
     call_result: dict[str, object] | None = None,
     widgets: list[dict[str, object]] | None = None,
+    prompts: list[dict[str, object]] | None = None,
+    resources: list[dict[str, object]] | None = None,
+    resource_templates: list[dict[str, object]] | None = None,
+    prompt_results: dict[str, dict[str, object]] | None = None,
+    resource_results: dict[str, dict[str, object]] | None = None,
     discover_result: dict[str, object] | None = None,
     tools_result: dict[str, object] | None = None,
 ) -> _AsyncHandler:
@@ -206,6 +211,62 @@ def _latest_handler(
                     "widgets": [dict(widget) for widget in widgets],
                 },
             )
+        if method == "prompts/list":
+            if prompts is None:
+                return _jsonrpc_error(
+                    request, JSONRPC_METHOD_NOT_FOUND, status=404
+                )
+            return _jsonrpc_result(
+                request,
+                {
+                    "resultType": "complete",
+                    "prompts": [dict(prompt) for prompt in prompts],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                },
+            )
+        if method == "resources/list":
+            if resources is None:
+                return _jsonrpc_error(
+                    request, JSONRPC_METHOD_NOT_FOUND, status=404
+                )
+            return _jsonrpc_result(
+                request,
+                {
+                    "resultType": "complete",
+                    "resources": [dict(resource) for resource in resources],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                },
+            )
+        if method == "resources/templates/list":
+            if resource_templates is None:
+                return _jsonrpc_error(
+                    request, JSONRPC_METHOD_NOT_FOUND, status=404
+                )
+            return _jsonrpc_result(
+                request,
+                {
+                    "resultType": "complete",
+                    "resourceTemplates": [
+                        dict(template) for template in resource_templates
+                    ],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                },
+            )
+        if method == "prompts/get":
+            params = body.get("params")
+            name = params.get("name") if isinstance(params, dict) else None
+            if not isinstance(name, str) or prompt_results is None or name not in prompt_results:
+                return _jsonrpc_error(request, JSONRPC_INVALID_PARAMS)
+            return _jsonrpc_result(request, dict(prompt_results[name]))
+        if method == "resources/read":
+            params = body.get("params")
+            uri = params.get("uri") if isinstance(params, dict) else None
+            if not isinstance(uri, str) or resource_results is None or uri not in resource_results:
+                return _jsonrpc_error(request, JSONRPC_INVALID_PARAMS)
+            return _jsonrpc_result(request, dict(resource_results[uri]))
         if method == "tools/call":
             return _jsonrpc_result(
                 request, dict(call_result or _CALL_RESULT)
@@ -4122,3 +4183,167 @@ def test_transports_reexports_protocol_and_stdio_contracts(
     )
     reset_transport_caches()
     assert calls == [1]
+
+
+def test_http_prompt_and_resource_methods_round_trip() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+        transport = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(
+                _latest_handler(
+                    calls,
+                    prompts=[
+                        {
+                            "name": "review",
+                            "description": "Review code",
+                            "arguments": [{"name": "code", "required": True}],
+                        }
+                    ],
+                    resources=[
+                        {
+                            "uri": "contained://servers",
+                            "name": "Managed servers",
+                            "mimeType": "application/json",
+                        }
+                    ],
+                    resource_templates=[
+                        {
+                            "uriTemplate": "contained://servers/{name}",
+                            "name": "Server detail",
+                        }
+                    ],
+                    prompt_results={
+                        "review": {
+                            "resultType": "complete",
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": {"type": "text", "text": "Review"},
+                                }
+                            ],
+                        }
+                    },
+                    resource_results={
+                        "contained://servers": {
+                            "resultType": "complete",
+                            "contents": [
+                                {
+                                    "uri": "contained://servers",
+                                    "mimeType": "application/json",
+                                    "text": "[\"mio\"]",
+                                }
+                            ],
+                        }
+                    },
+                )
+            ),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        prompts = await transport.list_prompts()
+        assert [prompt["name"] for prompt in prompts] == ["review"]
+        resources = await transport.list_resources()
+        assert [resource["uri"] for resource in resources] == [
+            "contained://servers"
+        ]
+        templates = await transport.list_resource_templates()
+        assert [template["name"] for template in templates] == ["Server detail"]
+        prompt = await transport.get_prompt("review", {"code": "print(1)"})
+        assert prompt.as_dict() == {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {"type": "text", "text": "Review"},
+                }
+            ],
+            "truncated": False,
+        }
+        resource = await transport.read_resource("contained://servers")
+        assert resource.as_dict() == {
+            "contents": [
+                {
+                    "uri": "contained://servers",
+                    "mime_type": "application/json",
+                    "text": "[\"mio\"]",
+                }
+            ],
+            "truncated": False,
+        }
+        methods = [_request_body(request).get("method") for request in calls]
+        assert methods == [
+            "server/discover",
+            "prompts/list",
+            "resources/list",
+            "resources/templates/list",
+            "prompts/get",
+            "resources/read",
+        ]
+        prompt_request = calls[-2]
+        prompt_body = _request_body(prompt_request)
+        assert prompt_request.headers[MCP_NAME_HEADER.lower()] == encode_header_value(
+            "review"
+        )
+        prompt_params = prompt_body["params"]
+        assert prompt_params["name"] == "review"
+        assert prompt_params["arguments"] == {"code": "print(1)"}
+        assert (
+            prompt_params["_meta"][META_PROTOCOL_VERSION]
+            == PROTOCOL_VERSION_LATEST
+        )
+        resource_request = calls[-1]
+        resource_body = _request_body(resource_request)
+        assert resource_request.headers[
+            MCP_NAME_HEADER.lower()
+        ] == encode_header_value("contained://servers")
+        assert resource_body["params"]["uri"] == "contained://servers"
+
+    asyncio.run(exercise())
+
+
+def test_http_prompts_list_paginates_with_empty_string_cursor() -> None:
+    async def exercise() -> None:
+        calls: list[httpx2.Request] = []
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            body = _request_body(request)
+            method = body.get("method")
+            if method == "server/discover":
+                return _jsonrpc_result(request, dict(_LATEST_DISCOVER))
+            if method == "prompts/list":
+                params = body.get("params")
+                cursor = params.get("cursor") if isinstance(params, dict) else None
+                if cursor is None:
+                    return _jsonrpc_result(
+                        request,
+                        {
+                            "resultType": "complete",
+                            "prompts": [{"name": "first"}],
+                            "nextCursor": "",
+                            "ttlMs": 10_000,
+                            "cacheScope": "private",
+                        },
+                    )
+                if cursor == "":
+                    return _jsonrpc_result(
+                        request,
+                        {
+                            "resultType": "complete",
+                            "prompts": [{"name": "second"}],
+                            "ttlMs": 10_000,
+                            "cacheScope": "private",
+                        },
+                    )
+            return _jsonrpc_error(request, JSONRPC_METHOD_NOT_FOUND, status=404)
+
+        transport = StreamableHttpTransport(
+            _integration(),
+            transport=httpx2.MockTransport(handler),
+            validator=_public_validator(),
+            timeout=5.0,
+        )
+        prompts = await transport.list_prompts()
+        assert [prompt["name"] for prompt in prompts] == ["first", "second"]
+
+    asyncio.run(exercise())

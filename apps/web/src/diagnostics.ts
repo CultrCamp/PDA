@@ -1,5 +1,11 @@
-import { DEVICE_PROOF_HEADER, csrfToken, deviceProofHeader } from "./authApi.ts";
+import {
+  DEVICE_PROOF_HEADER,
+  csrfToken,
+  deviceProofHeader,
+  retryExpiredSession,
+} from "./authApi.ts";
 import { ChatRequestError, chatRequest } from "./chat.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type CaptureStreamKind = "conversation" | "agentic_task_run";
 export type CaptureOutcome = "succeeded" | "failed" | "cancelled";
@@ -350,14 +356,18 @@ export async function downloadCaptureExport(
 ): Promise<string> {
   const redacted = options.redacted ?? false;
   const exportUrl = `/api/v1/diagnostics/context/streams/${kind}/${encodeURIComponent(streamId)}/export?redacted=${redacted ? "true" : "false"}`;
-  const proof = await deviceProofHeader("GET", exportUrl);
-  const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
-  if (proof) headers[DEVICE_PROOF_HEADER] = proof;
-  const response = await fetch(exportUrl, {
-    method: "GET",
-    cache: "no-store",
-    headers,
-  });
+  const send = async (): Promise<Response> => {
+    const proof = await deviceProofHeader("GET", exportUrl);
+    const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
+    if (proof) headers[DEVICE_PROOF_HEADER] = proof;
+    return fetch(exportUrl, {
+      method: "GET",
+      cache: "no-store",
+      headers,
+    });
+  };
+  const response = await retryExpiredSession(exportUrl, await send(), send);
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as {
       code?: string;

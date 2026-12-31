@@ -1,4 +1,5 @@
-import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type DecisionProviderCapability = "decision";
@@ -274,12 +275,12 @@ export async function providerApiFetch<T>(path: string, init: RequestInit = {}):
     headers.set("Content-Type", "application/json");
   }
   const url = `/api/v1/providers${path}`;
-  const proofHeaders = await withDeviceProofHeaders(method, url, headers);
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     ...init,
     cache: "no-store",
-    headers: proofHeaders,
+    headers,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let message = "Provider 요청을 처리할 수 없습니다.";
     let code = "provider_request_failed";

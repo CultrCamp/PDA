@@ -1,6 +1,7 @@
 import { authenticatedFetch } from "./authApi.ts";
 import type { Message, TurnState, WidgetPart } from "./chat";
 import { isChatEvent, isOwnerEvent, isSpeechEvent } from "./events.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 import type { ChatEvent, OwnerEvent, RealtimeEvent, SpeechEvent } from "./events.ts";
 
 export {
@@ -402,6 +403,7 @@ async function probeSseStatus(url: string): Promise<number | null> {
     });
     const status = response.status;
     void response.body?.cancel().catch(() => {});
+    if (isSessionExpiredStatus(status)) expireSession();
     return status;
   } catch {
     return null;

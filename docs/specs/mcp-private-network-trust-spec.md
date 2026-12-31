@@ -1,14 +1,14 @@
 # MCP HTTP 사설·루프백 주소 허용 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — 소유자가 직접 입력한 MCP HTTP endpoint와 OAuth2 토큰 URL은 사설·루프백 주소를 포함해 `server.allow_private_network` 설정 없이 사용한다. HTTPS·TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata·link-local 차단은 유지한다. 코드·테스트 변경과 SRS/ADR/SECURITY/IA 문서 갱신을 포함한다.
-- **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-041](adrs/ADR-041.md), [ADR-043](adrs/ADR-043.md), [US-17](user_story/US-17.md), [US-23](user_story/US-23.md)
-- **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](work-orders/mcp-private-network-trust/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
+- **관련**: [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-017](../adrs/ADR-017.md), [ADR-030](../adrs/ADR-030.md), [ADR-039](../adrs/ADR-039.md), [ADR-041](../adrs/ADR-041.md), [ADR-043](../adrs/ADR-043.md), [US-17](../user_story/US-17.md), [US-23](../user_story/US-23.md)
+- **상태**: 구현 반영. 검증 명령·결과와 미검증 항목은 [작업 기록](../work-orders/mcp-private-network-trust/README.md)을 따른다. 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
 
 소유자가 `/settings/integrations`에서 사설 LAN이나 루프백 주소로 해석되는 HTTPS MCP HTTP 서버를 등록하면, 통합은 저장되지만 도구 발견·도구 호출·재발견(refresh)과 OAuth2 토큰 요청이 `endpoint_not_allowed`로 실패한다. 사설·루프백 목적지는 `SafeDestinationValidator`가 차단하며, 이를 허용하려면 설치 설정 YAML의 `server.allow_private_network: true`를 직접 편집하고 서버를 재시작해야 한다. 제품 안에는 이 설정을 바꾸는 경로가 없다.
 
-단일 사용자 제품에서 소유자가 곧 관리자이고, 사용자가 직접 입력·등록·활성화한 MCP는 별도 서버 설정 없이 즉시 사용·테스트할 수 있어야 한다는 [ADR-017](adrs/ADR-017.md)의 즉시 사용 원칙과 충돌한다. 사설 주소를 사용하려면 YAML 편집과 재시작이 필요하다는 점은 [ADR-039](adrs/ADR-039.md)가 hostname allowlist에서 제거한 마찰과 같고, 최신 [ADR-041](adrs/ADR-041.md)이 파일 저장소 endpoint에 대해 “사용자가 입력한 주소는 별도 차단·허용 설정 없이 신뢰한다”고 정한 방향과도 어긋난다. 재발견 실패는 503 `discovery_failed`로 응답하고 서버 로그에 `code=endpoint_not_allowed cause=private_network_blocked` 같은 원인이 남는다.
+단일 사용자 제품에서 소유자가 곧 관리자이고, 사용자가 직접 입력·등록·활성화한 MCP는 별도 서버 설정 없이 즉시 사용·테스트할 수 있어야 한다는 [ADR-017](../adrs/ADR-017.md)의 즉시 사용 원칙과 충돌한다. 사설 주소를 사용하려면 YAML 편집과 재시작이 필요하다는 점은 [ADR-039](../adrs/ADR-039.md)가 hostname allowlist에서 제거한 마찰과 같고, 최신 [ADR-041](../adrs/ADR-041.md)이 파일 저장소 endpoint에 대해 “사용자가 입력한 주소는 별도 차단·허용 설정 없이 신뢰한다”고 정한 방향과도 어긋난다. 재발견 실패는 503 `discovery_failed`로 응답하고 서버 로그에 `code=endpoint_not_allowed cause=private_network_blocked` 같은 원인이 남는다.
 
 ## Solution
 
@@ -26,7 +26,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-23 — MCP HTTP 사설·루프백 주소 허용과 즉시 사용](user_story/US-23.md)에 있다.
+사용자 스토리는 [US-23 — MCP HTTP 사설·루프백 주소 허용과 즉시 사용](../user_story/US-23.md)에 있다.
 
 ## Implementation Decisions
 
@@ -37,7 +37,7 @@
 - **설정 스키마 유지**: `server.allow_private_network` 필드는 서버 설정 스키마에 유지한다. 이 필드는 Decision Provider 등 다른 서버 발 요청의 사설 네트워크 허용 여부에 계속 사용한다. 기존 YAML에 값이 있거나 없어도 로드되며, MCP 동작은 이 값과 무관하다. DB 스키마·마이그레이션 변경은 없다.
 - **오류·로그·화면**: HTTPS가 아닌 endpoint·토큰 URL, metadata·link-local 등 차단된 목적지, TLS 인증서 오류는 계속 `endpoint_not_allowed`(또는 기존 오류 코드)로 실패한다. 재발견 실패는 기존처럼 503 `discovery_failed`로 응답하고 서버 로그에 하위 전송 오류 코드와 원인 코드를 남긴다. 연동 화면의 기존 오류 안내와 저장 유지 동작은 그대로 둔다.
 - **유지되는 샌드박스·정책**: STDIO의 `server.mcp_command_allowlist`·`server.mcp_cwd_allowlist`, write-only 비밀값 저장, OAuth2 인증 흐름, 응답 크기·timeout·동시성 제한, 도구 스키마·정책 검증, 불신 데이터 처리는 이 변경으로 완화하지 않는다.
-- **문서 정합화**: [FR-11](srs/FR-11.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [SECURITY](SECURITY.md), [IA](IA.md), [DEPLOYMENT](DEPLOYMENT.md), [README](../README.md), [MCP HTTP endpoint allowlist 제거 스펙](mcp-http-endpoint-allowlist-spec.md), [US-17](user_story/US-17.md)을 갱신하고 새 결정을 [ADR-043](adrs/ADR-043.md), 사용자 스토리를 [US-23](user_story/US-23.md)에 기록한다. 파일 저장소(S3)의 주소 신뢰 정책([ADR-041](adrs/ADR-041.md))과 알림 채널·Web Push의 채널별 `allow_private_network` 정책은 바꾸지 않는다.
+- **문서 정합화**: [FR-11](../srs/FR-11.md), [ADR-030](../adrs/ADR-030.md), [ADR-039](../adrs/ADR-039.md), [SECURITY](../SECURITY.md), [IA](../IA.md), [DEPLOYMENT](../DEPLOYMENT.md), [README](../../README.md), [MCP HTTP endpoint allowlist 제거 스펙](mcp-http-endpoint-allowlist-spec.md), [US-17](../user_story/US-17.md)을 갱신하고 새 결정을 [ADR-043](../adrs/ADR-043.md), 사용자 스토리를 [US-23](../user_story/US-23.md)에 기록한다. 파일 저장소(S3)의 주소 신뢰 정책([ADR-041](../adrs/ADR-041.md))과 알림 채널·Web Push의 채널별 `allow_private_network` 정책은 바꾸지 않는다.
 
 ## Testing Decisions
 
@@ -56,7 +56,7 @@
 - TLS 인증서 검증 비활성화, 리다이렉트 추종 허용.
 - metadata·link-local·unspecified·multicast·reserved·Teredo 주소 허용.
 - `server.allow_private_network` 설정 필드의 스키마 제거 또는 마이그레이션.
-- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업은 [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md)과 [ADR-044](adrs/ADR-044.md)에서 다룬다.
+- 표준 MCP JSON-RPC 전송(initialize 핸드셰이크, SSE, `Mcp-Session-Id` 등) 호환 작업은 [MCP 2026-07-28 표준 프로토콜 구현 스펙](mcp-protocol-standard-spec.md)과 [ADR-044](../adrs/ADR-044.md)에서 다룬다.
 - 실제 외부 MCP 서비스 대상 테스트(사용자 허용 범위에서만 수행).
 - GitHub 이슈 생성(`to-spec` 규칙에 따라 이슈를 만들지 않는다).
 
@@ -64,10 +64,10 @@
 
 - 2026-12-30 사용자 지시 원문:
   > "@to-spec 사설·루프백 허용, allow_private_network 설정 의존 제거. HTTPS·TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata/link-local 차단은 유지. 코드·테스트 변경 필요, SRS/ADR/SECURITY/IA 문서갱신."
-- 이 변경은 [ADR-017](adrs/ADR-017.md)의 소유자 책임·즉시 사용 원칙과 [ADR-041](adrs/ADR-041.md)의 사용자 입력 주소 신뢰 방향을 MCP HTTP endpoint·OAuth2 토큰 URL에 적용하는 결정이다. [ADR-039](adrs/ADR-039.md)의 SSRF 경계 유지 중 MCP HTTP 사설·루프백 차단과 `server.allow_private_network` opt-in 부분을 대체한다.
+- 이 변경은 [ADR-017](../adrs/ADR-017.md)의 소유자 책임·즉시 사용 원칙과 [ADR-041](../adrs/ADR-041.md)의 사용자 입력 주소 신뢰 방향을 MCP HTTP endpoint·OAuth2 토큰 URL에 적용하는 결정이다. [ADR-039](../adrs/ADR-039.md)의 SSRF 경계 유지 중 MCP HTTP 사설·루프백 차단과 `server.allow_private_network` opt-in 부분을 대체한다.
 - 구현 전 기준선(현재 코드): MCP HTTP transport와 MCP OAuth2 토큰 요청은 `allow_private_network` 값(서버 구성은 `server.allow_private_network`)을 `SafeDestinationValidator`에 전달하며, 기본값 `false`에서 사설·루프백 주소가 `endpoint_not_allowed`로 차단된다. 서버 배선 테스트는 MCP 관리자·transport factory가 이 설정을 전달받는지 확인한다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다.
-- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았고, 2026-12-30 사용자 지시로 구현·검증을 별도 작업에서 수행해 결과를 [작업 기록](work-orders/mcp-private-network-trust/README.md)에 기록했다.
+- 스펙 작성 단계에서는 런타임 코드·마이그레이션·테스트를 변경하지 않았고, 2026-12-30 사용자 지시로 구현·검증을 별도 작업에서 수행해 결과를 [작업 기록](../work-orders/mcp-private-network-trust/README.md)에 기록했다.
 
 ### 요구사항 보존 대응표
 

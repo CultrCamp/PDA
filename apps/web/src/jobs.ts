@@ -1,4 +1,5 @@
-import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type JobBudgetView = {
   max_tokens: number | null;
@@ -70,12 +71,12 @@ async function jobRequest<T>(path: string, signal: AbortSignal, timeoutMs = 7000
   const headers = new Headers();
   headers.set("X-CSRF-Token", csrfToken());
   const url = `/api/v1${path}`;
-  const proofHeaders = await withDeviceProofHeaders("GET", url, headers);
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     cache: "no-store",
-    headers: proofHeaders,
+    headers,
     signal: combined,
   });
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     const error = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
     throw new JobRequestError(

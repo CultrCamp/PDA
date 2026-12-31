@@ -1,8 +1,8 @@
 # 인증 아키텍처 재설계 — 지속적 디바이스 바인딩 서버 상태 기반 세션
 
-- **버전**: 1.0 (설계 제안)
-- **기준일**: 2026-12-26 (KST)
-- **상태**: 사용자 설계 검토·승인 대기. 구현·마이그레이션·검증 완료를 뜻하지 않는다.
+- **버전**: 1.1 (2026-12-31 확정)
+- **기준일**: 2026-12-31 (KST)
+- **상태**: 사용자 승인(2026-12-31, #461). 구현·마이그레이션·검증 완료를 뜻하지 않는다.
 - **관련 요구사항**: [FR-12/26/27](../../srs/FR-12-26-27.md) FR-12.1~131, [NFR-15](../../srs/NFR.md)
 - **관련 결정**: [ADR-035](../../adrs/ADR-035.md), [ADR-036](../../adrs/ADR-036.md), [ADR-037](../../adrs/ADR-037.md)
 - **사용자 스토리**: [US-10](../../user_story/US-10.md)
@@ -46,7 +46,7 @@ Passkey 기반 Opaque Stateful Session을 유지하고 다음 구조로 전환�
 | 원칙 | 내용 | 요구사항 |
 | --- | --- | --- |
 | P1 | 단일 소유자 시스템 | FR-12.1, FR-12.129 |
-| P2 | WebAuthn/Passkey 기본, 선택 OIDC RP | FR-12.2, FR-12.129~131 |
+| P2 | WebAuthn/Passkey 기본 (선택 OIDC RP는 #4 NOT_PLANNED로 범위 제외 — 2026-12-31 #461) | FR-12.2, FR-12.129~131 |
 | P3 | 자체 인증에 JWT Access/Refresh Token 미도입 | FR-12.3 |
 | P4 | 서버 측 Opaque Stateful Session 유지 | FR-12.4, FR-12.56~57 |
 | P5 | Credential·Device·Session 생명주기 독립 | FR-12.5, FR-12.13~21 |
@@ -55,7 +55,7 @@ Passkey 기반 Opaque Stateful Session을 유지하고 다음 구조로 전환�
 | P8 | 장기 로그인 유지와 민감 작업 Step-up 분리 | FR-12.7, FR-12.75~81 |
 | P9 | 내부 백그라운드 작업이 브라우저 세션에 비종속 | FR-12.8, FR-12.74 |
 | P10 | 디바이스 신뢰 ≠ UP/UV | FR-12.5, FR-12.30, FR-12.75 |
-| P11 | 외부 OIDC 토큰을 자체 세션과 분리 | FR-12.2, FR-12.11, FR-12.119, FR-12.130 |
+| P11 | 외부 OIDC 토큰을 자체 세션과 분리 (OIDC 범위 제외 — 2026-12-31 #461) | FR-12.2, FR-12.11, FR-12.119, FR-12.130 |
 | P12 | 암묵적 보안 fallback 금지 | FR-12.9, FR-12.38, FR-12.53 |
 
 ## 5. 도메인 모델
@@ -119,14 +119,14 @@ erDiagram
 
 - 용도: setup, login, register-credential, reauth/step-up, device-register, device-proof/renew, device-key-rotate, recovery, connection-ticket.
 - 필드: 식별자/해시, 용도, 상태(WebAuthn ceremony state), 바인딩(세션·디바이스·동작·origin), 생성·만료·소비 시각.
-- 256bit 이상 난수, 짧은 TTL(후보 120초), 단일 사용. 소비 검사와 소비는 조건부 UPDATE 또는 행 잠금으로 원자적으로 처리하며 상태 변경과 같은 트랜잭션에 둔다.
+- 256bit 이상 난수, 짧은 TTL(120초), 단일 사용. 소비 검사와 소비는 조건부 UPDATE 또는 행 잠금으로 원자적으로 처리하며 상태 변경과 같은 트랜잭션에 둔다.
 - 용도가 다른 Challenge, 다른 세션·디바이스·origin에 발급한 Challenge, 만료·소비된 Challenge는 거부한다.
 
 ### 5.7 Recovery
 
 - 복구 코드: CSPRNG 192bit 이상, salt 포함 일방향 해시, 일회성, 만료, 시도 제한. 원문은 생성 시 한 번만 표시한다.
 - 복구 세션: 짧은 절대 수명, 재발급·신뢰 연장 불가, 새 Credential 등록(UV)과 새 Device 등록 외 작업 불가.
-- 복구 성공 시 모든 세션·디바이스 신뢰·디바이스 키·진행 중 Challenge·나머지 복구 코드를 원자적으로 폐기한다. 기존 Credential은 자동 삭제하지 않고 검토 대상으로 표시한다.
+- 복구 성공 시 모든 세션·디바이스 신뢰·디바이스 키·진행 중 Challenge·나머지 복구 코드와 기존 Credential을 같은 트랜잭션에서 원자적으로 폐기한다(2026-12-31 #461).
 
 ## 6. 인증·세션 상태 전이와 시퀀스
 
@@ -645,16 +645,16 @@ sequenceDiagram
 
 ### 7.1 시간축
 
-| 시간축 | 의미 | 제안 후보 | 근거와 트레이드오프 |
+| 시간축 | 의미 | 확정값 | 근거와 트레이드오프 |
 | --- | --- | --- | --- |
 | Session Idle Timeout | 마지막 실제 사용자 활동 이후 만료 | Level 1 7일, Level 2 14일, Level 0 30분 | 상시 컴패니언은 며칠간 대화가 없을 수 있다. 만료 후에도 신뢰 디바이스는 소유 증명으로 무로그인 재개하므로 짧은 유휴 만료의 사용성 비용이 작다. 실제 활동만 연장한다. |
 | Session Absolute Lifetime | 개별 세션의 최대 수명 | Level 1 30일, Level 2 90일, Level 0 24시간 | 회전해도 개별 세션의 절대 수명은 늘리지 않는다. 새 세션은 소유 증명으로 발급한다. 비바인딩 Bearer는 짧게 제한한다. |
-| Session Rotation Interval | 세션 토큰 교체 주기 | 24시간 | 탈취 Cookie의 유효 창을 제한한다. 이전 토큰 Grace는 후보 60초이며 재회전·Step-up에 쓰지 않는다. |
-| Device Proof Freshness | 디바이스 소유 증명의 유효 기간 | 요청 증명 `iat` 허용 창 ±60초, 장기 연결 재증명 5분 | 요청마다 새 증명을 검증한다. 연결은 주기 재증명한다. Challenge TTL 후보 120초, 단일 사용. |
+| Session Rotation Interval | 세션 토큰 교체 주기 | 24시간 | 탈취 Cookie의 유효 창을 제한한다. 이전 토큰 Grace는 60초이며 재회전·Step-up에 쓰지 않는다. |
+| Device Proof Freshness | 디바이스 소유 증명의 유효 기간 | 요청 증명 `iat` 허용 창 ±60초, 장기 연결 재증명 5분 | 요청마다 새 증명을 검증한다. 연결은 주기 재증명한다. Challenge TTL 120초, 단일 사용. 연결 티켓 TTL 30초. |
 | Device Trust Lifetime | 등록 디바이스 신뢰의 유효 기간 | Level 1 180일, Level 2 365일 | 자동 연장하지 않는다. 만료 시 해당 디바이스에서 WebAuthn UV로 재신뢰한다. 세션 절대 만료보다 우선한다. |
-| User Verification Freshness | 민감 작업을 허용하는 UV 신선도 | 300초 | 기존 `reauth_seconds` 후보를 유지한다. Step-up은 세션 절대 만료를 연장하지 않는다. |
+| User Verification Freshness | 민감 작업을 허용하는 UV 신선도 | 300초 | 기존 `reauth_seconds` 300초를 유지한다. Step-up은 세션 절대 만료를 연장하지 않는다. |
 
-수치는 확정 요구사항이 아니다. 구현·측정 후 ADR에서 확정하며 코드 밖 설정값으로 둔다. 기존 구현의 30분/24시간/300초는 Level 0·UV 기본 후보로 남긴다.
+2026-12-31 사용자 승인(#461)으로 확정한 값이다. 코드 밖 설정값으로 두고 변경 시 새 평가부터 적용한다. 허용 범위는 양의 정수와 논리 제약(유휴 ≤ 절대, Grace < 회전 주기, 증명 허용 창 < Challenge TTL 등)만 검증한다.
 
 ### 7.2 사용자 활동 분류
 
@@ -672,11 +672,12 @@ sequenceDiagram
 
 | 수준 | 세션 절대 | 유휴 | 회전 | 증명 신선도 | 디바이스 신뢰 | 무로그인 재발급 | 민감 작업 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Level 0 | 24시간 후보 | 30분 후보 | 해당 없음(로그인 세션) | 요청 증명 없음 | 불가 | 불가 | UV Step-up |
-| Level 1 | 30일 후보 | 7일 후보 | 24시간 후보 | 요청 ±60초, 연결 5분 | 180일 후보 | 가능(소유 증명) | UV Step-up |
-| Level 2 | 90일 후보 | 14일 후보 | 24시간 후보 | 요청 ±60초, 연결 5분 | 365일 후보 | 가능(소유 증명) | UV Step-up |
+| Level 0 | 24시간 | 30분 | 해당 없음(로그인 세션) | 요청 증명 없음 | 불가 | 불가 | UV Step-up |
+| Level 1 | 30일 | 7일 | 24시간 | 요청 ±60초, 연결 5분 | 180일 | 가능(소유 증명) | UV Step-up |
+| Level 2 | 90일 | 14일 | 24시간 | 요청 ±60초, 연결 5분 | 365일 | 가능(소유 증명) | UV Step-up |
 
-- Level 2는 검증 가능한 하드웨어 보호 근거가 있을 때만 부여한다. WebCrypto non-extractable 키와 하드웨어 비검증 DBSC는 Level 1이다.
+- Level 0 제한 세션을 허용한다(2026-12-31 #461). 추가 민감 기능 차단은 두지 않는다.
+- Level 2는 검증 가능한 하드웨어 보호 근거가 있을 때만 부여한다. WebCrypto non-extractable 키와 하드웨어 비검증 DBSC는 Level 1이다. Level 2는 이번 범위에서 구현하지 않는다(Level 1이 구현 상한, 2026-12-31 #461).
 - 보증 수준이 낮아지는 변경은 자동으로 허용하지 않는다. 사용자에게 상태를 표시하고 정책에 따라 재등록·재인증을 요구한다.
 
 ## 8. 디바이스 소유 증명과 보증 수준
@@ -712,21 +713,22 @@ sequenceDiagram
 ```
 
 - `aud`는 canonical HTTPS origin과 정확히 일치한다. `htu`는 scheme·host 소문자, 기본 포트 제거, path와 query를 포함한 canonical URI이며 fragment는 제외한다. `htm`은 실제 HTTP method와 일치한다.
-- `iat`는 서버 시각 기준 허용 창(후보 ±60초) 안이어야 한다. `jti`는 128bit 이상 난수이며 허용 창 이상의 기간 동안 재사용을 거부한다.
+- `iat`는 서버 시각 기준 허용 창(±60초) 안이어야 한다. `jti`는 128bit 이상 난수이며 5분 동안 재사용을 거부한다.
 - `did`는 세션의 Device와 일치하고 `sid`는 세션 공개 ID와 일치한다. `ch`는 Challenge 기반 작업에서만 요구하며 해당 Challenge의 용도·바인딩과 일치해야 한다.
+- **적용 범위**: 요청 증명은 Device-bound(Level 1 이상) 세션의 모든 인증된 API 요청에 요구한다(2026-12-31 #461). Level 0 제한 세션은 쿠키 전용으로 예외다.
 - 검증 순서: 헤더 1개·형식 → 알고리즘 허용 목록 → 활성 Device Key 조회 → Device 신뢰 상태 → 세션·토큰 유효성 → 세션·Device 일치 → 서명 → `aud`·`htm`·`htu` → `iat` → `jti` 미사용 → `ch`(해당 시) → 정책·Step-up 검사.
-- **재전송 방지**: `jti` 해시를 공유 저장소의 재전송 기록에 허용 창 이상 보관한다. 유일 제약 위반은 재전송으로 거부한다. 저장소를 확인할 수 없으면 거부한다. 재전송 기록 원문은 로그에 남기지 않는다.
-- **Challenge 기반 작업**: Device 등록, 키 회전, 만료 세션 재발급, 세션 회전, 연결 티켓 발급은 서버 Challenge에 서명한다. Challenge는 256bit 이상 난수, 용도·Device·Session·동작·origin 바인딩, TTL 후보 120초, 단일 사용이며 소비와 상태 변경을 같은 트랜잭션에서 처리한다.
+- **재전송 방지**: `jti` 해시를 PostgreSQL 재전송 기록 테이블에 유일 삽입으로 기록하고 5분 보존(±60초 허용 창의 2.5배) 후 1분 주기 배치로 정리한다. Redis는 도입하지 않는다. 유일 제약 위반은 재전송으로 거부한다. 저장소를 확인할 수 없으면 거부한다. 재전송 기록 원문은 로그에 남기지 않는다.
+- **Challenge 기반 작업**: Device 등록, 키 회전, 만료 세션 재발급, 세션 회전, 연결 티켓 발급은 서버 Challenge에 서명한다. Challenge는 256bit 이상 난수, 용도·Device·Session·동작·origin 바인딩, TTL 120초, 단일 사용이며 소비와 상태 변경을 같은 트랜잭션에서 처리한다.
 - **키 회전**: 새 키 등록 요청에 기존 키의 Challenge 서명과 새 키의 Challenge 소유 증명을 함께 포함한다. 서버는 새 키를 활성화하고 이전 키를 짧은 Grace 후 폐기한다. Grace 중 이전 키 서명 요청은 허용하되 재회전은 새 키로만 수행한다.
 - **동시 요청**: 각 요청의 `jti`는 독립이며 재전송 기록 삽입은 세션 행 잠금과 무관하다. 세션 회전·재발급·폐기·Device 폐기는 대상 행 잠금 또는 조건부 갱신으로 직렬화한다. 같은 Challenge의 동시 소비는 하나만 성공한다.
 - **실패 처리**: 서명·origin·바인딩·만료·재전송 실패는 상세 원인을 노출하지 않는 일반 인증 오류로 응답한다. Device·키 단위 Rate Limit과 보안 감사를 적용한다. 폐기·만료된 Device·키·세션은 즉시 거부한다.
-- **장기 연결**: WebSocket·SSE·음성은 HTTP 증명으로 발급한 연결 티켓(256bit, 후보 TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩)으로 시작한다. 서버는 연결을 Session·Device에 묶고 주기적으로 Challenge 기반 재증명을 수행한다. 연결 티켓 원문은 로그·메트릭에 남기지 않는다. 브라우저 WebSocket이 사용자 정의 헤더를 못 보내는 제약 때문에 쿼리·서브프로토콜 등 전달 방식을 구현 시 정하며, 로그에서 값을 제거한다.
+- **장기 연결**: WebSocket·SSE·음성은 HTTP 증명으로 발급한 연결 티켓(256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩)으로 시작한다. 서버는 연결을 Session·Device에 묶고 5분 주기로 Challenge 기반 재증명을 수행한다. 연결 티켓 원문은 로그·메트릭에 남기지 않는다. 브라우저 WebSocket이 사용자 정의 헤더를 못 보내는 제약 때문에 쿼리·서브프로토콜 등 전달 방식을 구현 시 정하며, 로그에서 값을 제거한다.
 
 ### 8.3 보증 수준별 허용 정책
 
-- **Level 0(비바인딩)**: WebCrypto·IndexedDB를 지원하지 않거나 저장소가 초기화된 환경, 신규 디바이스 신뢰 등록 전 세션. 신뢰 디바이스 등록·무로그인 재발급 불가. 짧은 만료(후보 절대 24시간, 유휴 30분)와 Passkey 재로그인. 민감 작업 UV Step-up. 세션을 전면 차단할지 제한 세션만 허용할지는 미결정 사항이다.
-- **Level 1(소프트웨어 보호 Device-bound)**: WebCrypto 비추출 키. 신뢰 디바이스 등록·소유 증명 기반 무로그인 재발급·장기 세션 허용. 후보 30일/7일/24시간/24시간/180일. 민감 작업 UV Step-up.
-- **Level 2(하드웨어 보호 Device-bound)**: 검증 가능한 하드웨어 보호 근거가 있는 키. 후보 90일/14일/24시간/7일/365일. 민감 작업 UV Step-up은 그대로 요구한다.
+- **Level 0(비바인딩)**: WebCrypto·IndexedDB를 지원하지 않거나 저장소가 초기화된 환경, 신규 디바이스 신뢰 등록 전 세션. 신뢰 디바이스 등록·무로그인 재발급 불가. 짧은 만료(절대 24시간, 유휴 30분)와 Passkey 재로그인. 민감 작업 UV Step-up. 제한 세션을 허용한다(2026-12-31 #461). 추가 민감 기능 차단은 두지 않는다.
+- **Level 1(소프트웨어 보호 Device-bound)**: WebCrypto 비추출 키. 신뢰 디바이스 등록·소유 증명 기반 무로그인 재발급·장기 세션 허용. 확정: 절대 30일·유휴 7일·회전 24시간·요청 증명 ±60초·장기 연결 재증명 5분·디바이스 신뢰 180일. 민감 작업 UV Step-up.
+- **Level 2(하드웨어 보호 Device-bound)**: 검증 가능한 하드웨어 보호 근거가 있는 키. 확정: 절대 90일·유휴 14일·회전 24시간·요청 증명 ±60초·장기 연결 재증명 5분·디바이스 신뢰 365일. 민감 작업 UV Step-up은 그대로 요구한다. 이번 범위에서 구현하지 않는다(Level 1이 구현 상한, 2026-12-31 #461).
 - **금지**: WebCrypto non-extractable 키를 하드웨어 키로 간주하지 않는다. DBSC는 하드웨어 보증을 서버에 노출하지 않으므로 별도 검증 신호가 없으면 Level 2로 분류하지 않는다. WebAuthn Credential의 하드웨어 보안 키 여부를 Device Key 보증으로 전용하지 않는다.
 - **Fallback**: 상위 수준 흐름이 하위 수준으로 자동 강등되지 않는다. 미지원·키 손실·저장소 초기화는 사용자에게 상태를 표시하고 재등록·재인증을 요구한다. DBSC 미지원 환경은 기본 WebCrypto PoP 경로를 사용하며, DBSC가 있어도 서버 만료·Step-up·폐기를 유지한다.
 
@@ -756,7 +758,7 @@ sequenceDiagram
 
 | 분류 | 예 | 기존 요구사항 | 요구사항 |
 | --- | --- | --- | --- |
-| Credential | Passkey 등록·폐기, OIDC 연결 변경 | Passkey 등록/삭제, OIDC 연결 변경 | FR-12.24~25, FR-12.75 |
+| Credential | Passkey 등록·폐기 (OIDC 연결 변경은 OIDC 범위 제외 — 2026-12-31 #461) | Passkey 등록/삭제, OIDC 연결 변경 | FR-12.24~25, FR-12.75 |
 | Device | Device 등록·신뢰 갱신·상태 변경·폐기 | 신규 | FR-12.30~39, FR-12.75 |
 | Session | 다른 세션·디바이스 폐기, 전체 세션 폐기 | 세션/등록 기기 폐기 | FR-12.68~69, FR-12.75 |
 | Recovery | 복구 코드 생성·재발급 | 복구코드 발행 | FR-12.75, FR-12.87 |
@@ -803,7 +805,6 @@ sequenceDiagram
 | --- | --- |
 | `owner` | id, singleton, display_name, created_at, updated_at |
 | `passkey_credential` | id, owner_id, credential_id unique, public_key, aaguid, transports, sign_count, flags, backup_eligible, backup_state, label, created_at, last_used_at, revoked_at, revoked_reason |
-| `auth_identity` | owner_id, type(OIDC), issuer, subject, linked_at, active; unique(issuer, subject) |
 | `device` | id, owner_id, name, client_type, assurance_level, trust_state, trust_established_at, trust_expires_at, created_at, last_seen_at, last_proof_at, capabilities, revoked_at, revoked_reason, version |
 | `device_key` | id, device_id, key_id unique, public_key_jwk, algorithm, protection, created_at, last_used_at, expires_at, rotated_from_key_id, retired_at, revoked_at, revoked_reason |
 | `auth_session` | id(공개), owner_id, device_id nullable, initial_credential_id nullable, auth_method, binding_level, issued_at, last_activity_at, last_proof_at, last_verified_at, absolute_expires_at, revoked_at, revoked_reason, recovery, version |
@@ -818,7 +819,8 @@ sequenceDiagram
 
 - 토큰·Challenge·Setup Token·복구 코드는 해시만 저장한다. 개인키는 서버에 없다.
 - 모든 시간은 UTC `timestamptz`로 저장하고 서버·DB 시각으로 판정한다.
-- 기존 `auth_state`는 호환 기간 동안 보존하고 이후 별도 정리한다. 기존 `auth_audit` 행은 보존한다.
+- 기존 `auth_state`는 마이그레이션 트랜잭션에서 즉시 삭제한다(호환 기간 보존 없음, 2026-12-31 #461). 기존 `auth_audit` 행은 보존한다.
+- OIDC 범위 제외(#4 NOT_PLANNED, 2026-12-31 #461)로 `auth_identity` 테이블은 두지 않는다.
 
 ### 10.4 동시성 모델
 
@@ -850,7 +852,7 @@ sequenceDiagram
 
 | 상황 | 위험 | 대응 |
 | --- | --- | --- |
-| 여러 탭의 동시 요청 | 회전 직후 이전 토큰 요청이 401 | 토큰 패밀리 + 짧은 Grace(후보 60초), 이전 토큰은 인증만 허용 |
+| 여러 탭의 동시 요청 | 회전 직후 이전 토큰 요청이 401 | 토큰 패밀리 + 짧은 Grace(60초), 이전 토큰은 인증만 허용 |
 | 회전 중 기존 토큰 사용 | Grace 중 재회전·권한 상승 | 이전 토큰으로 회전·Step-up 불가, 새 토큰만 회전 |
 | 복수 동시 갱신 요청 | 새 세션·토큰 중복 발급 | Device 행 잠금·조건부 갱신, 하나만 성공 |
 | WebSocket 유지 중 회전 | 기존 연결의 세션 참조 불일치 | 연결은 Session 공개 ID 기준, 토큰 교체와 무관하게 유지하되 주기 재검증 |
@@ -866,7 +868,7 @@ sequenceDiagram
 - 회전은 인증된 세션과 유효한 요청 증명(또는 Challenge 기반 증명)을 요구한다.
 - 새 토큰·새 CSRF를 생성하고 이전 토큰 행에 `retired_at`·`grace_expires_at`을 기록한다. 이전 토큰은 Grace 동안 같은 세션·Device 인증에만 쓰고 재회전·Step-up에 쓰지 못한다.
 - 로그아웃·세션 폐기·Device 폐기·Credential 폐기·전체 폐기는 Grace를 무시하고 패밀리 전체를 즉시 무효화한다.
-- Grace 최대 시간은 코드 밖 설정값이며 후보 60초다. 길게 허용할수록 탈취 토큰의 유효 창이 늘어난다.
+- Grace 최대 시간은 코드 밖 설정값이며 60초다. 길게 허용할수록 탈취 토큰의 유효 창이 늘어난다.
 
 ### 11.3 폐기 전파
 
@@ -949,7 +951,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | C19 | 정규화 저장소·행 잠금·조건부 갱신·단일 사용 Challenge | T13, T14 | FR-12.104~111 |
 | C20 | 폐기 원장·soft revoke·백업 복원 대조·restore guard | T18 | FR-12.70, FR-12.100~103 |
 | C21 | 연결 티켓 단일 사용·TTL·로그 제거, 장기 연결 재검증·재증명 | T1, T14, T20 | FR-12.48, FR-12.69 |
-| C22 | OIDC RP PKCE·state·nonce·issuer/subject, 서버 측 토큰 | T23 | FR-12.128~131 |
+| C22 | OIDC RP PKCE·state·nonce·issuer/subject, 서버 측 토큰 (OIDC 범위 제외 — 2026-12-31 #461) | T23 | FR-12.128~131 |
 | C23 | 비밀 write-only, 토큰·키 localStorage 금지, Service Worker 캐시 제한 | T5, T20 | FR-12.112~120 |
 | C24 | 서버 시각 권위·NTP·허용 창·역행 보호 | T22 | FR-12.101 |
 | C25 | 마이그레이션 검증·원자성·롤백·감사 연속성 | T18 | FR-12.121~128 |
@@ -977,9 +979,9 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | `POST /api/v1/auth/recovery-codes` | 복구 코드 생성·재발급 | 세션 + 최근 UV | 코드는 응답에서 한 번만, 해시 저장 |
 | `POST /api/v1/auth/recover` | 복구 코드 사용 | 복구 코드 + Rate Limit | 전체 세션·Device·키·Challenge·나머지 코드 폐기, 제한 복구 세션 |
 | `POST /api/v1/auth/rotate` | 세션 토큰 회전 | 세션 + Device Proof | 새 토큰·CSRF, 이전 토큰 Grace, 절대 만료 유지 |
-| `POST /api/v1/auth/connection-ticket` | WS·SSE·음성 연결 티켓 | 세션 + Device Proof | 256bit, TTL 30초 후보, 단일 사용, Session·Device·origin·용도 바인딩 |
+| `POST /api/v1/auth/connection-ticket` | WS·SSE·음성 연결 티켓 | 세션 + Device Proof | 256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩 |
 
-- 인증된 API 요청은 `X-PDA-Device-Proof` 헤더에 JWS를 포함한다. 요청 증명이 없거나 실패하면 401이며 상세 원인을 노출하지 않는다.
+- 인증된 API 요청은 `X-PDA-Device-Proof` 헤더에 JWS를 포함한다(Device-bound 세션; Level 0 제한 세션은 쿠키 전용 예외 — 2026-12-31 #461). 요청 증명이 없거나 실패하면 401이며 상세 원인을 노출하지 않는다.
 - 상태 코드·오류 코드는 `step_up_required`, `device_proof_required`, `device_revoked`, `device_trust_expired`, `session_expired`, `session_revoked`, `auth_unavailable` 등 클라이언트가 구분 가능한 안정된 코드를 사용한다.
 - 응답·오류에 토큰·키·복구 코드 원문(복구 코드 생성 응답 제외)을 포함하지 않는다.
 
@@ -995,7 +997,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | UI 환경설정 | localStorage | 기존 기기별 설정 | 비밀·토큰·복구 코드 저장 금지 |
 | Service Worker 캐시 | Cache Storage | 정적 자산만 | 인증·민감 API 응답 캐시 금지(`no-store`) |
 | 연결 티켓 | 메모리 | 짧은 TTL·단일 사용 | 로그·메트릭·영속 저장 금지 |
-| OIDC 토큰 | 서버 측 | 서버 교환·검증 후 폐기 또는 암호화 보관 | 브라우저·로그 노출 금지 |
+| OIDC 토큰 | 서버 측 | 서버 교환·검증 후 폐기 또는 암호화 보관 | 브라우저·로그 노출 금지 (OIDC 범위 제외 — 2026-12-31 #461) |
 | 복구 코드 | 사용자 오프라인 보관 | 서버에는 salted hash만 | 생성 응답에서 한 번 표시, 브라우저 저장 금지 |
 | 외부 서비스 비밀 | 서버 비밀 저장소 | write-only·암호화·비밀 참조 | 화면·응답·로그 재표시 금지, 관리 시 Step-up |
 
@@ -1023,18 +1025,17 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 ### 17.2 절차
 
 1. **사전 점검**: DB 백업, 현재 `auth_state` schema_version·행 무결성, 감사 행 수·최대 시각, 기존 Setup Token·복구 코드 유효성 확인. 인증 쓰기를 중지할 유지보수 창을 확보한다.
-2. **전방향 Alembic 마이그레이션**: 정규화 테이블·인덱스·제약 생성, 기존 JSONB에서 Owner·Credential·유효 복구 코드·Setup Token 이관, 감사 nullable 컬럼 확장. 전체 이관은 단일 트랜잭션으로 수행한다.
+2. **전방향 Alembic 마이그레이션**: 정규화 테이블·인덱스·제약 생성, 기존 JSONB에서 Owner·Credential·유효 복구 코드·Setup Token 이관, 감사 nullable 컬럼 확장, 이관 검증 성공 후 같은 트랜잭션에서 `auth_state` 삭제. 전체 이관은 단일 트랜잭션으로 수행한다.
 3. **무결성 검증**: Owner ID, Credential 수·ID·공개키 데이터·counter·flags·label·폐기 상태, 복구 코드 해시·만료, Setup Token 해시·만료, 감사 행 수·연속성을 대조한다. 원문 토큰·개인키가 이관·로그에 없는지 검사한다.
 4. **세션 폐기 확인**: 이관된 세션 0건, Challenge 0건, 기존 Cookie 무효 확인. 클라이언트는 첫 요청에서 401을 받고 기존 Passkey로 로그인한다.
-5. **서버 기동**: 새 인증 저장소로 기동. 기존 `auth_state`는 호환 기간 동안 읽기 전용으로 보존한다. 첫 로그인 후 명시적 디바이스 등록을 안내한다.
+5. **서버 기동**: 새 인증 저장소로 기동. `auth_state`는 이관 트랜잭션에서 이미 삭제되었다. 첫 로그인 후 명시적 디바이스 등록을 안내한다.
 6. **사후 검증·감사**: 마이그레이션 이벤트, 검증 결과, 폐기한 세션 수를 감사한다. 신규 세션·Device 등록·Step-up·복구 흐름을 실제 저장소로 검증한다.
 
 ### 17.3 실패·롤백
 
 - 마이그레이션 트랜잭션 실패·검증 실패 시 전체 롤백하고 기존 스키마·`auth_state`를 보존한다. 서버는 Fail-closed로 기동을 중단하고 원인을 보고한다.
-- 신규 인증 쓰기가 시작되기 전에는 이전 애플리케이션 버전으로 롤백할 수 있다.
-- 첫 신규 인증 쓰기 이후에는 이전 스키마로의 자동 다운그레이드가 불가능하다. 백업 복원과 모든 세션 폐기·재인증으로 복구하며, 이중 권위·암묵적 다운그레이드를 허용하지 않는다.
-- 기존 `auth_state` 호환 기간·정리 시점은 미결정 사항이다.
+- 롤백은 마이그레이션 전 DB 백업 복원으로만 가능하다(2026-12-31 #461 결정: 인플레이스 다운그레이드 없음). 복원 후에는 모든 세션 폐기·재인증이 필요하며, 이중 권위·암묵적 다운그레이드를 허용하지 않는다.
+- 기존 `auth_state`는 호환 기간 없이 마이그레이션 트랜잭션에서 삭제한다(2026-12-31 #461).
 - 기존 Passkey 재등록은 요구하지 않는다. 기존 세션은 신뢰 디바이스로 승격하지 않는다.
 
 ## 18. 요구사항 추적성
@@ -1065,11 +1066,11 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | --- | --- | --- |
 | 단일 사용자·내부/외부 경로·Cloudflare Access | FR-12.1, FR-12.2, FR-12.129~131 | 유지·세분화 |
 | 자체 인증 enforce·명시적 disabled·상위 DENY·감사 유지 | FR-12.78, FR-12.95~103, FR-12.131 | 유지·세분화 |
-| WebAuthn/Passkey·OIDC RP·PKCE·state/nonce·JWKS·계정 연결 | FR-12.2, FR-12.22~23, FR-12.28, FR-12.128~131 | 유지·세분화 |
+| WebAuthn/Passkey·OIDC RP·PKCE·state/nonce·JWKS·계정 연결 | FR-12.2, FR-12.22~23, FR-12.28, FR-12.128~131 | 유지·세분화(OIDC 부분은 2026-12-31 #461로 범위 제외) |
 | 복구 코드·세션/기기 조회·폐기·Cookie·CSRF·WS origin | FR-12.56~74, FR-12.82~89, FR-12.129~131 | 유지·확장 |
 | Setup Token·마법사 비활성화·암호화·로그 제한·API Key 브라우저 금지 | FR-12.1, FR-12.75~81, FR-12.90~94, FR-12.120, FR-12.129~131 | 유지·세분화 |
 | 인증 경계 검증(설정 토큰·세션 만료/회전/철회·재인증) | FR-12.22~25, FR-12.56~74, FR-12.75~81 | 유지·확장 |
-| 인증 경계 검증(OIDC 검증·미연결 거부·IdP 장애) | FR-12.28, FR-12.89, FR-12.128~131 | 유지 |
+| 인증 경계 검증(OIDC 검증·미연결 거부·IdP 장애) | FR-12.28, FR-12.89, FR-12.128~131 | 유지(OIDC 부분은 2026-12-31 #461로 범위 제외) |
 | 인증 경계 검증(프록시·헤더·경로 분리) | FR-12.58, FR-12.129~131 | 유지 |
 
 ## 19. 구현 결정 (Implementation Decisions)
@@ -1077,7 +1078,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 - **모듈 경계**: 인증 API 경계, 인증 서비스(세션·디바이스·Challenge·Step-up·복구 정책), Device Proof 검증기, 연결 티켓·장기 연결 관리, 활동 분류기, 감사·폐기 원장 기록기, 정규화 저장소 저장소 계층으로 분리한다.
 - **인터페이스 계약**: 기존 인증 HTTP/WS 경계와 `AuthStore` 저장소 프로토콜을 확장한다. 새 저장소는 세션·토큰·디바이스·키·Challenge·복구·폐기 원장 연산을 개별 메서드로 제공하고 전체 상태 집계 객체를 노출하지 않는다.
 - **저장소**: [ADR-036](../../adrs/ADR-036.md)의 정규화 PostgreSQL. SQLAlchemy 2.x asyncio·Alembic·raw SQL 금지([ADR-023](../../adrs/ADR-023.md)). Redis 비권위.
-- **인증 수단**: WebAuthn/Passkey 기본, 선택 OIDC RP. 자체 JWT Access/Refresh Token 금지. OIDC 토큰 서버 측 분리.
+- **인증 수단**: WebAuthn/Passkey 기본(OIDC RP 요구사항은 #4 NOT_PLANNED로 범위 제외 — 2026-12-31 #461). 자체 JWT Access/Refresh Token 금지.
 - **디바이스 증명**: [ADR-037](../../adrs/ADR-037.md)의 요청별 JWS ES256 증명, Challenge 기반 등록·재발급·회전·연결 티켓, `jti` 재전송 기록, 키 회전.
 - **세션**: 토큰 패밀리(현재+Grace), 회전·절대·유휴·신뢰 만료 분리, 실제 사용자 활동만 유휴 연장, 활동 갱신 주기 제한.
 - **Step-up**: 민감 작업 목록·UV 신선도·동작 바인딩 Challenge·토큰 회전. 디바이스 증명은 UV 대체 불가.
@@ -1101,7 +1102,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 - **주 이음새(기존 선호)**: `install_auth(app, settings, store)`로 조립한 인증 HTTP/WS 경계와 `AuthStore` 저장소 프로토콜. 합성 브라우저 클라이언트(WebAuthn 인증기 + WebCrypto Device Key)가 HTTP·WebSocket·SSE·음성 경로를 호출하고 응답·Cookie·감사를 검증한다.
 - **저장소 계약 이음새**: 같은 동작 테스트를 메모리 저장소와 실제 PostgreSQL 저장소에서 실행한다. 동시성·잠금·마이그레이션·복원 테스트는 실제 PostgreSQL에서만 수행한다.
 - **최소 내부 이음새**: 시간 의존 테스트를 위한 주입 가능한 시계. 그 외 새 이음새를 늘리지 않는다.
-- 이 이음새 구성(인증 경계 + 저장소 프로토콜 + 시계)이 기대와 맞는지 사용자 확인이 필요하다.
+- 이 이음새 구성(인증 경계 + 저장소 프로토콜 + 시계)은 2026-12-31 #461 결정으로 채택되었다.
 
 ### 20.3 대상 모듈과 기존 선례
 
@@ -1152,22 +1153,24 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 ## 21. 범위 밖 (Out of Scope)
 
 - 애플리케이션 코드·DB DDL·API·UI·테스트 구현과 실제 마이그레이션 실행.
-- 시간축·정책 수치의 최종 확정.
-- DBSC 프로토콜 구현·브라우저별 동작 검증.
-- 전용 네이티브 클라이언트와 하드웨어 Attestation 검증 구현.
-- OIDC RP 신규 구현(관계·토큰 분리 원칙만 정의).
+- Level 2(하드웨어 보호 키·Attestation)와 DBSC 프로토콜 구현·브라우저별 동작 검증(Level 1이 구현 상한, 2026-12-31 #461).
+- 전용 네이티브 클라이언트 구현.
+- OIDC RP 요구사항과 `auth_identity` 테이블(#4 NOT_PLANNED, 2026-12-31 #461).
 - 관련 없는 기능의 설계 변경.
-- 사용자 설계 승인 전 구현 착수.
 
-## 22. 추가 검토 사항과 미결정 사항 (Further Notes)
+## 22. 확정 사항과 남은 검토 (Further Notes)
 
-- **시간축 확정**: 유휴(7~30일 후보), 절대(30/90일 후보), 회전(24시간 후보), 증명 신선도, 디바이스 신뢰(180/365일 후보), Grace(60초 후보), Challenge TTL(120초 후보), UV 신선도(300초 후보)의 최종값과 허용 범위.
-- **Level 0 정책**: 제한 세션 허용 여부와 차단 범위. 비지원 브라우저 사용자 경험과 보안의 Trade-off.
-- **요청 증명 범위**: 모든 인증 API 요청에 요구할지, 상태 변경 요청·장기 연결에만 요구할지. `jti` 재전송 기록 부하 측정.
-- **Level 2 근거**: 하드웨어 보증을 인정할 Attestation·브라우저 신호 요건.
-- **DBSC 채택 시점**: 표준화·브라우저 지원 기준과 어댑터 범위.
-- **복구 정책**: 복구 시 기존 Credential 자동 폐기 여부, 복구 후 알림 방식, 복구 코드 전부 폐기 정책의 최종 확인.
-- **민감 작업 분류**: 내보내기·삭제·외부 자격 증명·보안 경계 변경의 구체 범위와 작업별 UV 신선도.
-- **마이그레이션**: 기존 세션 전면 폐기(제안)와 제한 세션 이관의 최종 선택, 기존 `auth_state` 보존 기간.
-- **테스트 이음새**: 인증 HTTP/WS 경계 + 저장소 프로토콜 + 시계 이음새 확인.
-- **문서 승인**: ADR-035~037을 Accepted로 전환할지, SRS 요구사항을 확정할지 사용자 검토가 필요하다. 승인 전까지 구현하지 않는다.
+2026-12-31 사용자 승인(#461)으로 다음을 확정했다.
+
+- **시간축**: §7.1 표의 확정값. 허용 범위는 양의 정수와 논리 제약만 검증한다.
+- **Level 0 정책**: 제한 세션을 허용한다. 추가 민감 기능 차단은 두지 않는다.
+- **요청 증명 범위**: Device-bound 세션의 모든 인증된 API 요청에 요구한다. Level 0 제한 세션은 쿠키 전용으로 예외다.
+- **`jti` 재전송 기록**: PostgreSQL 테이블, 5분 보존, 1분 주기 배치 정리, 저장소 확인 불가 시 거부. Redis 미도입.
+- **복구 정책**: 복구 성공과 같은 트랜잭션에서 기존 Credential을 모두 폐기한다. 복구 후에는 "기존 Passkey가 모두 폐기됨"을 안내한다.
+- **민감 작업 분류**: §9.1 목록을 채택한다(OIDC 연결 변경 제외).
+- **마이그레이션**: 기존 세션 전면 폐기, `auth_state` 즉시 삭제, 롤백은 마이그레이션 전 DB 백업 복원으로만.
+- **테스트 이음새**: §20.2를 채택한다.
+- **범위 제외**: OIDC RP 요구사항과 `auth_identity` 테이블(#4 NOT_PLANNED), Level 2·DBSC·네이티브 클라이언트 구현.
+- **문서 상태**: ADR-035~037은 Accepted, SRS FR-12 절은 2026-12-31 승인으로 확정했다. 구현·검증 완료를 뜻하지 않는다.
+
+남은 검토 사항: Level 2 하드웨어 보증 근거와 DBSC 채택 시점은 후속 검토로 남긴다.

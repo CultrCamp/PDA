@@ -3129,6 +3129,76 @@ integration_tool = Table(
     CheckConstraint("length(effect) > 0", name="integration_tool_effect_check"),
 )
 
+integration_prompt = Table(
+    "integration_prompt",
+    metadata,
+    Column(
+        "integration_id",
+        _uuid(),
+        ForeignKey("integration.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("name", Text, primary_key=True),
+    Column("title", Text, nullable=False, server_default=text("''")),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column(
+        "arguments",
+        JSONB,
+        nullable=False,
+        server_default=text("'[]'::jsonb"),
+    ),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    CheckConstraint("length(name) > 0", name="integration_prompt_name_check"),
+    CheckConstraint(
+        "jsonb_typeof(arguments) = 'array'",
+        name="integration_prompt_arguments_check",
+    ),
+)
+
+integration_resource = Table(
+    "integration_resource",
+    metadata,
+    Column(
+        "integration_id",
+        _uuid(),
+        ForeignKey("integration.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("uri", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("title", Text, nullable=False, server_default=text("''")),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column("mime_type", Text, nullable=True),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    CheckConstraint("length(uri) > 0", name="integration_resource_uri_check"),
+    CheckConstraint("length(name) > 0", name="integration_resource_name_check"),
+)
+
+integration_resource_template = Table(
+    "integration_resource_template",
+    metadata,
+    Column(
+        "integration_id",
+        _uuid(),
+        ForeignKey("integration.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("uri_template", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("title", Text, nullable=False, server_default=text("''")),
+    Column("description", Text, nullable=False, server_default=text("''")),
+    Column("mime_type", Text, nullable=True),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    CheckConstraint(
+        "length(uri_template) > 0",
+        name="integration_resource_template_uri_template_check",
+    ),
+    CheckConstraint(
+        "length(name) > 0",
+        name="integration_resource_template_name_check",
+    ),
+)
+
 widget_registry = Table(
     "widget_registry",
     metadata,

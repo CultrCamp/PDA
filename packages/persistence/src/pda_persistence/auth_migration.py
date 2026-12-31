@@ -1,6 +1,6 @@
 """Idempotent single-transaction migration of legacy ``auth_state`` JSONB (#463).
 
-The normalized authentication tables (ADR-036, revision 0044) replace the
+The normalized authentication tables (ADR-036, revision 0045) replace the
 single ``auth_state`` JSONB aggregate. This module migrates the legacy
 aggregate inside a transaction owned by the caller (Alembic ``op.get_bind()``
 or ``AsyncConnection.run_sync``), verifies the result before committing,
@@ -43,7 +43,7 @@ from pda_persistence.schema import (
 )
 
 # The legacy aggregate is intentionally absent from ``schema.py``: revision
-# 0046 drops it in the same verified transaction. This local table definition
+# 0047 drops it in the same verified transaction. This local table definition
 # keeps the migration module self-contained and still recreatable in tests.
 _legacy_metadata = sa.MetaData()
 auth_state = sa.Table(
@@ -116,7 +116,7 @@ class AuthMigrationError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class AuthStateMigrationReport:
     already_migrated: bool = False
-    revision: str = "0046"
+    revision: str = "0047"
     owner_id: UUID | None = None
     credentials: int = 0
     recovery_codes: int = 0
@@ -154,7 +154,7 @@ def migrate_auth_state_to_normalized(
     connection: Connection,
     *,
     now: datetime | None = None,
-    revision: str = "0046",
+    revision: str = "0047",
     _verify_hook: Callable[[Connection], None] | None = None,
 ) -> AuthStateMigrationReport:
     """Migrate ``auth_state`` JSONB into normalized tables in one transaction.

@@ -1,4 +1,4 @@
-"""0045_auth_proof_jti.sql
+"""0046_auth_proof_jti.sql
 
 Revision ID: 9f3b7c2e5a81
 Revises: c4a9e2f7b1d6

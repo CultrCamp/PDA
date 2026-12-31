@@ -245,8 +245,8 @@ docker compose -f deploy/chat-smoke.compose.yml down --volumes
 - [로드맵 및 종료 기준](docs/ROADMAP.md)
 - [보안 모델 및 위협 모델](docs/SECURITY.md)
 - [배포 및 재해 복구](docs/DEPLOYMENT.md)
-- [데이터 모델](docs/DATA_MODEL.md), [에이전트 명세](docs/AGENT_SPEC.md), [IA](docs/IA.md)
-- [CSI 연구 명세](docs/PDA_CSI_Research_Specification.md)
+- [데이터 모델](docs/DATA_MODEL.md), [에이전트 명세](docs/specs/AGENT_SPEC.md), [IA](docs/IA.md)
+- [CSI 연구 명세](docs/specs/PDA_CSI_Research_Specification.md)
 - [인계 기록](docs/handoffs/)
 
 ## 기여 및 보안

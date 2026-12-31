@@ -1,4 +1,4 @@
-"""0046_migrate_auth_state.sql
+"""0047_migrate_auth_state.sql
 
 Revision ID: e3a7c9d1f4b6
 Revises: 9f3b7c2e5a81
@@ -23,11 +23,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    migrate_auth_state_to_normalized(op.get_bind(), revision="0046")
+    migrate_auth_state_to_normalized(op.get_bind(), revision="0047")
 
 
 def downgrade() -> None:
     raise RuntimeError(
-        "Migration 0046 drops auth_state irreversibly; rollback requires restoring "
+        "Migration 0047 drops auth_state irreversibly; rollback requires restoring "
         "the pre-migration PostgreSQL backup."
     )

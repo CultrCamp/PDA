@@ -2316,6 +2316,30 @@ class _CountingIntegrationStore(InMemoryIntegrationStore):
         finally:
             self._internal_get = False
 
+    async def list_prompts(self, owner_id, integration_id):
+        self.calls.append("list_prompts")
+        self._internal_get = True
+        try:
+            return await super().list_prompts(owner_id, integration_id)
+        finally:
+            self._internal_get = False
+
+    async def list_resources(self, owner_id, integration_id):
+        self.calls.append("list_resources")
+        self._internal_get = True
+        try:
+            return await super().list_resources(owner_id, integration_id)
+        finally:
+            self._internal_get = False
+
+    async def list_resource_templates(self, owner_id, integration_id):
+        self.calls.append("list_resource_templates")
+        self._internal_get = True
+        try:
+            return await super().list_resource_templates(owner_id, integration_id)
+        finally:
+            self._internal_get = False
+
 
 @pytest.mark.parametrize(
     ("failure", "expected_code"),
@@ -2579,7 +2603,13 @@ def test_catalog_revalidation_and_catalog_build_reuse_repository_snapshots() -> 
         )
         store.calls.clear()
         registered = await build_owner_tools(manager, owner)
-        assert store.calls == ["list_integrations", "list_tools"]
+        assert store.calls == [
+            "list_integrations",
+            "list_tools",
+            "list_prompts",
+            "list_resources",
+            "list_resource_templates",
+        ]
         store.calls.clear()
         await registered[0].revalidate()
         assert store.calls == ["get_integration", "list_tools"]
@@ -2862,5 +2892,223 @@ def test_update_and_remove_close_integration_transport_on_changes(
         closed.clear()
         await manager.remove(owner, created.id)
         assert closed == [created.id]
+
+    asyncio.run(exercise())
+
+
+def test_refresh_stores_prompts_resources_templates_and_model_tools_use_them() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = MockMCPTransport(
+            tools=[{"name": "status", "inputSchema": {"type": "object"}}],
+            prompts=[
+                {
+                    "name": "review",
+                    "title": "Code review",
+                    "description": "Review code",
+                    "arguments": [
+                        {"name": "code", "description": "Code", "required": True}
+                    ],
+                }
+            ],
+            resources=[
+                {
+                    "uri": "contained://servers",
+                    "name": "Managed servers",
+                    "description": "Server list",
+                    "mimeType": "application/json",
+                }
+            ],
+            resource_templates=[
+                {
+                    "uriTemplate": "contained://servers/{name}",
+                    "name": "Server detail",
+                    "mimeType": "application/json",
+                }
+            ],
+            prompt_results={
+                "review": {
+                    "resultType": "complete",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": {"type": "text", "text": "Review this"},
+                        }
+                    ],
+                }
+            },
+            resource_results={
+                "contained://servers": {
+                    "resultType": "complete",
+                    "contents": [
+                        {
+                            "uri": "contained://servers",
+                            "mimeType": "application/json",
+                            "text": "[\"mio\"]",
+                        }
+                    ],
+                },
+                "contained://servers/mio": {
+                    "resultType": "complete",
+                    "contents": [
+                        {
+                            "uri": "contained://servers/mio",
+                            "mimeType": "application/json",
+                            "text": "{\"name\":\"mio\"}",
+                        }
+                    ],
+                },
+            },
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(owner, _http("monitoring"))
+        prompts = await manager.list_prompts(owner, integration.id)
+        resources = await manager.list_resources(owner, integration.id)
+        templates = await manager.list_resource_templates(owner, integration.id)
+        assert [prompt.name for prompt in prompts] == ["review"]
+        assert prompts[0].arguments[0].required is True
+        assert [resource.uri for resource in resources] == ["contained://servers"]
+        assert [template.uri_template for template in templates] == [
+            "contained://servers/{name}"
+        ]
+
+        registered = await build_owner_tools(manager, owner)
+        by_id = {tool.definition.tool_id: tool for tool in registered}
+        assert "monitoring.prompt.get" in by_id
+        assert "monitoring.resource.read" in by_id
+        assert by_id["monitoring.prompt.get"].definition.effect is Effect.SERVER_READ
+        assert by_id["monitoring.resource.read"].definition.effect is Effect.SERVER_READ
+        assert "review" in by_id["monitoring.prompt.get"].description
+        assert "contained://servers" in by_id["monitoring.resource.read"].description
+
+        prompt_result = await manager.get_prompt(
+            owner,
+            integration.id,
+            "review",
+            {"code": "print(1)"},
+            expected_integration=integration,
+            expected_prompt=prompts[0],
+        )
+        assert prompt_result["messages"][0]["content"]["text"] == "Review this"
+        resource_result = await manager.read_resource(
+            owner,
+            integration.id,
+            "contained://servers",
+            expected_integration=integration,
+            expected_resources=tuple(resources),
+            expected_templates=tuple(templates),
+        )
+        assert resource_result["contents"][0]["text"] == "[\"mio\"]"
+        template_result = await manager.read_resource(
+            owner,
+            integration.id,
+            "contained://servers/mio",
+            expected_integration=integration,
+            expected_resources=tuple(resources),
+            expected_templates=tuple(templates),
+        )
+        assert template_result["contents"][0]["uri"] == "contained://servers/mio"
+
+        with pytest.raises(ToolError) as missing_arg:
+            await manager.get_prompt(owner, integration.id, "review", {})
+        assert missing_arg.value.code == "invalid_arguments"
+        with pytest.raises(ToolError) as unknown_arg:
+            await manager.get_prompt(
+                owner, integration.id, "review", {"code": "x", "extra": "y"}
+            )
+        assert unknown_arg.value.code == "invalid_arguments"
+        with pytest.raises(ToolError) as unknown_uri:
+            await manager.read_resource(owner, integration.id, "contained://other")
+        assert unknown_uri.value.code == "resource_scope_denied"
+
+        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        principal = _agent_principal(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            result_allowlists={
+                "monitoring.prompt.get": {
+                    "messages",
+                    "description",
+                    "truncated",
+                    "role",
+                    "content",
+                    "type",
+                    "text",
+                },
+                "monitoring.resource.read": {
+                    "contents",
+                    "truncated",
+                    "uri",
+                    "mime_type",
+                    "text",
+                    "omitted",
+                },
+            },
+        )
+        assert session is not None
+        prompt_content = await session.execute(
+            LLMToolCall(
+                id="call-prompt",
+                name=tool_alias("monitoring.prompt.get"),
+                arguments='{"name":"review","arguments":{"code":"x"}}',
+            ),
+            request_id=uuid4(),
+        )
+        assert "Review this" in prompt_content
+        resource_content = await session.execute(
+            LLMToolCall(
+                id="call-resource",
+                name=tool_alias("monitoring.resource.read"),
+                arguments='{"uri":"contained://servers"}',
+            ),
+            request_id=uuid4(),
+        )
+        assert "mio" in resource_content
+
+    asyncio.run(exercise())
+
+
+def test_refresh_tolerates_servers_without_prompt_or_resource_capability() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+
+        class _ToolsOnlyTransport:
+            async def list_tools(self) -> list[dict[str, object]]:
+                return [{"name": "status", "inputSchema": {"type": "object"}}]
+
+            async def list_widgets(self) -> list[dict[str, object]]:
+                return []
+
+            async def list_prompts(self) -> list[dict[str, object]]:
+                raise TransportUnavailable("method_not_found")
+
+            async def list_resources(self) -> list[dict[str, object]]:
+                raise TransportUnavailable("method_not_found")
+
+            async def list_resource_templates(self) -> list[dict[str, object]]:
+                raise TransportUnavailable("method_not_found")
+
+            async def call_tool(self, name, arguments):
+                del name, arguments
+                return {"ok": True}
+
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: _ToolsOnlyTransport(),
+        )
+        integration = await manager.register(owner, _http("monitoring"))
+        assert [tool.name for tool in await manager.list_tools(owner, integration.id)] == [
+            "status"
+        ]
+        assert await manager.list_prompts(owner, integration.id) == []
+        assert await manager.list_resources(owner, integration.id) == []
+        assert await manager.list_resource_templates(owner, integration.id) == []
 
     asyncio.run(exercise())

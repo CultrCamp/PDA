@@ -1,6 +1,6 @@
 # 이슈 #93 비동기 메일 송수신 라이브러리 (SMTP/IMAP, 계정 모드 3종) — 인계
 
-[이슈 #93](https://github.com/CultrCamp/PDA/issues/93) 작업 인계 기록입니다. 부모 #61, [ADR-021](../adrs/ADR-021.md), [메일 MCP 명세](../mail-mcp-spec.md), [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md)에 대응합니다.
+[이슈 #93](https://github.com/CultrCamp/PDA/issues/93) 작업 인계 기록입니다. 부모 #61, [ADR-021](../adrs/ADR-021.md), [메일 MCP 명세](../specs/mail-mcp-spec.md), [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md)에 대응합니다.
 
 **상태: 구현·검증 완료.**
 

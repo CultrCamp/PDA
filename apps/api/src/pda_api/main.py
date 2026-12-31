@@ -453,15 +453,11 @@ def create_app(
                 path,
                 response.status_code,
             )
-        if path.startswith(("/api/", "/health/")) or path == "/sw.js":
-            response.headers["Cache-Control"] = "no-store"
-        elif path.startswith("/assets/") and response.status_code == 200:
-            response.headers.setdefault(
-                "Cache-Control", "public, max-age=31536000, immutable"
-            )
-        elif path.startswith("/icons/") and response.status_code == 200:
-            response.headers.setdefault("Cache-Control", "no-cache")
-        elif "Cache-Control" not in response.headers:
+        if (
+            path.startswith(("/api/", "/health/"))
+            or path == "/sw.js"
+            or "Cache-Control" not in response.headers
+        ):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Trace-Id"] = str(request.state.trace_id)
         response.headers.setdefault(

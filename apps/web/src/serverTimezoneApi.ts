@@ -1,4 +1,5 @@
-import { csrfToken, withDeviceProofHeaders } from "./authApi.ts";
+import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type ServerTimezoneView = {
   timezone: string;
@@ -101,9 +102,7 @@ async function request(
 ): Promise<ServerTimezoneView> {
   let response: Response;
   try {
-    const method = (init.method ?? "GET").toUpperCase();
-    const headers = await withDeviceProofHeaders(method, url, init.headers);
-    response = await fetch(url, { ...init, cache: "no-store", headers });
+    response = await authenticatedFetch(url, { ...init, cache: "no-store" });
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) throw error;
     throw new ServerTimezoneRequestError(
@@ -113,6 +112,7 @@ async function request(
     );
   }
 
+  if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let code = "server_timezone_request_failed";
     let message = "서버 시간대 요청을 처리할 수 없습니다.";

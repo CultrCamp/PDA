@@ -106,6 +106,41 @@ export type IntegrationToolItem = {
   enabled: boolean;
 };
 
+export type IntegrationPromptArgument = {
+  name: string;
+  description: string;
+  required: boolean;
+};
+
+export type IntegrationPromptItem = {
+  integration_id: string;
+  name: string;
+  title: string;
+  description: string;
+  arguments: IntegrationPromptArgument[];
+  enabled: boolean;
+};
+
+export type IntegrationResourceItem = {
+  integration_id: string;
+  uri: string;
+  name: string;
+  title: string;
+  description: string;
+  mime_type: string | null;
+  enabled: boolean;
+};
+
+export type IntegrationResourceTemplateItem = {
+  integration_id: string;
+  uri_template: string;
+  name: string;
+  title: string;
+  description: string;
+  mime_type: string | null;
+  enabled: boolean;
+};
+
 export type WidgetSpecItem = {
   widget_id: string;
   mode: "template" | "guideline";
@@ -122,6 +157,11 @@ export type WidgetSpecItem = {
 
 export type IntegrationList = { items: IntegrationItem[] };
 export type IntegrationToolList = { items: IntegrationToolItem[] };
+export type IntegrationPromptList = { items: IntegrationPromptItem[] };
+export type IntegrationResourceList = {
+  items: IntegrationResourceItem[];
+  templates: IntegrationResourceTemplateItem[];
+};
 export type WidgetList = { items: WidgetSpecItem[] };
 
 export type IntegrationLoadState = "error" | "denied" | "stale" | "degraded";

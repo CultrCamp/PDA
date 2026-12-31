@@ -1,6 +1,6 @@
 """End-to-end persistent device-bound auth transition and lifecycle tests (#487).
 
-Covers the legacy 0045 ``auth_state`` -> 0046 transition and the
+Covers the legacy 0046 ``auth_state`` -> 0047 transition and the
 transition/lifecycle integration flow on PostgreSQL (PGlite): immediate
 legacy session invalidation, existing Passkey login, explicit UV step-up,
 Device registration, old-client blocking, Device Proof API use, silent
@@ -374,7 +374,7 @@ async def _seed_legacy_and_upgrade(
             await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
             await connection.commit()
 
-        # 0046 downgrade must refuse to recreate auth_state.
+        # 0047 downgrade must refuse to recreate auth_state.
         async with engine.connect() as connection:
             with pytest.raises(RuntimeError, match="pre-migration PostgreSQL backup"):
                 await connection.run_sync(

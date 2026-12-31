@@ -31,6 +31,9 @@
   "gateway_request",
   "inbox_consumption",
   "integration",
+  "integration_prompt",
+  "integration_resource",
+  "integration_resource_template",
   "integration_tool",
   "job",
   "job_attempt",
@@ -1702,6 +1705,126 @@
   [
    "integration_pkey",
    "integration"
+  ],
+  [
+   "integration_prompt_arguments_check",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_arguments_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_description_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_enabled_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_integration_id_fkey",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_integration_id_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_name_check",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_name_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_pkey",
+   "integration_prompt"
+  ],
+  [
+   "integration_prompt_title_not_null",
+   "integration_prompt"
+  ],
+  [
+   "integration_resource_description_not_null",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_enabled_not_null",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_integration_id_fkey",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_integration_id_not_null",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_name_check",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_name_not_null",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_pkey",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_template_description_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_enabled_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_integration_id_fkey",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_integration_id_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_name_check",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_name_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_pkey",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_title_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_uri_template_check",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_template_uri_template_not_null",
+   "integration_resource_template"
+  ],
+  [
+   "integration_resource_title_not_null",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_uri_check",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_uri_not_null",
+   "integration_resource"
   ],
   [
    "integration_source_check",
@@ -5746,6 +5869,18 @@
    "integration"
   ],
   [
+   "integration_prompt_pkey",
+   "integration_prompt"
+  ],
+  [
+   "integration_resource_pkey",
+   "integration_resource"
+  ],
+  [
+   "integration_resource_template_pkey",
+   "integration_resource_template"
+  ],
+  [
    "integration_tool_pkey",
    "integration_tool"
   ],
@@ -8353,6 +8488,126 @@
    "integration",
    "updated_at",
    "timestamp with time zone",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "arguments",
+   "jsonb",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "description",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "integration_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "name",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_prompt",
+   "title",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "description",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "integration_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "mime_type",
+   "text",
+   "YES"
+  ],
+  [
+   "integration_resource",
+   "name",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "title",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource",
+   "uri",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "description",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "enabled",
+   "boolean",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "integration_id",
+   "uuid",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "mime_type",
+   "text",
+   "YES"
+  ],
+  [
+   "integration_resource_template",
+   "name",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "title",
+   "text",
+   "NO"
+  ],
+  [
+   "integration_resource_template",
+   "uri_template",
+   "text",
    "NO"
   ],
   [
@@ -12388,5 +12643,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "dd1545aade8e312279b7e330adee34a4c238cfaadf59b667bf50be7ce2449fad"
+ "definitions_digest": "fe04d36b3e93d28597fbb51b1fb3157ad2621330e25b552597a28d18925f36f3"
 }

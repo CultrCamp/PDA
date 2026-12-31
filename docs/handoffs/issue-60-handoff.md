@@ -3,7 +3,7 @@
 [이슈 #60](https://github.com/CultrCamp/PDA/issues/60)에는 부모 이슈가 없다. [로드맵](../ROADMAP.md) 4·5단계 중 데이터소스 연동을 다룬다.
 
 - 결정 근거는 [ADR-006](../adrs/ADR-006.md), [ADR-015](../adrs/ADR-015.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md), [ADR-021](../adrs/ADR-021.md), [ADR-025](../adrs/ADR-025.md)다.
-- 관련 요구사항은 [FR-01](../srs/FR-01.md), [FR-02](../srs/FR-02.md), [FR-07](../srs/FR-07.md), [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [FR-22](../srs/FR-22.md), [NFR-04·05·13](../srs/NFR.md)이다. 도구 실행에는 [보안 명세](../SECURITY.md)와 [에이전트 명세](../AGENT_SPEC.md)를 적용했다.
+- 관련 요구사항은 [FR-01](../srs/FR-01.md), [FR-02](../srs/FR-02.md), [FR-07](../srs/FR-07.md), [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [FR-22](../srs/FR-22.md), [NFR-04·05·13](../srs/NFR.md)이다. 도구 실행에는 [보안 명세](../SECURITY.md)와 [에이전트 명세](../specs/AGENT_SPEC.md)를 적용했다.
 
 ## 구현과 검증 범위
 

@@ -1364,3 +1364,100 @@ def test_async_context_manager_closes_process(tmp_path: Path) -> None:
         assert not stdio_module._STDIO_PROCESSES
 
     asyncio.run(exercise())
+
+
+def test_stdio_prompt_and_resource_methods_round_trip(tmp_path: Path) -> None:
+    config_path = _write_config(
+        tmp_path,
+        handlers={
+            "prompts/list": {
+                "result": {
+                    "resultType": "complete",
+                    "prompts": [
+                        {
+                            "name": "review",
+                            "description": "Review code",
+                            "arguments": [{"name": "code", "required": True}],
+                        }
+                    ],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            },
+            "resources/list": {
+                "result": {
+                    "resultType": "complete",
+                    "resources": [
+                        {
+                            "uri": "contained://servers",
+                            "name": "Managed servers",
+                            "mimeType": "application/json",
+                        }
+                    ],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            },
+            "resources/templates/list": {
+                "result": {
+                    "resultType": "complete",
+                    "resourceTemplates": [
+                        {
+                            "uriTemplate": "contained://servers/{name}",
+                            "name": "Server detail",
+                        }
+                    ],
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            },
+            "prompts/get": {
+                "result": {
+                    "resultType": "complete",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": {"type": "text", "text": "Review"},
+                        }
+                    ],
+                }
+            },
+            "resources/read": {
+                "result": {
+                    "resultType": "complete",
+                    "contents": [
+                        {
+                            "uri": "contained://servers",
+                            "mimeType": "application/json",
+                            "text": "[\"mio\"]",
+                        }
+                    ],
+                }
+            },
+        },
+    )
+    integration = _integration(tmp_path, config_path)
+
+    async def exercise() -> None:
+        async with _transport(integration) as transport:
+            prompts = await transport.list_prompts()
+            assert [prompt["name"] for prompt in prompts] == ["review"]
+            resources = await transport.list_resources()
+            assert [resource["uri"] for resource in resources] == [
+                "contained://servers"
+            ]
+            templates = await transport.list_resource_templates()
+            assert [template["name"] for template in templates] == [
+                "Server detail"
+            ]
+            prompt = await transport.get_prompt("review", {"code": "print(1)"})
+            assert prompt.as_dict()["messages"][0]["content"]["text"] == "Review"
+            resource = await transport.read_resource("contained://servers")
+            assert resource.as_dict()["contents"][0]["text"] == "[\"mio\"]"
+
+    asyncio.run(exercise())
+    prompt_request = _requests(tmp_path, "prompts/get")[-1]
+    assert prompt_request["params"]["name"] == "review"
+    assert prompt_request["params"]["arguments"] == {"code": "print(1)"}
+    resource_request = _requests(tmp_path, "resources/read")[-1]
+    assert resource_request["params"]["uri"] == "contained://servers"

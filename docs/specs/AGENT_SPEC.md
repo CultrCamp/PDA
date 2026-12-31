@@ -2,7 +2,7 @@
 v1.2 / 2026-12-22 KST | FR-01/02/03/04/05/06/07/08/10/11/13/14/15/16/17/18/21/22/23
 
 ## 1. 런타임 계약
-사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 데이터 수집은 데이터소스별 독립 MCP 도구로 수행하고, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [DATA_MODEL](DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
+사용자에게 Main이 현재 활성 캐릭터의 인격만 표현한다. Live2D 모델·성격·음성 구성은 고정 character ID 아래 1:1:1로 결합하며 서버 전체 활성 캐릭터는 하나다. 저장된 여러 캐릭터는 병렬 에이전트가 아니다. 나머지 역할은 독립 서비스/사용자 계정/구독 에이전트가 아니라 Main의 내부 bounded specialist step. 모든 LLM 요청은 Gateway single owner로 직렬화. 데이터 수집은 데이터소스별 독립 MCP 도구로 수행하고, 스케줄, 감정 수치 갱신, 정책, 알림은 결정론적 코드. prompt는 코드와 떨어진 파일이며 버전·해시·tool scopes 명세와 함께 관리. 캐릭터/CSI 계약은 [ADR-013](../adrs/ADR-013.md), [ADR-014](../adrs/ADR-014.md), [DATA_MODEL](../DATA_MODEL.md), [CSI 명세](PDA_CSI_Research_Specification.md)를 따른다.
 ```text
 packages/agents/
   main/prompt.md + manifest.yaml
@@ -95,7 +95,7 @@ Manifest: role, prompt_version, input_schema, output_schema, allowed_tool_classe
 
 채팅 응답은 버전된 content parts 배열이다. 위젯은 ① 등록 Jinja2 템플릿, ② MCP 가이드라인에 따른 선언적 위젯 JSON, ③ 모델 생성 Jinja2 템플릿 3경로로 렌더한다(ADR-015). 모델은 MCP 데이터 도구로 먼저 데이터를 가져오고, 서버 렌더 도구가 위젯 ID와 데이터를 받아 렌더한다. 렌더 결과(정제 HTML)와 템플릿/가이드라인 JSON·데이터를 모두 저장하며, 렌더 실패·타임아웃 시 위젯을 생략하고 텍스트만 표시한다. 위젯은 읽기 전용이고 상호작용이 필요한 모달은 별도 ADR이다. 템플릿·가이드라인은 불신 데이터로 취급하고 샌드박스 렌더·sanitize·CSP를 적용한다.
 
-MCP 도구 호출 인수는 저장된 `inputSchema`로 검증하고 `resource_id`는 서버가 주입한다. `outputSchema`가 있는 도구는 구조화 결과를 검증한 뒤에만 정상 결과로 다루며 실패 시 `tool_output_invalid`로 처리하고 자동 재시도하지 않는다. `outputSchema` 도구마다 중립 모델이 캐릭터·대화 이력·기억·감정/성격 상태·도구 없이 도구 메타데이터와 스키마만으로 Jinja2 위젯 템플릿을 생성해 도구와 1:1로 저장하고, 검증된 결과가 오면 매칭 위젯을 자동 렌더한다. 매칭 위젯이 없으면 도구 출력은 불신 데이터로만 전달한다. `widget_enabled` 수동 옵션은 없고 위젯 지원은 등록·업데이트 때 자동 판단한다(ADR-042).
+MCP 도구 호출 인수는 저장된 `inputSchema`로 검증하고 `resource_id`는 서버가 주입한다. `outputSchema`가 있는 도구는 구조화 결과를 검증한 뒤에만 정상 결과로 다루며 실패 시 `tool_output_invalid`로 처리하고 자동 재시도하지 않는다. `outputSchema` 도구마다 중립 모델이 캐릭터·대화 이력·기억·감정/성격 상태·도구 없이 도구 메타데이터와 스키마만으로 Jinja2 위젯 템플릿을 생성해 도구와 1:1로 저장하고, 검증된 결과가 오면 매칭 위젯을 자동 렌더한다. 매칭 위젯이 없으면 도구 출력은 불신 데이터로만 전달한다. `widget_enabled` 수동 옵션은 없고 위젯 지원은 등록·업데이트 때 자동 판단한다(ADR-042). MCP 프롬프트·리소스는 활성 연동별 읽기 전용 `<scope>.prompt.get`·`<scope>.resource.read` 도구로 노출하며 저장된 프롬프트 인수·리소스 URI/템플릿 범위만 허용한다. 결과는 개수·길이·12KB 예산으로 제한한 불신 데이터로 전달하고 이미지·오디오·blob은 생략하며 자동 위젯으로 렌더하지 않는다(ADR-045).
 
 ### 4.1 Speech Director와 캐릭터 전환
 

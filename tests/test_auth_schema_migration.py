@@ -37,7 +37,7 @@ ADDED_COLUMNS = {
     },
 }
 FORBIDDEN_SECRET_SUBSTRINGS = ("token", "secret", "private_key", "challenge", "code")
-PREVIOUS_REVISION = "f2c8b6a4d9e1"
+PREVIOUS_REVISION = "a7d4c2e9f1b6"
 
 
 def _upgrade_to(sync_connection, revision: str) -> None:

@@ -11,13 +11,20 @@ import {
 } from "./integrations";
 import type {
   IntegrationItem,
+  IntegrationPromptItem,
+  IntegrationResourceItem,
+  IntegrationResourceList,
+  IntegrationResourceTemplateItem,
   IntegrationToolItem,
   IntegrationUpdatePatch,
   OAuthAuthorization,
   WidgetSpecItem,
 } from "./integrations";
 import { integrationApiFetch } from "./integrationsApi";
-import { useIntegrationResource } from "./useIntegrationResource";
+import {
+  useIntegrationResource,
+  useIntegrationResourceResponse,
+} from "./useIntegrationResource";
 import { RefreshIcon } from "./ui/icons";
 import { Button } from "./ui/primitives";
 
@@ -75,6 +82,81 @@ export function IntegrationWidgetList({
   );
 }
 
+export function IntegrationPromptList({
+  prompts,
+}: {
+  prompts: readonly IntegrationPromptItem[];
+}) {
+  return (
+    <ul className="integration-list">
+      {prompts.map((prompt) => (
+        <li key={prompt.name}>
+          <strong>{prompt.name}</strong>
+          {prompt.title && <span className="badge">{prompt.title}</span>}
+          {!prompt.enabled && <span className="badge">비활성</span>}
+          {prompt.description && <p className="provider-meta">{prompt.description}</p>}
+          {prompt.arguments.length > 0 && (
+            <p className="provider-meta">
+              인수:{" "}
+              {prompt.arguments
+                .map((argument) => `${argument.name}${argument.required ? "*" : ""}`)
+                .join(", ")}
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function IntegrationResourceLists({
+  resources,
+  templates,
+}: {
+  resources: readonly IntegrationResourceItem[];
+  templates: readonly IntegrationResourceTemplateItem[];
+}) {
+  return (
+    <div>
+      {resources.length > 0 && (
+        <ul className="integration-list">
+          {resources.map((resource) => (
+            <li key={resource.uri}>
+              <strong>{resource.name}</strong>
+              {resource.mime_type && <span className="badge">{resource.mime_type}</span>}
+              {!resource.enabled && <span className="badge">비활성</span>}
+              <p className="provider-meta">{resource.uri}</p>
+              {resource.description && (
+                <p className="provider-meta">{resource.description}</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {templates.length > 0 && (
+        <>
+          <h5>리소스 템플릿</h5>
+          <ul className="integration-list">
+            {templates.map((template) => (
+              <li key={template.uri_template}>
+                <strong>{template.name}</strong>
+                {template.mime_type && (
+                  <span className="badge">{template.mime_type}</span>
+                )}
+                {!template.enabled && <span className="badge">비활성</span>}
+                <p className="provider-meta">{template.uri_template}</p>
+                {template.description && (
+                  <p className="provider-meta">{template.description}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function IntegrationCard({
   item,
   busy,
@@ -102,6 +184,18 @@ export function IntegrationCard({
     "위젯 목록을 불러올 수 없습니다.",
     item.updated_at,
   );
+  const promptsResource = useIntegrationResource<IntegrationPromptItem>(
+    item.id,
+    "prompts",
+    "프롬프트 목록을 불러올 수 없습니다.",
+    item.updated_at,
+  );
+  const resourcesResource = useIntegrationResourceResponse<IntegrationResourceList>(
+    item.id,
+    "resources",
+    "리소스 목록을 불러올 수 없습니다.",
+    item.updated_at,
+  );
 
   async function toggleEnabled(next: boolean) {
     setPendingEnabled(next);
@@ -118,7 +212,12 @@ export function IntegrationCard({
     setManifestBusy(true);
     try {
       await onRefreshManifest(item);
-      await Promise.all([toolsResource.reload(), widgetsResource.reload()]);
+      await Promise.all([
+        toolsResource.reload(),
+        widgetsResource.reload(),
+        promptsResource.reload(),
+        resourcesResource.reload(),
+      ]);
     } catch {
       // 상위에서 오류를 표시한다.
     } finally {
@@ -143,6 +242,8 @@ export function IntegrationCard({
 
   const tools = toolsResource.items;
   const widgets = widgetsResource.items;
+  const prompts = promptsResource.items;
+  const resources = resourcesResource.data;
   const oauthAuthorizationCode =
     item.kind === "mcp_http" &&
     item.auth_type === "oauth2" &&
@@ -182,6 +283,18 @@ export function IntegrationCard({
           {item.enabled && widgets !== null && !widgetsResource.error && (
             <span className="badge">
               {widgets.length > 0 ? `위젯 ${widgets.length}` : "위젯 없음"}
+            </span>
+          )}
+          {item.enabled && prompts !== null && !promptsResource.error && (
+            <span className="badge">
+              {prompts.length > 0 ? `프롬프트 ${prompts.length}` : "프롬프트 없음"}
+            </span>
+          )}
+          {item.enabled && resources !== null && !resourcesResource.error && (
+            <span className="badge">
+              {resources.items.length + resources.templates.length > 0
+                ? `리소스 ${resources.items.length + resources.templates.length}`
+                : "리소스 없음"}
             </span>
           )}
         </div>
@@ -233,6 +346,12 @@ export function IntegrationCard({
         </Button>
         <Button type="button" size="sm" disabled={busy} onClick={widgetsResource.toggle}>
           {widgetsResource.open ? "위젯 숨기기" : "위젯 보기"}
+        </Button>
+        <Button type="button" size="sm" disabled={busy} onClick={promptsResource.toggle}>
+          {promptsResource.open ? "프롬프트 숨기기" : "프롬프트 보기"}
+        </Button>
+        <Button type="button" size="sm" disabled={busy} onClick={resourcesResource.toggle}>
+          {resourcesResource.open ? "리소스 숨기기" : "리소스 보기"}
         </Button>
         {!bundled && (
           <Button
@@ -297,6 +416,50 @@ export function IntegrationCard({
             <p className="provider-meta">사용 가능한 위젯이 없습니다.</p>
           ) : (
             <IntegrationWidgetList widgets={widgets} />
+          )}
+        </ResourcePanel>
+      )}
+
+      {promptsResource.open && (
+        <ResourcePanel
+          label={`${item.label} 프롬프트 목록`}
+          title="사용 가능한 프롬프트"
+          statusText="프롬프트 목록을 불러오는 중입니다."
+          loading={promptsResource.loading}
+          error={promptsResource.error}
+        >
+          {!item.enabled ? (
+            <p className="provider-meta">
+              비활성 상태입니다. 활성화하면 프롬프트를 사용할 수 있습니다.
+            </p>
+          ) : !prompts || prompts.length === 0 ? (
+            <p className="provider-meta">사용 가능한 프롬프트가 없습니다.</p>
+          ) : (
+            <IntegrationPromptList prompts={prompts} />
+          )}
+        </ResourcePanel>
+      )}
+
+      {resourcesResource.open && (
+        <ResourcePanel
+          label={`${item.label} 리소스 목록`}
+          title="사용 가능한 리소스"
+          statusText="리소스 목록을 불러오는 중입니다."
+          loading={resourcesResource.loading}
+          error={resourcesResource.error}
+        >
+          {!item.enabled ? (
+            <p className="provider-meta">
+              비활성 상태입니다. 활성화하면 리소스를 사용할 수 있습니다.
+            </p>
+          ) : !resources ||
+            (resources.items.length === 0 && resources.templates.length === 0) ? (
+            <p className="provider-meta">사용 가능한 리소스가 없습니다.</p>
+          ) : (
+            <IntegrationResourceLists
+              resources={resources.items}
+              templates={resources.templates}
+            />
           )}
         </ResourcePanel>
       )}

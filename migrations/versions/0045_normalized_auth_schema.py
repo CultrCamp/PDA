@@ -1,7 +1,7 @@
-"""0044_normalized_auth_schema.sql
+"""0045_normalized_auth_schema.sql
 
 Revision ID: c4a9e2f7b1d6
-Revises: f2c8b6a4d9e1
+Revises: a7d4c2e9f1b6
 Create Date: 2026-12-31
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "c4a9e2f7b1d6"
-down_revision = "f2c8b6a4d9e1"
+down_revision = "a7d4c2e9f1b6"
 branch_labels = None
 depends_on = None
 

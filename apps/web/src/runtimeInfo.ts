@@ -1,4 +1,5 @@
-import { withDeviceProofHeaders } from "./authApi.ts";
+import { authenticatedFetch } from "./authApi.ts";
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type RuntimeInfo = {
   readonly debug: boolean;
@@ -20,13 +21,16 @@ export async function readRuntimeInfo(
   signal?: AbortSignal,
 ): Promise<RuntimeInfo | null> {
   try {
-    const headers = await withDeviceProofHeaders("GET", "/api/v1/runtime");
-    const response = await fetchImpl("/api/v1/runtime", {
-      method: "GET",
-      cache: "no-store",
-      signal,
-      headers,
-    });
+    const response = await authenticatedFetch(
+      "/api/v1/runtime",
+      {
+        method: "GET",
+        cache: "no-store",
+        signal,
+      },
+      { fetchImpl },
+    );
+    if (isSessionExpiredStatus(response.status)) expireSession();
     if (!response.ok) return null;
     const data: unknown = await response.json();
     if (!data || typeof data !== "object") return null;

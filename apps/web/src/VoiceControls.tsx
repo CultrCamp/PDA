@@ -8,6 +8,7 @@ import { SpeechPerformance } from './speechPerformance';
 import { subscribeCharacterChanged } from './activeCharacter';
 import { toServerChatMode } from './devicePrefs';
 import type { ChatMode } from './devicePrefs';
+import { expireSession, isSessionExpiredStatus } from './sessionExpiry';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -83,7 +84,11 @@ export function VoiceControls({
   useEffect(() => {
     const controller = new AbortController();
     void authenticatedFetch('/api/v1/voice/capabilities', { cache: 'no-store', signal: controller.signal })
-      .then(response => { if (!response.ok) throw new Error('Unavailable'); return response.json(); })
+      .then(response => {
+        if (isSessionExpiredStatus(response.status)) expireSession();
+        if (!response.ok) throw new Error('Unavailable');
+        return response.json();
+      })
       .then((value: Capabilities) => {
         if (!Array.isArray(value.tts?.voices) || typeof value.tts?.available !== 'boolean'
           || typeof value.stt?.available !== 'boolean') return;

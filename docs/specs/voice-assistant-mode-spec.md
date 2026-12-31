@@ -1,7 +1,7 @@
 # 음성 어시스턴트 모드 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — "음성 어시스턴트 모드 만들어. 이때는 텍스트/이미지/화면 입력이 없고, PTT 버튼만 남아있다."
-- **관련**: [FR-13](srs/FR-13.md), [FR-06](srs/FR-06.md), [FR-17](srs/FR-17.md), [ADR-019](adrs/ADR-019.md), [IA](IA.md), [채팅 화면 디자인 스펙](design/specs/chat.md), [US-21](user_story/US-21.md)
+- **관련**: [FR-13](../srs/FR-13.md), [FR-06](../srs/FR-06.md), [FR-17](../srs/FR-17.md), [ADR-019](../adrs/ADR-019.md), [IA](../IA.md), [채팅 화면 디자인 스펙](../design/specs/chat.md), [US-21](../user_story/US-21.md)
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -16,7 +16,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-21 — 음성 어시스턴트 모드](user_story/US-21.md)에 있다.
+사용자 스토리는 [US-21 — 음성 어시스턴트 모드](../user_story/US-21.md)에 있다.
 
 ## Implementation Decisions
 
@@ -28,7 +28,7 @@
 - **모드 전환과 초안**: `Normal`↔음성 어시스턴트 전환은 작성 중인 텍스트 초안을 유지한다. 음성 어시스턴트에서 `SFW`로 전환하면 기존 `SFW` 계약대로 Live2D·TTS·음성 입력을 비활성화한다. `SFW`에서 음성 어시스턴트로 전환하면 온라인·인증·대화가 준비된 경우 PTT와 TTS를 다시 사용할 수 있다.
 - **서버 계약**: 음성 어시스턴트 모드는 새 서버 모드를 추가하지 않는다. 이 모드의 텍스트 턴 요청과 PTT 음성 세션은 기존 `normal` 모드로 전달해 TTS를 유지한다. 서버 TTS 합성 생략은 기존처럼 `sfw`에만 적용한다.
 - **음성 실패 안내**: 음성 어시스턴트 모드에서 마이크 권한 거부, STT 미지원, 음성 연결 종료가 발생하면 상태 문구가 `Normal` 모드에서 텍스트를 사용하도록 안내한다. 모드 전환 컨트롤은 항상 키보드로 접근할 수 있어 음성 입력 없이도 모든 기능을 사용할 수 있다.
-- **문서 정합화**: [FR-13](srs/FR-13.md)의 화면 모드 요구사항과 검증 기준, [FR-06](srs/FR-06.md)의 PTT 계약, [ADR-019](adrs/ADR-019.md) 추가 승인, [IA](IA.md), [채팅 화면 디자인 스펙](design/specs/chat.md)을 함께 갱신한다.
+- **문서 정합화**: [FR-13](../srs/FR-13.md)의 화면 모드 요구사항과 검증 기준, [FR-06](../srs/FR-06.md)의 PTT 계약, [ADR-019](../adrs/ADR-019.md) 추가 승인, [IA](../IA.md), [채팅 화면 디자인 스펙](../design/specs/chat.md)을 함께 갱신한다.
 - **범위 밖**: 서버 턴·음성 프로토콜의 모드 enum 확장, DB 스키마·마이그레이션, 연속 대화·호출어·VAD, PTT 누르는 방식 변경, 음성 어시스턴트 모드의 첨부·카메라·화면 공유 허용, 모드의 서버 전역 동기화, Penpot 정적 시안 갱신.
 
 ## Testing Decisions
@@ -56,13 +56,13 @@
 
 | 원문 및 승인 근거 | 보존할 동작·제약 | 변경 후 위치 또는 담당 이슈 | 처리 상태와 변경 승인 근거 | 검증 기준·증거 |
 | --- | --- | --- | --- | --- |
-| [FR-13.26](srs/FR-13.md), [FR-13.28](srs/FR-13.md) (화면 모드는 `Normal`/`SFW` 2종, 기기별 저장, 알 수 없는 값은 `Normal`) | `Normal`/`SFW` 구분, `ChatTopBar` 전환, 기기별 저장, 4개 구 모드 제거 | [FR-13.26](srs/FR-13.md), [FR-13.28](srs/FR-13.md), [FR-13.51](srs/FR-13.md)~[FR-13.53](srs/FR-13.md) | 변경: 세 번째 `음성 어시스턴트` 모드 추가 (2026-12-30 사용자 지시) | `apps/web/tests/device-prefs.test.ts`, `apps/web/tests/chat-composer.test.ts`, `apps/web/e2e/sfw-and-viewport.spec.ts` |
-| [FR-13.27](srs/FR-13.md), [FR-13.29](srs/FR-13.md) (`SFW` Live2D·TTS·음성 입력 비활성, 서버 TTS 생략) | `SFW` 레이아웃 확장, TTS·음성 입력 비활성, 서버 TTS 생략 | [FR-13.27](srs/FR-13.md), [FR-13.29](srs/FR-13.md) 유지 | 유지 | 기존 `apps/web/e2e/sfw-and-viewport.spec.ts`, `apps/web/e2e/voice.spec.ts` |
-| [ADR-019](adrs/ADR-019.md) `ChatComposer` 입력 구성(텍스트·첨부·화면 공유·PTT·전송) | `Normal`/`SFW`의 기존 입력 구성과 전송 대기·접근성 계약 | [ADR-019](adrs/ADR-019.md) 추가 승인, [FR-13.51](srs/FR-13.md) | 변경: 음성 어시스턴트 모드에서 PTT만 표시, 나머지 모드 유지 (2026-12-30 사용자 지시) | `apps/web/tests/chat-composer.test.ts`, `apps/web/e2e/sfw-and-viewport.spec.ts` |
-| [FR-17](srs/FR-17.md) 첨부·카메라·화면 공유 계약 | `Normal`의 첨부·캡처 계약과 보안 불변식 | [FR-17](srs/FR-17.md) 유지, [FR-13.51](srs/FR-13.md) | 유지: 음성 어시스턴트 모드에서는 숨김·중지·시작 차단만 추가 | 기존 `tests/test_attachment_api.py`, `apps/web/e2e/capture.spec.ts` |
-| [FR-06](srs/FR-06.md) PTT·TTS·barge-in 계약 | 기존 PTT 녹음·전사 제출·응답 스트리밍·TTS 계약 | [FR-06](srs/FR-06.md) 유지·명시 | 유지: 음성 어시스턴트 모드도 같은 파이프라인 사용 | 기존 `tests/test_voice_api.py`, `apps/web/e2e/voice.spec.ts` |
-| [IA §6](IA.md) "음성 없이 모든 기능 접근 가능" | 음성 입력 없이도 모든 기능 조작 | [IA §6](IA.md), [FR-13.53](srs/FR-13.md) | 유지: 키보드로 `Normal` 전환해 텍스트 입력 사용 | `apps/web/tests/chat-composer.test.ts`, E2E 모드 전환 |
+| [FR-13.26](../srs/FR-13.md), [FR-13.28](../srs/FR-13.md) (화면 모드는 `Normal`/`SFW` 2종, 기기별 저장, 알 수 없는 값은 `Normal`) | `Normal`/`SFW` 구분, `ChatTopBar` 전환, 기기별 저장, 4개 구 모드 제거 | [FR-13.26](../srs/FR-13.md), [FR-13.28](../srs/FR-13.md), [FR-13.51](../srs/FR-13.md)~[FR-13.53](../srs/FR-13.md) | 변경: 세 번째 `음성 어시스턴트` 모드 추가 (2026-12-30 사용자 지시) | `apps/web/tests/device-prefs.test.ts`, `apps/web/tests/chat-composer.test.ts`, `apps/web/e2e/sfw-and-viewport.spec.ts` |
+| [FR-13.27](../srs/FR-13.md), [FR-13.29](../srs/FR-13.md) (`SFW` Live2D·TTS·음성 입력 비활성, 서버 TTS 생략) | `SFW` 레이아웃 확장, TTS·음성 입력 비활성, 서버 TTS 생략 | [FR-13.27](../srs/FR-13.md), [FR-13.29](../srs/FR-13.md) 유지 | 유지 | 기존 `apps/web/e2e/sfw-and-viewport.spec.ts`, `apps/web/e2e/voice.spec.ts` |
+| [ADR-019](../adrs/ADR-019.md) `ChatComposer` 입력 구성(텍스트·첨부·화면 공유·PTT·전송) | `Normal`/`SFW`의 기존 입력 구성과 전송 대기·접근성 계약 | [ADR-019](../adrs/ADR-019.md) 추가 승인, [FR-13.51](../srs/FR-13.md) | 변경: 음성 어시스턴트 모드에서 PTT만 표시, 나머지 모드 유지 (2026-12-30 사용자 지시) | `apps/web/tests/chat-composer.test.ts`, `apps/web/e2e/sfw-and-viewport.spec.ts` |
+| [FR-17](../srs/FR-17.md) 첨부·카메라·화면 공유 계약 | `Normal`의 첨부·캡처 계약과 보안 불변식 | [FR-17](../srs/FR-17.md) 유지, [FR-13.51](../srs/FR-13.md) | 유지: 음성 어시스턴트 모드에서는 숨김·중지·시작 차단만 추가 | 기존 `tests/test_attachment_api.py`, `apps/web/e2e/capture.spec.ts` |
+| [FR-06](../srs/FR-06.md) PTT·TTS·barge-in 계약 | 기존 PTT 녹음·전사 제출·응답 스트리밍·TTS 계약 | [FR-06](../srs/FR-06.md) 유지·명시 | 유지: 음성 어시스턴트 모드도 같은 파이프라인 사용 | 기존 `tests/test_voice_api.py`, `apps/web/e2e/voice.spec.ts` |
+| [IA §6](../IA.md) "음성 없이 모든 기능 접근 가능" | 음성 입력 없이도 모든 기능 조작 | [IA §6](../IA.md), [FR-13.53](../srs/FR-13.md) | 유지: 키보드로 `Normal` 전환해 텍스트 입력 사용 | `apps/web/tests/chat-composer.test.ts`, E2E 모드 전환 |
 | 서버 턴·음성 프로토콜의 `mode` 계약 | 기존 `normal`/`sfw` 요청 계약과 DB 비변경 | 이 스펙, 구현 | 유지: `voice`는 요청 시 `normal`로 전달 | 기존 서버 테스트, 코드 diff |
 
 - 이 스펙은 로컬 문서로 기록하며, `to-spec` 규칙에 따라 GitHub 이슈는 만들지 않았다.
-- 구현과 검증 결과는 [ROADMAP](ROADMAP.md)의 2026-12-30 변경 기록에 남긴다.
+- 구현과 검증 결과는 [ROADMAP](../ROADMAP.md)의 2026-12-30 변경 기록에 남긴다.

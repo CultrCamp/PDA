@@ -1,8 +1,8 @@
 # MCP 2026-07-28 표준 프로토콜 구현 스펙
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — "ModelContextProtocole 최신 표준을 정확히 구현하도록 @to-spec 문서 업데이트한다." 앞선 MCP HTTP 진단에서 PDA 클라이언트가 비표준 메시지 형식으로 `tools/list`를 보내고 JSON-RPC 오류를 빈 도구 목록으로 해석하는 문제가 확인됐다.
-- **관련**: [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [ADR-006](adrs/ADR-006.md), [ADR-016](adrs/ADR-016.md), [ADR-017](adrs/ADR-017.md), [ADR-025](adrs/ADR-025.md), [ADR-030](adrs/ADR-030.md), [ADR-039](adrs/ADR-039.md), [ADR-042](adrs/ADR-042.md), [ADR-043](adrs/ADR-043.md), [ADR-044](adrs/ADR-044.md), [US-17](user_story/US-17.md), [US-20](user_story/US-20.md), [US-23](user_story/US-23.md), [US-24](user_story/US-24.md)
-- **상태**: 구현 완료 · 표적 통합 검증 통과 (브라우저 E2E·실제 외부 MCP·ARM64 미검증)(2026-12-30, #437·#438~#447). 검증 결과와 미검증 항목은 [작업 기록](work-orders/mcp-protocol-standard/README.md)을 따른다. DB 스키마·마이그레이션·YAML 설정 변경은 없다.
+- **관련**: [FR-11](../srs/FR-11.md), [FR-16](../srs/FR-16.md), [ADR-006](../adrs/ADR-006.md), [ADR-016](../adrs/ADR-016.md), [ADR-017](../adrs/ADR-017.md), [ADR-025](../adrs/ADR-025.md), [ADR-030](../adrs/ADR-030.md), [ADR-039](../adrs/ADR-039.md), [ADR-042](../adrs/ADR-042.md), [ADR-043](../adrs/ADR-043.md), [ADR-044](../adrs/ADR-044.md), [US-17](../user_story/US-17.md), [US-20](../user_story/US-20.md), [US-23](../user_story/US-23.md), [US-24](../user_story/US-24.md)
+- **상태**: 구현 완료 · 표적 통합 검증 통과 (브라우저 E2E·실제 외부 MCP·ARM64 미검증)(2026-12-30, #437·#438~#447). 검증 결과와 미검증 항목은 [작업 기록](../work-orders/mcp-protocol-standard/README.md)을 따른다. DB 스키마·마이그레이션·YAML 설정 변경은 없다.
 
 ## Problem Statement
 
@@ -18,9 +18,9 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 
 다음 경계는 유지한다.
 
-- MCP HTTP endpoint와 OAuth2 토큰 URL의 HTTPS 요구, TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata·link-local·unspecified·multicast·reserved·Teredo 차단은 [ADR-043](adrs/ADR-043.md)대로 유지한다.
+- MCP HTTP endpoint와 OAuth2 토큰 URL의 HTTPS 요구, TLS 인증서 검증, 리다이렉트 금지, DNS pinning, metadata·link-local·unspecified·multicast·reserved·Teredo 차단은 [ADR-043](../adrs/ADR-043.md)대로 유지한다.
 - STDIO command·cwd allowlist, 최소 환경 변수와 격리된 홈 디렉터리, write-only 비밀값, 응답 크기·timeout·동시성 제한을 유지한다.
-- MCP 스키마 검증, 도구 효과 분류, 정책·감사, 불신 데이터 처리, `outputSchema` 검증과 중립 위젯 매칭은 [ADR-042](adrs/ADR-042.md)대로 유지한다.
+- MCP 스키마 검증, 도구 효과 분류, 정책·감사, 불신 데이터 처리, `outputSchema` 검증과 중립 위젯 매칭은 [ADR-042](../adrs/ADR-042.md)대로 유지한다.
 - 기존 인증 방식(none, Bearer, Header, Query, OAuth2 Client Credentials·Authorization Code)과 401 시 OAuth2 토큰 갱신 1회 재시도는 유지한다.
 - 실패·시간 초과·불명확 결과 뒤 도구 호출을 자동 재시도하지 않는다. `input_required` 결과도 자동 재시도하지 않는다.
 - `widgets/list`는 MCP 표준에 없는 PDA 전용 확장으로 남긴다. 서버가 이 메서드를 지원하지 않아도 등록·업데이트·도구 발견은 성공해야 한다.
@@ -28,7 +28,7 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 
 ## User Stories
 
-사용자 스토리는 [US-24 — MCP 2026-07-28 표준 프로토콜 구현과 레거시 호환](user_story/US-24.md)에 있다.
+사용자 스토리는 [US-24 — MCP 2026-07-28 표준 프로토콜 구현과 레거시 호환](../user_story/US-24.md)에 있다.
 
 ## Implementation Decisions
 
@@ -130,7 +130,7 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 - 요청 헤더에 들어가는 도구 이름·파라미터 값은 Base64 센티널 규칙으로 인코딩해 CRLF·제어 문자 주입을 막는다. 서버는 인코딩된 `Mcp-Name`·`Mcp-Param-*` 값을 디코딩한 뒤 본문 값과 비교한다.
 - SSE 스트림과 JSON 응답의 크기·이벤트 수·줄 길이·전체 시간을 제한한다. 서버가 보낸 알림과 오류 메시지는 불신 데이터로 다루고, 스트림을 닫아 취소한 요청의 늦은 메시지를 결과로 사용하지 않는다.
 - STDIO 자식 프로세스는 기존 격리 환경과 allowlist를 유지하고, 영속 프로세스로 바뀌어도 요청 사이에 자격 증명·홈 디렉터리를 재사용하지 않는다. 프로세스 종료·재시작 시 임시 홈을 정리한다.
-- 인증 방식과 OAuth2 흐름은 [ADR-030](adrs/ADR-030.md)을 유지한다. MCP OAuth 2.1 인증 규격의 Protected Resource Metadata·동적 클라이언트 등록·클라이언트 ID 메타데이터 문서는 이 스펙에서 바꾸지 않는다.
+- 인증 방식과 OAuth2 흐름은 [ADR-030](../adrs/ADR-030.md)을 유지한다. MCP OAuth 2.1 인증 규격의 Protected Resource Metadata·동적 클라이언트 등록·클라이언트 ID 메타데이터 문서는 이 스펙에서 바꾸지 않는다.
 - DB 스키마·마이그레이션·설치 YAML 변경은 없다. 기존 연동 행, 저장된 도구·위젯, 비밀값 참조는 그대로 동작한다. 기존 레거시 서버는 자동 폴백으로 계속 사용할 수 있다.
 - 롤백은 코드 되돌리기로 가능하다. 되돌리면 최신 표준 서버와의 도구 발견·호출이 다시 실패할 수 있고, 번들·소스 서버를 표준 형식으로 바꾼 변경도 함께 되돌려야 한다.
 
@@ -146,12 +146,12 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 
 ## Out of Scope
 
-- MCP OAuth 2.1 인증 규격 전환(Protected Resource Metadata RFC 9728, 클라이언트 ID 메타데이터 문서, 동적 클라이언트 등록, 리소스 지표). 기존 [ADR-030](adrs/ADR-030.md) 인증 방식을 유지한다.
+- MCP OAuth 2.1 인증 규격 전환(Protected Resource Metadata RFC 9728, 클라이언트 ID 메타데이터 문서, 동적 클라이언트 등록, 리소스 지표). 기존 [ADR-030](../adrs/ADR-030.md) 인증 방식을 유지한다.
 - 2024-11-05 폐기 HTTP+SSE 전송 폴백(GET endpoint 이벤트).
-- `resources/*`·`prompts/*` 클라이언트 기능과 서버 구현, `subscriptions/listen` 장기 알림 스트림, `sampling`·`elicitation`·`roots` 클라이언트 기능.
+- `resources/*`·`prompts/*` 서버 구현, `subscriptions/listen` 장기 알림 스트림, `sampling`·`elicitation`·`roots` 클라이언트 기능. 클라이언트의 프롬프트·리소스 소비는 [MCP 프롬프트·리소스 관리와 모델 활용 스펙](mcp-prompts-resources-spec.md)과 [ADR-045](../adrs/ADR-045.md)에서 다룬다.
 - MRTR 입력 UI와 `tools/call` 자동 재시도. PDA는 `input_required`를 오류로 표면화한다.
 - `widgets/list`의 표준 확장 승격·이름 변경, 서버 아이콘 렌더, 도구 `annotations` 기반 UI.
-- [ADR-043](adrs/ADR-043.md)의 목적지 신뢰·TLS·리다이렉트·DNS pinning·metadata/link-local 차단 정책 변경, STDIO allowlist·비밀값·스키마·정책·위젯 매칭 정책 변경.
+- [ADR-043](../adrs/ADR-043.md)의 목적지 신뢰·TLS·리다이렉트·DNS pinning·metadata/link-local 차단 정책 변경, STDIO allowlist·비밀값·스키마·정책·위젯 매칭 정책 변경.
 - 메일 MCP의 기능·도구·저장 구조 변경. FastMCP 버전 업그레이드는 프로토콜 상호운용에 필요할 때만 공식 문서와 소스 확인 후 수행한다.
 - 실제 외부 MCP 서비스·사설 MCP 서버 대상 테스트(사용자 허용 범위에서만 수행).
 - GitHub 이슈 생성(`to-spec` 규칙에 따라 이슈를 만들지 않는다).
@@ -164,7 +164,7 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 - 진단 근거: 앞선 MCP HTTP 진단에서 PDA 클라이언트가 `jsonrpc`·`id`·`_meta` 없는 `tools/list`를 보내고, 레거시 서버가 HTTP 200 JSON-RPC 오류를 반환하면 `_items()`가 이를 빈 도구 목록으로 해석하는 것을 확인했다. 같은 서버에 JSON-RPC `tools/list`를 보내면 도구 목록이 정상 반환됐다. 이 스펙은 그 원인을 표준 메시지·오류 처리·레거시 폴백으로 해결한다.
 - 현재 코드 기준선: `packages/mcp/src/pda_mcp/transports.py`의 HTTP·STDIO 전송은 비표준 `{"method": ...}` 메시지와 `Accept: application/json`만 사용한다. `packages/mcp/src/pda_mcp/manager.py`의 `_refresh`는 도구 목록 조회 실패를 `discovery_failed`로 처리하지만, 전송 계층이 JSON-RPC 오류를 빈 목록으로 돌려주면 성공으로 처리한다. `packages/mcp/src/pda_mcp/bundled/http.py`, `bundled/__main__.py`, `sources/__main__.py`는 레거시 핸드셰이크와 PDA 전용 프레임을 함께 받는다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다. 런타임 코드·테스트·마이그레이션은 변경하지 않았다. 구현과 검증은 별도 작업에서 수행한다.
-- `docs/mcp-private-network-trust-spec.md`, `docs/mcp-schema-widget-spec.md`, `docs/adrs/ADR-042.md`, `docs/adrs/ADR-043.md`의 범위 밖 항목 중 표준 MCP JSON-RPC 전송 호환을 제외한 부분은 이 스펙과 [ADR-044](adrs/ADR-044.md)가 다룬다.
+- `docs/specs/mcp-private-network-trust-spec.md`, `docs/specs/mcp-schema-widget-spec.md`, `docs/adrs/ADR-042.md`, `docs/adrs/ADR-043.md`의 범위 밖 항목 중 표준 MCP JSON-RPC 전송 호환을 제외한 부분은 이 스펙과 [ADR-044](../adrs/ADR-044.md)가 다룬다.
 
 ### 요구사항 보존 대응표
 
@@ -179,4 +179,4 @@ PDA의 MCP 클라이언트와 서버를 2026-07-28 표준에 맞춘다. 클라�
 | ADR-043/FR-11 "표준 MCP JSON-RPC 전송 호환은 범위 밖" | MCP 표준 프로토콜 구현 | 새 스펙(이 문서), ADR-044, FR-11 | 변경: 새 스펙으로 이관(2026-12-30 사용자 지시) | 이 스펙 Testing Decisions |
 | ADR-030 "동적 클라이언트 등록·protected resource metadata 자동 검색은 범위 밖" | 기존 OAuth2 입력 방식 | ADR-030, ADR-044 | 유지 | 이 스펙 Out of Scope |
 | US-17·US-23 "공인·사설·루프백 MCP 즉시 사용, 연동 화면 오류·저장 유지" | 즉시 사용·화면 계약 | US-17, US-23, US-24, ADR-043, ADR-044 | 유지 | `apps/web/tests/integrations.test.ts`, `apps/web/e2e/integrations.spec.ts` |
-| 2026-12-30 사용자 지시 "ModelContextProtocole 최신 표준을 정확히 구현" | MCP 2026-07-28 클라이언트·서버 구현과 레거시 호환 | 이 스펙, ADR-044, US-24, FR-11 | 신규 추가 | 구현·검증 완료(2026-12-30). 증거는 [작업 기록](work-orders/mcp-protocol-standard/README.md) |
+| 2026-12-30 사용자 지시 "ModelContextProtocole 최신 표준을 정확히 구현" | MCP 2026-07-28 클라이언트·서버 구현과 레거시 호환 | 이 스펙, ADR-044, US-24, FR-11 | 신규 추가 | 구현·검증 완료(2026-12-30). 증거는 [작업 기록](../work-orders/mcp-protocol-standard/README.md) |

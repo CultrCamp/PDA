@@ -19,6 +19,21 @@ import type {
 
 export { DEVICE_PROOF_HEADER } from "./deviceKey.ts";
 
+import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+
+const SESSION_ACTIONS: ReadonlySet<string> = new Set([
+  "register-options",
+  "reauth-options",
+  "sessions",
+  "credentials",
+  "revoke-session",
+  "revoke-all",
+  "revoke-credential",
+  "recovery-codes",
+  "rotate",
+  "logout",
+]);
+
 export function csrfToken(): string {
   if (typeof document === "undefined") return "";
   return (
@@ -293,9 +308,18 @@ export function deviceTrustErrorMessage(
   return deviceTrustKindMessage(deviceTrustErrorKind(code));
 }
 
+export type FetchLike = (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
 export type DeviceProofHeaderOptions = DeviceKeyEnvironment & {
   nowMs?: number;
   challenge?: string;
+};
+
+export type AuthenticatedFetchOptions = DeviceProofHeaderOptions & {
+  fetchImpl?: FetchLike;
 };
 
 /**
@@ -398,7 +422,7 @@ async function hasReadyActiveBinding(
 export async function authenticatedFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
-  options: DeviceProofHeaderOptions = {},
+  options: AuthenticatedFetchOptions = {},
 ): Promise<Response> {
   const request = isRequest(input) ? input : null;
   const url = request
@@ -431,7 +455,10 @@ export async function authenticatedFetch(
       headers,
       options,
     );
-    return fetch(target, { ...init, headers: proofHeaders });
+    return (options.fetchImpl ?? fetch)(target, {
+      ...init,
+      headers: proofHeaders,
+    });
   };
 
   const signedBinding = getActiveDeviceBinding();
@@ -514,6 +541,7 @@ async function handleDeviceAuthFailure(
 
 export type ReissueExpiredSessionOptions = DeviceKeyEnvironment & {
   nowMs?: number;
+  fetchImpl?: FetchLike;
 };
 
 type AuthJsonResponse = {
@@ -525,8 +553,9 @@ type AuthJsonResponse = {
 async function postAuthJson(
   path: string,
   body: unknown,
+  fetchImpl?: FetchLike,
 ): Promise<AuthJsonResponse> {
-  const response = await fetch(path, {
+  const response = await (fetchImpl ?? fetch)(path, {
     method: "POST",
     cache: "no-store",
     headers: {
@@ -651,6 +680,7 @@ async function performReissue(
     const issued = await postAuthJson(
       "/api/v1/auth/device-proof-options",
       optionsBody,
+      options.fetchImpl,
     );
     if (!issued.ok) {
       await handleReissueFailure(errorCodeFromPayload(issued.payload), options);
@@ -683,12 +713,16 @@ async function performReissue(
         origin: options.origin,
       },
     );
-    const completed = await postAuthJson("/api/v1/auth/device-proof/complete", {
-      device_id: deviceId,
-      session_id: sessionId,
-      challenge,
-      proof,
-    });
+    const completed = await postAuthJson(
+      "/api/v1/auth/device-proof/complete",
+      {
+        device_id: deviceId,
+        session_id: sessionId,
+        challenge,
+        proof,
+      },
+      options.fetchImpl,
+    );
     if (!completed.ok) {
       await handleReissueFailure(errorCodeFromPayload(completed.payload), options);
       return false;
@@ -735,6 +769,39 @@ export function reissueExpiredSession(
   const promise = run();
   inFlightReissue = promise;
   return promise;
+}
+
+/**
+ * Attempt a silent Device Proof reissue for a 401 `session_expired` /
+ * `session_idle_expired` response on a Level 1 Device-bound session and retry
+ * the original request once. The original response is returned when the
+ * session is not Level 1 or reissue fails, so the caller can hand it to
+ * `sessionExpiry` for the login redirect.
+ */
+export async function retryExpiredSession(
+  url: string,
+  response: Response,
+  retry: () => Promise<Response>,
+  options: ReissueExpiredSessionOptions = {},
+): Promise<Response> {
+  if (response.status !== 401) return response;
+  const code = await responseErrorCode(response);
+  if (
+    code === undefined ||
+    !SESSION_EXPIRED_CODES.has(code) ||
+    isReissueExcludedUrl(url)
+  ) {
+    await handleDeviceAuthFailure(code, options);
+    return response;
+  }
+  if (!(await hasReadyActiveBinding(options))) return response;
+  const reissued = await reissueExpiredSession(undefined, options);
+  if (!reissued) return response;
+  const retried = await retry();
+  if (retried.status === 401) {
+    await handleDeviceAuthFailure(await responseErrorCode(retried), options);
+  }
+  return retried;
 }
 
 type ErrorPayload = { code?: unknown; message?: unknown };
@@ -806,6 +873,9 @@ export async function command<T>(action: string, body: unknown = {}): Promise<T>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (isSessionExpiredStatus(response.status) && SESSION_ACTIONS.has(action)) {
+    expireSession();
+  }
   if (!response.ok) {
     const payload = await readErrorPayload(response);
     const code =

@@ -46,7 +46,7 @@ from pda_security.tools import (
 )
 
 NOW = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
-TRACE_ID = uuid5(NAMESPACE_URL, "pda:auth_migration:0046")
+TRACE_ID = uuid5(NAMESPACE_URL, "pda:auth_migration:0047")
 PRE_MIGRATION_REVISION = "9f3b7c2e5a81"
 
 
@@ -817,11 +817,11 @@ async def _exercise_bad_credential(dsn: str, mode: str) -> None:
         await engine.dispose()
 
 
-def test_alembic_0046_migrates_and_drops_auth_state(postgres_dsn: str) -> None:
-    asyncio.run(_exercise_alembic_0046_upgrade(postgres_dsn))
+def test_alembic_0047_migrates_and_drops_auth_state(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_alembic_0047_upgrade(postgres_dsn))
 
 
-async def _exercise_alembic_0046_upgrade(dsn: str) -> None:
+async def _exercise_alembic_0047_upgrade(dsn: str) -> None:
     engine = create_engine(dsn)
     try:
         await _prepare_legacy_schema(engine)
@@ -954,11 +954,11 @@ async def _exercise_alembic_0046_upgrade(dsn: str) -> None:
         await engine.dispose()
 
 
-def test_alembic_0046_downgrade_requires_backup_restore(postgres_dsn: str) -> None:
-    asyncio.run(_exercise_alembic_0046_downgrade(postgres_dsn))
+def test_alembic_0047_downgrade_requires_backup_restore(postgres_dsn: str) -> None:
+    asyncio.run(_exercise_alembic_0047_downgrade(postgres_dsn))
 
 
-async def _exercise_alembic_0046_downgrade(dsn: str) -> None:
+async def _exercise_alembic_0047_downgrade(dsn: str) -> None:
     await apply_migrations(dsn)
     engine = create_engine(dsn)
     try:
