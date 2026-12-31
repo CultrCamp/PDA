@@ -15,6 +15,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, inspect, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.settings import ChatCipher
 
@@ -95,10 +96,13 @@ def _quiet_statements(sync_connection) -> Generator[None]:
             if isinstance(error, SQLAlchemyError) and _is_ignorable_migration_error(
                 error
             ):
+                exception_class, reason = classify_exception(error)
                 logger.warning(
-                    "migration_statement_ignored sqlstate=%s error=%s",
+                    "migration_statement_ignored sqlstate=%s exception_class=%s "
+                    "reason=%s",
                     _sqlstate(error),
-                    error,
+                    exception_class,
+                    reason,
                 )
                 return None
             raise

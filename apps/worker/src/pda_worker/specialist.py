@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import replace
@@ -29,6 +30,7 @@ from pda_agents import (
     UnknownAgentRole,
     coerce_role,
 )
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mcp.model import MCPServerUnavailable
 from pda_persistence.integrations import IntegrationUnavailable
 from pda_scheduler import (
@@ -255,8 +257,13 @@ class SpecialistWorker:
                 except LLMSlotUnavailable:
                     logger.warning("specialist_slot_inspect_unavailable")
                     return True
-                except Exception:
-                    logger.warning("specialist_slot_inspect_failed", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - slot inspection fails closed.
+                    exception_class, reason = classify_exception(exc)
+                    logger.warning(
+                        "specialist_slot_inspect_failed exception_class=%s reason=%s",
+                        exception_class,
+                        reason,
+                    )
                     return True
                 if state.lifecycle_state in {"active", "unknown"}:
                     return True
@@ -270,8 +277,13 @@ class SpecialistWorker:
         except LLMSlotUnavailable:
             logger.warning("specialist_slot_inspect_unavailable")
             return True
-        except Exception:
-            logger.warning("specialist_slot_inspect_failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - slot inspection fails closed.
+            exception_class, reason = classify_exception(exc)
+            logger.warning(
+                "specialist_slot_inspect_failed exception_class=%s reason=%s",
+                exception_class,
+                reason,
+            )
             return True
         return getattr(state, "lifecycle_state", None) in {"active", "unknown"}
 
@@ -435,11 +447,14 @@ class SpecialistWorker:
         try:
             if run_id is not None and self._runs is not None:
                 await run_sync(self._runs.set_provider_request, run_id, real_request_id)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - request recording is best effort.
+            exception_class, reason = classify_exception(exc)
             logger.warning(
-                "specialist_provider_request_record_failed job_id=%s",
+                "specialist_provider_request_record_failed job_id=%s "
+                "exception_class=%s reason=%s",
                 lease.job_id,
-                exc_info=True,
+                exception_class,
+                reason,
             )
 
         def update() -> None:
@@ -464,11 +479,14 @@ class SpecialistWorker:
 
         try:
             await run_sync(update)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - request recording is best effort.
+            exception_class, reason = classify_exception(exc)
             logger.warning(
-                "specialist_job_request_record_failed job_id=%s",
+                "specialist_job_request_record_failed job_id=%s "
+                "exception_class=%s reason=%s",
                 lease.job_id,
-                exc_info=True,
+                exception_class,
+                reason,
             )
 
     async def _finish_run(
@@ -525,11 +543,16 @@ class SpecialistWorker:
             return _failed_result(request, exc.code)
         except IntegrationUnavailable:
             return _failed_result(request, "integration_unavailable")
-        except Exception:
-            logger.exception(
-                "specialist_execution_failed job_id=%s role=%s",
+        except Exception as exc:  # noqa: BLE001 - job boundary records failure safely.
+            exception_class, reason = classify_exception(exc)
+            logger.error(
+                "specialist_execution_failed job_id=%s role=%s exception_class=%s "
+                "reason=%s traceback=%s",
                 request.intake.job_id,
                 request.intake.role.value,
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
             )
             return _failed_result(request, "specialist_execution_error")
 
@@ -554,11 +577,14 @@ class SpecialistWorker:
             except LeaseLost:
                 lost.set()
                 return
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - lease renewal is retried.
+                exception_class, reason = classify_exception(exc)
                 logger.warning(
-                    "specialist_lease_renew_failed job_id=%s",
+                    "specialist_lease_renew_failed job_id=%s exception_class=%s "
+                    "reason=%s",
                     lease.job_id,
-                    exc_info=True,
+                    exception_class,
+                    reason,
                 )
 
     def _build_tool_bridge(
@@ -593,11 +619,16 @@ class SpecialistWorker:
             kwargs["should_yield"] = self._should_yield
         try:
             tools = self._build_tool_bridge(manifest, request)
-        except Exception:
-            logger.exception(
-                "specialist_tool_bridge_failed job_id=%s role=%s",
+        except Exception as exc:  # noqa: BLE001 - job boundary records failure safely.
+            exception_class, reason = classify_exception(exc)
+            logger.error(
+                "specialist_tool_bridge_failed job_id=%s role=%s exception_class=%s "
+                "reason=%s traceback=%s",
                 request.intake.job_id,
                 request.intake.role.value,
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
             )
             return _failed_result(request, "tool_bridge_failed"), False
         if tools is not None:

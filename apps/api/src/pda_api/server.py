@@ -9,6 +9,7 @@ import logging.handlers
 import os
 import secrets
 import time
+import traceback
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -61,6 +62,7 @@ from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
 from pda_logging import LoggingRuntimeConfig, configure_logging
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_logging.runtime import (
     install_websocket_keepalive_filter as _install_websocket_keepalive_filter,
 )
@@ -776,8 +778,13 @@ def create_server_app(
             ) -> list[BriefingItem]:
                 try:
                     health = await chat_store.worker_health()
-                except Exception:
-                    logger.warning("briefing_server_source_failed", exc_info=True)
+                except Exception as exc:  # noqa: BLE001 - briefing stays non-fatal.
+                    exception_class, reason = classify_exception(exc)
+                    logger.warning(
+                        "briefing_server_source_failed exception_class=%s reason=%s",
+                        exception_class,
+                        reason,
+                    )
                     return []
                 if health.status is None:
                     return []
@@ -927,8 +934,17 @@ def create_server_app(
                 if runtime is not None:
                     try:
                         await runtime.sync(provider_store, owner_exists)
-                    except Exception:
-                        logger.exception("decision_provider_runtime_sync_failed")
+                    except Exception as exc:  # noqa: BLE001 - startup sync is best effort.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "decision_provider_runtime_sync_failed exception_class=%s "
+                            "reason=%s traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
                 await backfill_setup_completion(
                     config_path=resolved_config_path,
                     server=config.model_copy(
@@ -1016,8 +1032,17 @@ def create_server_app(
                             try:
                                 scheduler = create_job_scheduler(owner_id)
                                 worker.set_scheduler(scheduler)
-                            except Exception:
-                                logger.exception("job_scheduler_init_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "job_scheduler_init_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                         if owner_id is not None and await worker.tick_owner(owner_id):
                             continue
                         if (
@@ -1030,19 +1055,46 @@ def create_server_app(
                                     owner_id,
                                     datetime.datetime.now(datetime.UTC),
                                 )
-                            except Exception:
-                                logger.exception("chat_cleanup_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "chat_cleanup_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                             try:
                                 await context_capture_store.cleanup_expired(
                                     owner_id,
                                     datetime.datetime.now(datetime.UTC),
                                 )
-                            except Exception:
-                                logger.exception("context_capture_cleanup_error")
+                            except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                                exception_class, reason = classify_exception(exc)
+                                logger.error(
+                                    "context_capture_cleanup_error exception_class=%s "
+                                    "reason=%s traceback=%s",
+                                    exception_class,
+                                    reason,
+                                    sanitize_traceback_text(
+                                        "".join(traceback.format_exception(exc))
+                                    ),
+                                )
                     except ChatUnavailable:
                         logger.warning("chat_worker_storage_unavailable")
-                    except Exception:
-                        logger.exception("chat_worker_tick_error")
+                    except Exception as exc:  # noqa: BLE001 - worker loop stays alive.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "chat_worker_tick_error exception_class=%s "
+                            "reason=%s traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
                     await wakeup.wait()
 
             async def source_loop(schedule: SourceSchedule) -> None:

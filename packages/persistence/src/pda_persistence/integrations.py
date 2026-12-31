@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_logging.redaction import redact_path, redact_sensitive_text
 from pda_mcp.model import (
     MAX_TOOL_DESCRIPTION_CHARS,
     Integration,
@@ -431,7 +432,7 @@ class PostgresIntegrationStore:
                 logger.warning(
                     "mcp_tool_row_rejected integration_id=%s tool=%r",
                     integration_id,
-                    str(row["name"])[:128],
+                    redact_sensitive_text(str(row["name"])[:128]),
                 )
         return tools
 
@@ -490,7 +491,7 @@ class PostgresIntegrationStore:
                 logger.warning(
                     "mcp_prompt_row_rejected integration_id=%s prompt=%r",
                     integration_id,
-                    str(row["name"])[:128],
+                    redact_sensitive_text(str(row["name"])[:128]),
                 )
         return prompts
 
@@ -550,7 +551,7 @@ class PostgresIntegrationStore:
                 logger.warning(
                     "mcp_resource_row_rejected integration_id=%s uri=%r",
                     integration_id,
-                    str(row["uri"])[:256],
+                    redact_path(str(row["uri"])[:256]),
                 )
         return resources
 
@@ -608,7 +609,7 @@ class PostgresIntegrationStore:
                 logger.warning(
                     "mcp_resource_template_row_rejected integration_id=%s template=%r",
                     integration_id,
-                    str(row["uri_template"])[:256],
+                    redact_path(str(row["uri_template"])[:256]),
                 )
         return templates
 

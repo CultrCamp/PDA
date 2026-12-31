@@ -30,6 +30,7 @@ from pda_api.voice_providers import (
     speech_preferences,
 )
 from pda_emotion.canonical import CanonicalEmotion, canonical_emotion
+from pda_logging.redaction import classify_exception
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.characters import CharacterBundle, CharacterConflict
 from pda_persistence.chat import ChatMissing, ChatUnavailable
@@ -481,7 +482,12 @@ async def active_character_context(
             state = await active_state(owner_id)
         except CharacterConflict as exc:
             if str(exc) != "character_mapping_required":
-                logger.debug("utterance_character_conflict exc=%s", str(exc))
+                exception_class, reason = classify_exception(exc)
+                logger.debug(
+                    "utterance_character_conflict exception_class=%s reason=%s",
+                    exception_class,
+                    reason,
+                )
             return None, None, None
         except Exception:  # noqa: BLE001 - speech falls back to the default identity.
             logger.debug("utterance_character_state_unavailable", exc_info=False)

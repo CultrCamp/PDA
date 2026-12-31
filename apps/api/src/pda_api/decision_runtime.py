@@ -23,6 +23,7 @@ from pda_decision_providers.loader import DecisionConfig
 from pda_decision_providers.metrics import DecisionMetrics, process_decision_metrics
 from pda_decision_providers.rest import RestDecisionProvider
 from pda_decision_providers.systemone import TypesafeSystemOneProvider
+from pda_logging.redaction import classify_exception
 from pda_persistence.providers import (
     DecisionProviderOptions,
     ProviderRepository,
@@ -195,10 +196,14 @@ class DecisionProviderRuntime:
             try:
                 secret = await repository.read_secret(owner_id, item.id)
                 config = build_decision_provider_config(item, secret)
-            except Exception:
-                logger.exception(
-                    "decision_provider_config_invalid provider_key=%s",
+            except Exception as exc:  # noqa: BLE001 - provider config is best effort.
+                exception_class, reason = classify_exception(exc)
+                logger.error(
+                    "decision_provider_config_invalid provider_key=%s "
+                    "exception_class=%s reason=%s",
                     item.provider_key,
+                    exception_class,
+                    reason,
                 )
                 self._client.remove_provider(item.provider_key)
                 continue

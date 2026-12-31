@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import traceback
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,6 +39,7 @@ from pda_agent_runtime.specialist.tools import (
 )
 from pda_agents import SPECIALIST_ROLES, AgentRole
 from pda_emotion import EmotionEngine
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import WidgetEngine
@@ -677,9 +679,15 @@ class DynamicProviderChatWorker:
                 )
             await _record_worker_blocked(self._chat_store)
             return False
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - worker tick stays alive.
             self._bundle_failures.pop(owner_id, None)
-            logging.getLogger(__name__).exception("chat_worker_bundle_failed")
+            exception_class, reason = classify_exception(exc)
+            logging.getLogger(__name__).error(
+                "chat_worker_bundle_failed exception_class=%s reason=%s traceback=%s",
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
+            )
             return False
         self._bundle_failures.pop(owner_id, None)
         vision = await build_vision_from_provider_store(
@@ -827,8 +835,15 @@ class DynamicAgentWorker:
             return
         try:
             await runtime.schedule_rules(owner_id)
-        except Exception:
-            logging.getLogger(__name__).exception("proactive_rule_schedule_failed")
+        except Exception as exc:  # noqa: BLE001 - proactive scheduling is best effort.
+            exception_class, reason = classify_exception(exc)
+            logging.getLogger(__name__).error(
+                "proactive_rule_schedule_failed exception_class=%s reason=%s "
+                "traceback=%s",
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
+            )
 
     async def _tick_proactive_deliveries(self, owner_id: UUID) -> bool:
         runtime = self._proactive_runtime
@@ -836,8 +851,15 @@ class DynamicAgentWorker:
             return False
         try:
             return await runtime.tick_deliveries(owner_id)
-        except Exception:
-            logging.getLogger(__name__).exception("proactive_delivery_tick_failed")
+        except Exception as exc:  # noqa: BLE001 - proactive tick stays alive.
+            exception_class, reason = classify_exception(exc)
+            logging.getLogger(__name__).error(
+                "proactive_delivery_tick_failed exception_class=%s reason=%s "
+                "traceback=%s",
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
+            )
             return False
 
     @staticmethod
@@ -863,9 +885,12 @@ class DynamicAgentWorker:
                         registered.definition.tool_id,
                         self._specialist_registered(registered),
                     )
-            except Exception:  # catalog outage fails closed to base tools.
+            except Exception as exc:  # noqa: BLE001 - catalog outage fails closed to base tools.
+                exception_class, reason = classify_exception(exc)
                 logging.getLogger(__name__).warning(
-                    "agent_worker_tool_catalog_failed", exc_info=True
+                    "agent_worker_tool_catalog_failed exception_class=%s reason=%s",
+                    exception_class,
+                    reason,
                 )
         return ToolService(
             self._tool_service.repository,
@@ -963,9 +988,16 @@ class DynamicAgentWorker:
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
             return processed or failed or delivered
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - worker tick stays alive.
             self._bundle_failures.pop(owner_id, None)
-            logging.getLogger(__name__).exception("agent_worker_bundle_failed")
+            exception_class, reason = classify_exception(exc)
+            logging.getLogger(__name__).error(
+                "agent_worker_bundle_failed exception_class=%s reason=%s "
+                "traceback=%s",
+                exception_class,
+                reason,
+                sanitize_traceback_text("".join(traceback.format_exception(exc))),
+            )
             processed = await self._run_proactive_without_llm(owner_id)
             delivered = await self._tick_proactive_deliveries(owner_id)
             return processed or delivered
@@ -976,8 +1008,14 @@ class DynamicAgentWorker:
                 await run_sync(
                     SlotReconciler(self._scheduler, bundle.slot_stores).reconcile
                 )
-            except Exception:
-                logging.getLogger(__name__).exception("slot_reconcile_failed")
+            except Exception as exc:  # noqa: BLE001 - reconcile failure stays non-fatal.
+                exception_class, reason = classify_exception(exc)
+                logging.getLogger(__name__).error(
+                    "slot_reconcile_failed exception_class=%s reason=%s traceback=%s",
+                    exception_class,
+                    reason,
+                    sanitize_traceback_text("".join(traceback.format_exception(exc))),
+                )
 
         vision = await build_vision_from_provider_store(
             self._provider_store,

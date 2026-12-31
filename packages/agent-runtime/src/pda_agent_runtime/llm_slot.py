@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool
 
 from pda_logging import LogLevel, get_logger
+from pda_logging.redaction import classify_exception
 from pda_logging.timing import elapsed_ms
 
 if os.name == "nt":
@@ -260,8 +261,13 @@ class _SlotEngine:
         loop = _event_loop()
         try:
             asyncio.run_coroutine_threadsafe(self.dispose(), loop).result(timeout=5)
-        except Exception:
-            logger.warning("llm_slot_dispose_failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - dispose failure stays non-fatal.
+            exception_class, reason = classify_exception(exc)
+            logger.warning(
+                "llm_slot_dispose_failed exception_class=%s reason=%s",
+                exception_class,
+                reason,
+            )
 
 
 class _LockedSlot:

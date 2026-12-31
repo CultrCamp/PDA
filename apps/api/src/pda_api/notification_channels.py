@@ -5,6 +5,7 @@ accounts and AI tools. Secrets are write-only and never returned or logged.
 """
 
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.model import MailUnavailable
 from pda_mail.service import MailAccountService
 from pda_notifications.channels.config import (
@@ -575,10 +577,14 @@ def install_notification_channels(
     async def channel_storage_unavailable(
         request: Request, exc: NotificationUnavailable
     ):
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "notification_storage_unavailable trace_id=%s",
+            "notification_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             getattr(request.state, "trace_id", None),
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error_response(
             request,

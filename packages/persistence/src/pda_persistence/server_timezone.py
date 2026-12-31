@@ -14,6 +14,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from pda_logging.redaction import classify_exception
 from pda_persistence.db import session_scope
 from pda_persistence.env_config import DEFAULT_TIMEZONE, validate_timezone
 from pda_persistence.install_config import (
@@ -302,8 +303,14 @@ class PostgresServerTimezoneStore:
                     logger.warning("server_timezone_db_rollback_failed")
                 try:
                     write_install_config(config_path, previous_config)
-                except Exception:
-                    logger.exception("server_timezone_yaml_rollback_failed")
+                except Exception as rollback_exc:  # noqa: BLE001 - rollback is best effort.
+                    exception_class, reason = classify_exception(rollback_exc)
+                    logger.error(
+                        "server_timezone_yaml_rollback_failed exception_class=%s "
+                        "reason=%s",
+                        exception_class,
+                        reason,
+                    )
                 raise ServerTimezoneUnavailable from None
             return ServerTimezoneRecord(cleaned, new_version)
 

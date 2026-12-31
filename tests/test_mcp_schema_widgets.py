@@ -1013,9 +1013,10 @@ def test_refresh_logs_manifest_steps_and_raw_template_with_tool_name(
 ) -> None:
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
+        template = "<p>{{ state }}</p>"
         manager = MCPManager(
             store,
-            widget_generator=lambda integration, tool: "<p>{{ state }}</p>",
+            widget_generator=lambda integration, tool: template,
         )
 
         async def discover(integration, config):
@@ -1068,9 +1069,11 @@ def test_refresh_logs_manifest_steps_and_raw_template_with_tool_name(
             "raw template" in message
             and "tool='status'" in message
             and "widget_id=tool.status" in message
-            and "<p>{{ state }}</p>" in message
+            and f"template_len={len(template)}" in message
             for message in messages
         )
+        # LOG-20: the raw model-generated template body must not reach logs.
+        assert all(template not in message for message in messages)
         assert "monitoring save complete" in messages
         assert "monitoring refresh complete" in messages
 

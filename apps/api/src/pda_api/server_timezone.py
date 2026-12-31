@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pda_logging.redaction import classify_exception
 from pda_persistence.env_config import validate_timezone
 from pda_persistence.install_config import InstallConfigError
 from pda_persistence.server_timezone import (
@@ -135,8 +136,13 @@ class ServerTimezoneService:
             return
         try:
             await self._on_changed(timezone)
-        except Exception:
-            logger.exception("server_timezone_change_hook_failed")
+        except Exception as exc:  # noqa: BLE001 - hook failure stays non-fatal.
+            exception_class, reason = classify_exception(exc)
+            logger.error(
+                "server_timezone_change_hook_failed exception_class=%s reason=%s",
+                exception_class,
+                reason,
+            )
 
     async def get_view(self) -> ServerTimezoneView:
         async with self._lock:

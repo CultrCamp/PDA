@@ -23,6 +23,7 @@ from pda_api.server_timezone import (
     ServerTimezoneService,
     ServerTimezoneView,
 )
+from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
 from pda_persistence.install_config import (
@@ -873,18 +874,36 @@ def install_setup(
                         _write_install_config_preserving_notifications(
                             cfg.config_path, previous_config, preserved
                         )
-                    except InstallConfigError, OSError:
-                        logger.exception("setup_timezone_yaml_restore_failed")
+                    except (InstallConfigError, OSError) as restore_exc:
+                        exception_class, reason = classify_exception(restore_exc)
+                        logger.error(
+                            "setup_timezone_yaml_restore_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 elif previous_raw_bytes is not None:
                     try:
                         _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
-                    except OSError:
-                        logger.exception("setup_timezone_yaml_restore_failed")
+                    except OSError as restore_exc:
+                        exception_class, reason = classify_exception(restore_exc)
+                        logger.error(
+                            "setup_timezone_yaml_restore_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 elif not had_config_file:
                     try:
                         cfg.config_path.unlink(missing_ok=True)
-                    except OSError:
-                        logger.exception("setup_timezone_yaml_remove_failed")
+                    except OSError as remove_exc:
+                        exception_class, reason = classify_exception(remove_exc)
+                        logger.error(
+                            "setup_timezone_yaml_remove_failed exception_class=%s "
+                            "reason=%s",
+                            exception_class,
+                            reason,
+                        )
                 logger.error(
                     "setup_timezone_sync_failed code=%s",
                     getattr(exc, "code", type(exc).__name__),

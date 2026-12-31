@@ -21,6 +21,11 @@ from weakref import WeakValueDictionary
 import httpx2
 from pydantic import JsonValue, ValidationError
 
+from pda_logging.redaction import (
+    classify_exception,
+    redact_path,
+    redact_sensitive_text,
+)
 from pda_mcp.discovery import (
     OAuthDiscovery,
     OAuthDiscoveryError,
@@ -175,6 +180,11 @@ def _safe_exception_code(exc: BaseException) -> str:
     if isinstance(code, str) and code:
         return code[:128]
     return type(exc).__name__[:128]
+
+
+def _safe_log_text(value: object, limit: int = 128) -> str:
+    """Redact secrets and control characters from an external log value."""
+    return redact_sensitive_text(str(value)[:limit])
 
 
 def _utc_now() -> datetime:
@@ -1725,7 +1735,7 @@ class MCPManager:
     async def _refresh(self, integration: Integration) -> Integration:
         """Discover tools and widgets, then refresh neutral matched widgets."""
         integration, _ = await self._ensure_oauth_configuration(integration)
-        logger.info("%s refresh start", integration.label)
+        logger.info("%s refresh start", _safe_log_text(integration.label))
         try:
             raw_tools = await self.discover(integration, integration.config_schema)
         except Exception as exc:
@@ -1736,7 +1746,7 @@ class MCPManager:
             http_status = getattr(exc, "http_status", None)
             logger.warning(
                 "%s refresh failed integration_id=%s code=%s cause=%s http_status=%s",
-                integration.label,
+                _safe_log_text(integration.label),
                 integration.id,
                 _safe_exception_code(exc),
                 cause_code,
@@ -1752,7 +1762,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_tool_rejected integration_id=%s tool=%r code=invalid_name",
                     integration.id,
-                    str(raw_name)[:128],
+                    _safe_log_text(raw_name),
                 )
                 continue
             try:
@@ -1769,7 +1779,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_tool_schema_rejected integration_id=%s tool=%r code=%s",
                     integration.id,
-                    name[:128],
+                    _safe_log_text(name),
                     exc.code,
                 )
                 continue
@@ -1804,15 +1814,15 @@ class MCPManager:
                 logger.warning(
                     "mcp_tool_rejected integration_id=%s tool=%r code=invalid_tool",
                     integration.id,
-                    name[:128],
+                    _safe_log_text(name),
                 )
                 continue
             tools.append(tool)
         self._schema_invalid[integration.id] = frozenset(rejected_schemas)
         logger.info(
             "%s list of available tools: %s",
-            integration.label,
-            [tool.name for tool in tools],
+            _safe_log_text(integration.label),
+            [_safe_log_text(tool.name) for tool in tools],
         )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
         existing = await self.repository.list_widgets(
@@ -1837,10 +1847,13 @@ class MCPManager:
                 try:
                     mcp_widgets.append(validate_widget_spec(item))
                 except ValueError as exc:
+                    exception_class, reason = classify_exception(exc)
                     logger.warning(
-                        "mcp_widget_definition_rejected integration_id=%s code=%s",
+                        "mcp_widget_definition_rejected integration_id=%s "
+                        "exception_class=%s reason=%s",
                         integration.id,
-                        str(exc)[:64],
+                        exception_class,
+                        reason,
                     )
         neutral_widgets = await self._neutral_widgets(integration, tools, existing)
         mcp_ids = {widget.widget_id for widget in mcp_widgets}
@@ -1871,8 +1884,8 @@ class MCPManager:
         await self.repository.replace_resource_templates(
             integration.owner_id, integration.id, templates
         )
-        logger.info("%s save complete", integration.label)
-        logger.info("%s refresh complete", integration.label)
+        logger.info("%s save complete", _safe_log_text(integration.label))
+        logger.info("%s refresh complete", _safe_log_text(integration.label))
         return integration
 
     @staticmethod
@@ -1892,14 +1905,14 @@ class MCPManager:
                 logger.warning(
                     "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_arguments",
                     integration.id,
-                    raw_name[:128],
+                    _safe_log_text(raw_name),
                 )
                 continue
             if isinstance(raw_arguments, list) and len(raw_arguments) > MAX_PROMPT_ARGUMENTS:
                 logger.warning(
                     "mcp_prompt_rejected integration_id=%s prompt=%r code=too_many_arguments",
                     integration.id,
-                    raw_name[:128],
+                    _safe_log_text(raw_name),
                 )
                 continue
             arguments: list[PromptArgument] = []
@@ -1935,7 +1948,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_arguments",
                     integration.id,
-                    raw_name[:128],
+                    _safe_log_text(raw_name),
                 )
                 continue
             raw_title = item.get("title", "")
@@ -1960,7 +1973,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_prompt_rejected integration_id=%s prompt=%r code=invalid_prompt",
                     integration.id,
-                    raw_name[:128],
+                    _safe_log_text(raw_name),
                 )
                 continue
             if prompt.name in seen:
@@ -2014,7 +2027,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_resource_rejected integration_id=%s uri=%r code=invalid_resource",
                     integration.id,
-                    raw_uri[:256],
+                    redact_path(raw_uri[:256]),
                 )
                 continue
             if resource.uri in seen:
@@ -2068,7 +2081,7 @@ class MCPManager:
                 logger.warning(
                     "mcp_resource_template_rejected integration_id=%s template=%r code=invalid_template",
                     integration.id,
-                    raw_uri_template[:256],
+                    redact_path(raw_uri_template[:256]),
                 )
                 continue
             if template.uri_template in seen:
@@ -2099,8 +2112,8 @@ class MCPManager:
         ]
         logger.info(
             "%s list of auto widget gerater available tools: %s",
-            integration.label,
-            [tool.name for tool in eligible],
+            _safe_log_text(integration.label),
+            [_safe_log_text(tool.name) for tool in eligible],
         )
         result: list[WidgetSpec] = []
         for tool in tools:
@@ -2141,13 +2154,15 @@ class MCPManager:
                 if inspect.isawaitable(raw):
                     raw = await raw
             except Exception as exc:  # noqa: BLE001 - generation is best effort.
-                code = type(exc).__name__[:64]
+                exception_class, reason = classify_exception(exc)
+                code = exception_class[:64]
                 logger.warning(
                     "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "code=%s",
+                    "exception_class=%s reason=%s",
                     integration.id,
-                    tool.name[:128],
-                    code,
+                    _safe_log_text(tool.name),
+                    exception_class,
+                    reason,
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2160,11 +2175,11 @@ class MCPManager:
             template, usage = _widget_template_result(raw)
             if template is not None:
                 logger.info(
-                    "%s raw template tool=%r widget_id=%s: %s",
-                    integration.label,
-                    tool.name,
+                    "%s raw template tool=%r widget_id=%s template_len=%d",
+                    _safe_log_text(integration.label),
+                    _safe_log_text(tool.name),
                     widget_id,
-                    template,
+                    len(template),
                 )
             if template is None or not template.strip():
                 code = (
@@ -2178,7 +2193,7 @@ class MCPManager:
                     "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
                     "code=%s",
                     integration.id,
-                    tool.name[:128],
+                    _safe_log_text(tool.name),
                     code,
                 )
                 await self._record_widget_audit(
@@ -2213,13 +2228,20 @@ class MCPManager:
                     schema_fingerprint=fingerprint,
                 )
             except (TemplateValidationError, ValueError) as exc:
-                code = str(exc)[:64]
+                exception_class, reason = classify_exception(exc)
+                message = str(exc)
+                code = (
+                    message
+                    if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", message)
+                    else reason
+                )
                 logger.warning(
                     "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "code=%s",
+                    "exception_class=%s reason=%s",
                     integration.id,
-                    tool.name[:128],
-                    code,
+                    _safe_log_text(tool.name),
+                    exception_class,
+                    reason,
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2244,7 +2266,7 @@ class MCPManager:
                 "mcp_tool_widget_generated integration_id=%s tool=%r widget_id=%s "
                 "template_hash=%s",
                 integration.id,
-                tool.name[:128],
+                _safe_log_text(tool.name),
                 spec.widget_id,
                 spec.template_hash,
             )
@@ -2303,5 +2325,5 @@ class MCPManager:
             logger.warning(
                 "mcp_tool_widget_audit_failed integration_id=%s tool=%r",
                 integration.id,
-                tool.name[:128],
+                _safe_log_text(tool.name),
             )

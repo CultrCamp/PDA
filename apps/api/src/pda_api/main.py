@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
+import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, date, datetime
@@ -51,6 +52,7 @@ from pda_emotion import (
     InMemoryEmotionStore,
     RelationshipState,
 )
+from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
@@ -519,10 +521,14 @@ def create_app(
     async def retention_unavailable(
         request: Request, exc: RetentionUnavailable
     ) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "retention_storage_unavailable trace_id=%s",
+            "retention_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request,
@@ -539,10 +545,14 @@ def create_app(
 
     @app.exception_handler(ChatUnavailable)
     async def unavailable(request: Request, exc: ChatUnavailable) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "chat_storage_unavailable trace_id=%s",
+            "chat_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
@@ -552,10 +562,14 @@ def create_app(
     async def emotion_unavailable(
         request: Request, exc: EmotionUnavailable
     ) -> Response:
+        exception_class, reason = classify_exception(exc)
         logger.error(
-            "emotion_storage_unavailable trace_id=%s",
+            "emotion_storage_unavailable trace_id=%s exception_class=%s "
+            "reason=%s traceback=%s",
             request.state.trace_id,
-            exc_info=exc,
+            exception_class,
+            reason,
+            sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
             request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."

@@ -24,6 +24,7 @@ Policy notes
 from __future__ import annotations
 
 import asyncio
+import builtins
 import math
 import re
 from collections.abc import Collection, Mapping
@@ -40,6 +41,7 @@ __all__ = [
     "redact_sensitive_text",
     "sanitize_control_chars",
     "sanitize_fields",
+    "sanitize_traceback_text",
 ]
 
 PATH_PLACEHOLDER = "<path>"
@@ -265,6 +267,49 @@ _UUID_RE = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
     r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 )
+
+_TRACEBACK_FRAME_RE = re.compile(
+    r'^(?P<prefix>\s*(?:\|\s*)?)File "(?P<path>[^"]*)", line (?P<line>\d+)'
+    r"(?P<rest>, in .+)?$"
+)
+_TRACEBACK_EXCEPTION_LINE_RE = re.compile(
+    r"^(?P<prefix>\s*(?:\|\s*)?)(?P<name>[A-Za-z_][A-Za-z0-9_.]*)"
+    r"(?P<extra>\s*\[[^\]]*\])?(?P<separator>:\s?)(?P<message>.*)$"
+)
+_TRACEBACK_PLAIN_EXCEPTION_RE = re.compile(
+    r"^(?P<prefix>\s*(?:\|\s*)?)(?P<name>[A-Za-z_][A-Za-z0-9_.]*)"
+    r"(?P<extra>\s*\[[^\]]*\])?$"
+)
+_TRACEBACK_MARKERS = frozenset(
+    {
+        "Traceback (most recent call last):",
+        "During handling of the above exception, another exception occurred:",
+        "The above exception was the direct cause of the following exception:",
+        "Exception Group Traceback (most recent call last):",
+    }
+)
+_EXCEPTION_NAME_SUFFIXES: tuple[str, ...] = (
+    "Error",
+    "Exception",
+    "Warning",
+    "Interrupt",
+    "Exit",
+    "Iteration",
+    "Group",
+    "Unavailable",
+    "Conflict",
+    "Missing",
+    "Capacity",
+    "Gone",
+    "Busy",
+    "Denied",
+    "Invalid",
+    "Timeout",
+    "NotFound",
+    "Full",
+    "Exceeded",
+)
+_EXCEPTION_CLASS_RE = re.compile(r"[A-Z][A-Za-z0-9]*")
 
 
 def _looks_like_base64(candidate: str) -> bool:
@@ -547,6 +592,122 @@ def redact_sensitive_text(text: str) -> str:
     redacted = _redact_embedded_paths(redacted)
     redacted = _BASE64_BLOB_RE.sub(_redact_base64_match, redacted)
     return sanitize_control_chars(redacted)
+
+
+def _looks_like_exception_name(name: str) -> bool:
+    """Return whether ``name`` is a plausible Python exception class name.
+
+    Traceback text is attacker-influenced: a multi-line exception message can
+    contain non-indented continuation lines that look like identifiers, tokens,
+    or JWTs. Only names that are genuine exception classes are preserved:
+    builtin ``BaseException`` subclasses and CamelCase dotted names whose final
+    segment ends in a conventional exception suffix. Secret/token shapes and
+    anything ``redact_sensitive_text`` would rewrite are always rejected.
+    """
+
+    if not name or len(name) > _MAX_FIELD_KEY_LENGTH:
+        return False
+    if not any(character.islower() for character in name):
+        return False
+    if redact_sensitive_text(name) != name:
+        return False
+    segments = name.split(".")
+    if any(not segment.isidentifier() for segment in segments):
+        return False
+    if len(segments) == 1:
+        builtin_candidate = getattr(builtins, name, None)
+        if isinstance(builtin_candidate, type) and issubclass(
+            builtin_candidate, BaseException
+        ):
+            return True
+    final_segment = segments[-1]
+    if not _EXCEPTION_CLASS_RE.fullmatch(final_segment):
+        return False
+    return final_segment.endswith(_EXCEPTION_NAME_SUFFIXES)
+
+
+def _mask_traceback_extra(extra: str | None) -> str:
+    """Return a safe placeholder for optional bracketed exception qualifiers."""
+
+    if not extra:
+        return ""
+    return " <redacted-exception-extra>"
+
+
+def sanitize_traceback_text(text: str) -> str:
+    """Mask absolute paths, external messages, and secrets in a traceback.
+
+    The formatter keeps only safe traceback structure: the traceback marker
+    lines, frame locations reduced to a safe basename, and exception class
+    names. Source lines and exception messages are replaced because they can
+    carry raw source literals, external exception text, or user data. Known
+    secret patterns are also removed from frame function names and any other
+    text that remains. Control characters are neutralized per line so external
+    text cannot forge additional log lines.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not text:
+        return ""
+
+    lines: list[str] = []
+    in_exception_message = False
+    for raw_line in text.splitlines():
+        line = sanitize_control_chars(raw_line)
+        stripped = line.strip()
+        if not stripped:
+            lines.append("")
+            continue
+        if stripped in _TRACEBACK_MARKERS:
+            lines.append(stripped)
+            in_exception_message = False
+            continue
+        frame = _TRACEBACK_FRAME_RE.match(line)
+        if frame is not None:
+            prefix = frame.group("prefix")
+            safe_path = redact_path(frame.group("path"))
+            rest = frame.group("rest") or ""
+            if rest:
+                rest = redact_sensitive_text(rest)
+            lines.append(
+                f'{prefix}File "{safe_path}", line {frame.group("line")}{rest}'
+            )
+            in_exception_message = False
+            continue
+        if line[:1].isspace() and not stripped.startswith("|"):
+            # Indented source lines can contain literal secrets or user data.
+            lines.append("<redacted-traceback-line>")
+            continue
+        if not in_exception_message:
+            exception_line = _TRACEBACK_EXCEPTION_LINE_RE.match(line)
+            if exception_line is not None and _looks_like_exception_name(
+                exception_line.group("name")
+            ):
+                lines.append(
+                    f"{exception_line.group('prefix')}"
+                    f"{exception_line.group('name')}"
+                    f"{_mask_traceback_extra(exception_line.group('extra'))}"
+                    f"{exception_line.group('separator')}"
+                    "<redacted-exception-message>"
+                )
+                in_exception_message = True
+                continue
+            plain_exception = _TRACEBACK_PLAIN_EXCEPTION_RE.match(line)
+            if plain_exception is not None and _looks_like_exception_name(
+                plain_exception.group("name")
+            ):
+                lines.append(
+                    f"{plain_exception.group('prefix')}"
+                    f"{plain_exception.group('name')}"
+                    f"{_mask_traceback_extra(plain_exception.group('extra'))}"
+                )
+                in_exception_message = True
+                continue
+        # Any non-indented line after an exception line is a continuation of
+        # its message and must never be reproduced verbatim.
+        lines.append("<redacted-traceback-line>")
+    return "\n".join(lines)
 
 
 def enforce_field_length(value: str, max_field_length: int = 2048) -> str:

@@ -673,6 +673,8 @@ class ChatWorker:
             raw_received: list[str] = []
             captured_dedup_keys: set[str] = set()
             final_captured = False
+            pending_final_raw: str | None = None
+            pending_final_dedup_key: str | None = None
             attempt_index = 0
 
             def on_raw_text(text: str) -> None:
@@ -719,22 +721,14 @@ class ChatWorker:
                 )
 
             def on_raw_final(raw_text: str) -> None:
-                nonlocal final_captured
+                nonlocal pending_final_raw, pending_final_dedup_key
                 if not capture_chat:
                     return
                 dedup_key = raw_jsonc_dedup_key()
                 if dedup_key is not None:
                     captured_dedup_keys.add(dedup_key)
-                self._capture_chat_content(
-                    claim,
-                    {
-                        "user_message": request_text,
-                        "assistant_response": raw_text,
-                        "status": "completed",
-                    },
-                    dedup_key=dedup_key,
-                )
-                final_captured = True
+                pending_final_raw = raw_text
+                pending_final_dedup_key = dedup_key
 
             tools = await self._tool_session(claim)
             try:
@@ -784,15 +778,26 @@ class ChatWorker:
                     )
                 return None
             if capture_chat and not final_captured:
+                completed_raw = (
+                    pending_final_raw
+                    if pending_final_raw is not None
+                    else result.raw
+                )
+                completed_dedup_key = (
+                    pending_final_dedup_key
+                    if pending_final_raw is not None
+                    else raw_jsonc_dedup_key()
+                )
                 self._capture_chat_content(
                     claim,
                     {
                         "user_message": request_text,
-                        "assistant_response": result.raw,
+                        "assistant_response": completed_raw,
                         "status": "completed",
                     },
-                    dedup_key=raw_jsonc_dedup_key(),
+                    dedup_key=completed_dedup_key,
                 )
+                final_captured = True
             try:
                 parts = await self._render_parts(
                     claim,
