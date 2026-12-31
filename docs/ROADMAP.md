@@ -158,3 +158,43 @@ Phase 2/3의 감정·기억 구현과 독립적으로 캐릭터 구성 등록을
 - Migration/rollback: DB 스키마·마이그레이션·설정 파일 변경 없음. 코드·문서 diff를 되돌려 롤백할 수 있다. 기존 통합의 저장된 OAuth2 값은 유지된다.
 - 미검증: 실제 외부 MCP 서버·IdP 대상 OAuth2 검색·CIMD·토큰 발급 검증과 ARM64·컨테이너 검증은 실행하지 않았다. 테스트는 합성 HTTP 전송·로컬 API·웹 단위 기준이다.
 - 다음 과제: 실제 공개 MCP 서버와 CIMD 지원 Authorization Server 대상 통합 검증.
+
+## 2026-12-31 영속 디바이스 바인딩 세션 인증 (#460)
+
+- 범위: #460의 영속 디바이스 바인딩 세션 인증(FR-12.122, FR-12.128, V1~V30) 전환·전체 흐름 통합 검증(#487)을 기록한다. `tests/test_auth_end_to_end_transition.py`가 PGlite 기반 실제 PostgreSQL에서 0045 `auth_state` → 0046 전환·`auth_state` 삭제·0046 downgrade 거부·Owner/Passkey/복구 코드/감사 보존, 기존 세션 Cookie 즉시 401, 기존 Passkey 로그인·UV Step-up·디바이스 등록, 구클라이언트 Device Proof/연결 티켓 차단, Level 1 유휴·절대 만료와 클라이언트 재시작 후 무로그인 재발급, 연결 티켓 기반 WS/SSE 폐기 전파, 민감 경로 Step-up, 원자적 복구, 백업 매니페스트·restore guard·UV 기반 해제를 검증했다.
+- 검증 결과: `uv run --locked pytest -q tests/test_auth_end_to_end_transition.py` → 2 passed. `uv run --locked ruff check tests/test_auth_end_to_end_transition.py` 및 `uv run --locked ty check tests/test_auth_end_to_end_transition.py` 통과. 실제 서버 기반 Playwright 인증 E2E `npm --prefix apps/web run test:e2e:auth`는 2건 모두 실패했다. 관측된 실패는 9444 포트가 사용 중일 때 `pda_api.server exited early with code 3`(`address in use (errno 10048)`), 9444가 비어 있을 때는 `pda_api.server did not become ready: <urlopen error timed out>`이다. 하네스(`tests/capture_e2e_server.py`)는 origin에 랜덤 포트를 배정하지만 현재 `pda_api.server._listen_address`는 origin 포트를 무시하고 9444에 고정 바인딩하므로(커밋 `b0cf2e7`), 이 E2E는 9444 포트가 비어 있어도 origin 불일치로 대기 시간 초과가 된다. 서버/하네스 수정은 이번 #487 작업 범위 밖이다.
+- Exit criteria 상태: V1~V30 중 전환·세션 수명·구클라이언트 차단·폐기 전파·복구·백업/restore guard 항목은 `tests/test_auth_end_to_end_transition.py`의 실제 PostgreSQL(PGlite) 통합 테스트 증거를 확보했다. 실제 브라우저/PWA 인증 E2E(현재 서버 고정 포트 회귀), ARM64 실기기, 독립 PostgreSQL·컨테이너 배포 검증은 미확보이므로 #460이나 어느 Phase의 exit criteria 완료를 선언하지 않는다.
+- V1~V30 추적표 (`docs/design/specs/auth-architecture.md` §20.4 정의 기준):
+
+| ID | 검증 항목 | 상태 | 검증 증거 / 미검증 사유 |
+|---|---|---|---|
+| V1 | 최초 Setup Token 등록·동시 등록 하나만 성공, 기존 Credential 보존 | 검증됨 | `test_auth.py`(setup·동시 setup), `test_auth_postgres.py`(연결 간 원자성), `test_auth_store_credentials.py`(setup token 동시 소비), `test_auth_state_migration.py`(Owner·Credential 보존), `test_auth_end_to_end_transition.py`(전환 후 기존 Credential 보존) |
+| V2 | Passkey 등록·로그인 UP-only·UV 요구 분리 | 검증됨 | `test_auth.py`(UP-only 로그인·reauth UV), `test_auth_end_to_end_transition.py`(UP-only 로그인 허용·UP-only UV 거부) |
+| V3 | 신규 디바이스 로그인은 Level 0, 신뢰 등록은 UV+키 증명 필요 | 검증됨 | `test_auth_device_binding.py`(Level 0 비신뢰·등록 계약), `test_auth_end_to_end_transition.py`(Level 0 로그인→UV Step-up→디바이스 등록→Level 1) |
+| V4 | 신뢰 디바이스 재접속·브라우저/PWA 재시작 시 무로그인 | 부분 검증 | 서버: `test_auth_reissue_and_policy.py`(무쿠키 재발급), `test_auth_end_to_end_transition.py`(쿠키 삭제 후 조용한 재발급); 웹: `apps/web/tests/auth-device.test.ts`·`apps/web/tests/device-key.test.ts`. 실제 브라우저/PWA E2E는 `pda_api.server._listen_address`의 `127.0.0.1:9444` 고정으로 미검증 |
+| V5 | 만료 세션 소유 증명 재발급, 신뢰 만료·폐기·키 손실 거부 | 검증됨 | `test_auth_reissue_and_policy.py`(만료·폐기 세션·비신뢰·폐기 키 거부), `test_auth_device_lifecycle.py`(신뢰 만료·키 손실), `test_auth_end_to_end_transition.py`(유휴/절대 만료 후 재발급) |
+| V6 | 요청 증명 서명·origin·method·URI·iat·jti·did·sid 검증 | 검증됨 | `test_auth_device_proof.py`(서명·헤더·클레임·jti 재전송·iat), `apps/web/tests/device-key.test.ts`(JWS·정규 요청 바인딩) |
+| V7 | 쿠키만으로 API·WS·SSE·음성 사용 거부 | 검증됨 | `test_auth_device_binding.py`(증명 없는 요청 거부), `test_auth_connection_tickets.py`(WS/SSE/음성 티켓 강제), `test_auth_end_to_end_transition.py`(쿠키만으로 API 401·SSE/WS 거부) |
+| V8 | Challenge 용도·바인딩·TTL·동시 소비 하나만 성공 | 검증됨 | `test_auth_device_proof.py`(바인딩·단일 사용), `test_auth_device_binding.py`(단일 사용·만료), `test_auth_reissue_and_policy.py`(재사용·만료 거부), `test_auth_store_credentials.py`(동시 소비 단일 승자), `test_auth_end_to_end_transition.py` |
+| V9 | 회전·Grace·다중 탭·동시 회전 하나만 성공 | 검증됨 | `test_auth.py`(회전·UV 신선도 보존), `test_auth_store_sessions.py`(Grace 경계·동시 회전 단일 승자), `test_auth_connection_tickets.py`(Grace 토큰 거부), `apps/web/tests/auth-device.test.ts`(동시 회전 중복 제거) |
+| V10 | 로그아웃·세션 폐기·전체 폐기 후 토큰 패밀리 전체 무효 | 검증됨 | `test_auth.py`(로그아웃·Credential 폐기), `test_auth_store_sessions.py`(토큰 패밀리), `test_auth_end_to_end_transition.py`(복구 시 전체 폐기) |
+| V11 | Device·Credential 폐기 후 재발급·연결 차단 | 검증됨 | `test_auth_device_lifecycle.py`(디바이스 폐기·live 연결 종료), `test_auth_connection_tickets.py`(폐기 세션·디바이스 티켓 거부), `test_auth_end_to_end_transition.py`(폐기 후 `device_revoked` 재발급 차단) |
+| V12 | 폐기 전파 HTTP 즉시·장기 연결 5초 이내·다중 인스턴스 | 검증됨 | `test_auth_connection_tickets.py`(WS/SSE/음성 즉시 전파·다중 인스턴스·주기적 재증명), `test_auth_end_to_end_transition.py`(WS/SSE 5초 이내 종료). 실제 브라우저 E2E는 미검증 |
+| V13 | 민감 작업 UV Step-up, 디바이스 증명만으로 거부, 토큰 회전 | 검증됨 | `test_auth_stepup_and_recovery.py`(증명만으로 거부·동작 바인딩), `test_auth_end_to_end_transition.py`(민감 경로 403 `step_up_required`·UV 후 허용) |
+| V14 | UV 신선도 만료·재전송·동작 불일치 거부 | 검증됨 | `test_auth_stepup_and_recovery.py`(challenge 바인딩·회전), `test_auth.py`(UV 신선도), `test_auth_end_to_end_transition.py` |
+| V15 | 활동·비활동 분류, heartbeat/polling 유휴 미연장, 쓰기 제한 | 검증됨 | `test_auth_activity_classification.py`(분류·유휴 미연장·음성 프레임·쓰기 제한), `test_auth.py`(활동 쓰기 스로틀) |
+| V16 | 보증 수준 Level 0/1/2 정책, WebCrypto≠하드웨어, DBSC 미지원 fallback | 제외 (#461 확정 범위 밖) | #461 확정 범위 밖. Level 0/1 기본 동작은 V3·V4에서 검증되지만 Level 2·DBSC는 구현·검증 범위에서 제외 |
+| V17 | 서로 다른 세션 동시 요청 비직렬화·전역 잠금 없음 | 검증됨 | `test_auth_postgres.py`(두 세션 동시 요청), `test_auth_store_sessions.py`(세션 간 전역 잠금 없음) |
+| V18 | 요청별 전체 상태 재쓰기·접근 감사 없음, WAL 행 범위 | 검증됨 | `test_auth.py`(일반 요청 감사 미기록·활동 쓰기 스로틀), `test_auth_performance_benchmark.py`(감사 0행·`auth_state` 부재·쓰기 스로틀) |
+| V19 | 다중 인스턴스 회전·재발급·폐기·Challenge·연결 티켓 일관성 | 검증됨 | `test_auth_connection_tickets.py`(다중 인스턴스 폐기), `test_auth_store_sessions.py`·`test_auth_store_devices.py`(동시 회전·폐기), `test_auth_device_proof.py`(PostgreSQL jti 저장소), `test_auth_store_credentials.py`(동시 Challenge) |
+| V20 | 복구 코드 일회성·만료·Rate Limit·복구 후 전체 폐기·제한 세션 | 검증됨 | `test_auth_stepup_and_recovery.py`(원자적 복구·제한 세션·Rate Limit), `test_auth.py`(복구 코드), `test_auth_store_credentials.py`(동시 복구 코드), `test_auth_end_to_end_transition.py`(보존된 복구 코드로 전체 폐기) |
+| V21 | PostgreSQL 장애 Fail-closed, Redis 장애 영향 없음, disabled도 Fail-closed | 검증됨 | `test_auth_fail_closed.py`(PG 장애·Redis 장애·disabled), `test_auth.py`(disabled), `test_auth_store_credentials.py`(Rate Limit fail-closed) |
+| V22 | 저장소 유실·백업 복원·restore guard·폐기 부활 방지 | 부분 검증 | `test_auth_restore_guard.py`, `test_auth_fail_closed.py`(세션 저장소 유실), `test_auth_end_to_end_transition.py`(백업 매니페스트·guard·UV 해제). 독립 PostgreSQL·컨테이너 배포 검증은 미검증(PGlite만 사용) |
+| V23 | 시계 역행·인스턴스 시차·증명 허용 창 | 검증됨 | `test_auth_fail_closed.py`(시계 역행·증명 iat 허용 창), `test_auth_device_proof.py`(iat 경계) |
+| V24 | 서버 재시작 후 영속 상태·Challenge 원자성 | 부분 검증 | `test_auth_fail_closed.py`(재시작 후 영속 세션·Challenge 원자성), `test_auth_postgres.py`(연결 간 원자성). 독립 PostgreSQL 프로세스 재시작은 미검증(PGlite) |
+| V25 | 감사 append-only·상태 변경 원자성·비밀 제거·기존 감사 연속성 | 검증됨 | `test_auth.py`(감사 비밀 제거·본문 미기록), `test_auth_device_proof.py`(증명 비밀 미노출), `test_auth_connection_tickets.py`(원문 티켓 미기록), `test_auth_store_devices.py`(폐기 원장 UPDATE/DELETE 부재), `test_auth_state_migration.py`(기존 감사 연속성) |
+| V26 | 디바이스 키 회전·이전 키 Grace·폐기, 키 손실·저장소 초기화 | 검증됨 | `test_auth_device_lifecycle.py`(키 회전·Grace·키 손실 재등록·PostgreSQL 동시성), `test_auth_store_devices.py`(키 회전 Grace 계약) |
+| V27 | 성능 벤치마크(p95/p99·잠금 대기·동시 100 요청) | 부분 검증 | `test_auth_performance_benchmark.py`(PGlite·Level 1 10세션 기준). ARM64 저사양 실기기·독립 PostgreSQL 부하 측정은 미검증 |
+| V28 | 위협 T1~T23 대응 회귀(쿠키 탈취·재전송·CSRF·XSS·확장·OIDC 등) | 부분 검증 | `test_auth.py`, `test_auth_device_proof.py`, `test_auth_device_binding.py`, `test_auth_connection_tickets.py`, `test_auth_stepup_and_recovery.py`, `test_auth_fail_closed.py`, `test_auth_restore_guard.py`, `test_auth_end_to_end_transition.py`. 실제 브라우저/PWA E2E(확장·XSS 등)는 `pda_api.server._listen_address` 고정으로 미검증 |
+| V29 | JSONB 마이그레이션 보존·검증·멱등·실패 롤백·기존 세션 폐기 | 검증됨 | `test_auth_state_migration.py`(보존·멱등·롤백·0046 downgrade 거부), `test_auth_schema_migration.py`, `test_auth_end_to_end_transition.py`(0045→0046·기존 세션 401) |
+| V30 | 기존 Passkey 재등록 없음·기존 세션 신뢰 승격 없음·API 호환 | 검증됨 | `test_auth_end_to_end_transition.py`(기존 Passkey 로그인·기존 세션 401·Level 0 유지), `test_auth_state_migration.py`(기존 Credential 보존), `test_auth.py`(API 계약) |
