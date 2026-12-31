@@ -423,7 +423,7 @@ class ChatWorker:
     async def _process(self, claim: Claim) -> None:
         with _turn_trace_scope(claim):
             lifecycle = ChatTurnLifecycle(turn_id=str(claim.turn.id))
-            lifecycle.mark_queued()
+            lifecycle.mark_claimed()
             lifecycle.mark_started(
                 queue_wait_ms=_persisted_queue_wait_ms(claim)
             )

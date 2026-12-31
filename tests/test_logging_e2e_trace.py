@@ -816,7 +816,7 @@ def test_single_request_reconstructs_full_trace_and_bidirectional_audit(
     event_names = [event["event"] for event in file_events]
     for required in (
         "api.http.request",
-        "chat.turn.queued",
+        "chat.turn.claimed",
         "chat.turn.started",
         "chat.attempt.started",
         "chat.turn.completed",

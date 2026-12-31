@@ -32,6 +32,7 @@ from pda_agent_runtime.main_agent import (
     CHAT_DELTA_EVENT,
     CHAT_PART_EVENT,
     CHAT_TURN_CANCELLED_EVENT,
+    CHAT_TURN_CLAIMED_EVENT,
     CHAT_TURN_COMPLETED_EVENT,
     CHAT_TURN_FAILED_EVENT,
     CHAT_TURN_QUEUED_EVENT,
@@ -451,7 +452,7 @@ def test_worker_emits_full_turn_lifecycle_without_raw_text(
 
     names = [event.event for event in sink.events if event.component == "chat"]
     for required in (
-        CHAT_TURN_QUEUED_EVENT,
+        CHAT_TURN_CLAIMED_EVENT,
         CHAT_TURN_STARTED_EVENT,
         CHAT_ATTEMPT_STARTED_EVENT,
         CHAT_DELTA_EVENT,
@@ -460,6 +461,8 @@ def test_worker_emits_full_turn_lifecycle_without_raw_text(
         CHAT_TURN_COMPLETED_EVENT,
     ):
         assert required in names
+    assert names.count(CHAT_TURN_CLAIMED_EVENT) == 1
+    assert CHAT_TURN_QUEUED_EVENT not in names
 
     turn_id = str(claim.turn.id)
     request_id = str(claim.request_id)
@@ -530,6 +533,23 @@ def test_worker_emits_full_turn_lifecycle_without_raw_text(
     serialized = _serialized(sink, stream)
     for sentinel in (chat_raw, voice_raw, user_raw):
         assert sentinel not in serialized
+
+
+def test_worker_claim_emits_claimed_and_no_duplicate_queued(
+    tmp_path: Path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _stream = capture
+    claim = _running_claim()
+    store = _FakeStore(claim_result=claim, history=[("user", "synthetic")])
+    provider = MockLLMProvider(model="mock-text", deltas=("reply",))
+    worker = _worker(tmp_path, uuid4(), store, provider)
+
+    assert asyncio.run(worker.tick()) is True
+
+    names = [event.event for event in sink.events if event.component == "chat"]
+    assert names.count(CHAT_TURN_CLAIMED_EVENT) == 1
+    assert names.count(CHAT_TURN_QUEUED_EVENT) == 0
 
 
 def test_worker_cancel_race_emits_single_cancelled_terminal_summary(

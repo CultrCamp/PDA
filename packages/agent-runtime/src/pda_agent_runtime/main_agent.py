@@ -56,6 +56,7 @@ MAX_REPLY_CHARS = 16000
 
 CHAT_LOG_COMPONENT = "chat"
 CHAT_TURN_QUEUED_EVENT = "chat.turn.queued"
+CHAT_TURN_CLAIMED_EVENT = "chat.turn.claimed"
 CHAT_TURN_STARTED_EVENT = "chat.turn.started"
 CHAT_ATTEMPT_STARTED_EVENT = "chat.attempt.started"
 CHAT_DELTA_EVENT = "chat.delta"
@@ -180,7 +181,8 @@ class ChatTurnLifecycle:
     ``component="chat"`` and carry the active trace ``turn_id``,
     ``request_id``, ``attempt`` and ``retry_index`` when present:
 
-    * ``chat.turn.queued`` / ``chat.turn.started`` (with ``queue_wait_ms``)
+    * ``chat.turn.queued`` (API enqueue) / ``chat.turn.claimed`` (worker
+      claim) / ``chat.turn.started`` (with ``queue_wait_ms``)
     * ``chat.attempt.started`` per model attempt
     * ``chat.delta`` / ``chat.voice`` (counts and lengths only, never text)
     * ``chat.part`` (part type and lengths only, never text)
@@ -292,6 +294,21 @@ class ChatTurnLifecycle:
 
         self._queued_at = self._clock()
         self._emit(CHAT_TURN_QUEUED_EVENT, duration_ms=0)
+
+    def mark_claimed(self, *, now_ns: int | None = None) -> None:
+        """Record that a worker claimed the queued turn.
+
+        Emits ``chat.turn.claimed`` rather than ``chat.turn.queued`` so the
+        API enqueue and worker claim are distinct lifecycle events and are
+        not double counted. ``now_ns`` optionally supplies the monotonic
+        claim instant in nanoseconds; otherwise the configured clock is
+        sampled.
+        """
+
+        self._queued_at = (
+            now_ns / 1_000_000_000 if now_ns is not None else self._clock()
+        )
+        self._emit(CHAT_TURN_CLAIMED_EVENT, duration_ms=0)
 
     def mark_started(self, *, queue_wait_ms: int | None = None) -> None:
         """Record turn start and the monotonic queue wait when available.
