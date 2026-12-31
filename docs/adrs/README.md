@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADR-001부터 ADR-049까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037은 2026-12-31 사용자 승인(#461)으로 Accepted이며, ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이다. ADR-049는 2026-12-31 사용자 지시로 Accepted이며 ADR-037의 장기 연결 계약을 스트림 요청에 한해 부분 대체한다.
+ADR-001부터 ADR-050까지 개별 파일로 관리한다. 각 파일은 한 결정을 다루며 파일명은 결정 번호를 그대로 쓴다. 요구사항 ID는 [SRS](../srs/README.md)와 대응한다. ADR-035~037은 2026-12-31 사용자 승인(#461)으로 Accepted이며, ADR-040(2026-12-30 제안)은 사용자 검토·승인 대기 중이다. ADR-049는 2026-12-31 사용자 지시로 Accepted이며 ADR-037의 장기 연결 계약을 스트림 요청에 한해 부분 대체한다. ADR-050은 2027-01-01 사용자 지시로 Accepted이며 사용자 등록 MCP 도구의 `SERVER_WRITE` fail-closed 분류를 대체한다.
 
 | ID | 제목 | 요구사항 |
 | --- | --- | --- |
@@ -53,6 +53,7 @@ ADR-001부터 ADR-049까지 개별 파일로 관리한다. 각 파일은 한 결
 | [ADR-047](ADR-047.md) | tinyasr 번들 온디바이스 STT Provider와 로컬 VAD | FR-06/13/14/23 |
 | [ADR-048](ADR-048.md) | OpenAI 호환 `/realtime` Provider와 서버 WebRTC·WebSocket 전송 | FR-06/14/23 |
 | [ADR-049](ADR-049.md) | 신뢰 기기 스트림 연결의 연결 티켓 면제와 요청 식별 로깅 | FR-12/23, NFR-10 |
+| [ADR-050](ADR-050.md) | 사용자 등록 MCP 도구 허용과 중립 LLM Permission filter | FR-11/16, NFR-05 |
 
 ## 작성 규칙
 

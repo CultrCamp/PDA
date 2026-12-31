@@ -190,3 +190,11 @@ Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정�
 - 미검증: 실제 서버(`python -m pda_api.server`) + 로그인 브라우저에서 "다시 연결 중" 해소와 음성 WS 실동작은 미검증이다. 웹 클라이언트의 연결 티켓·재증명 구현과 엄격 정책 복원은 후속 작업이다.
 - Exit criteria 상태: V7의 "쿠키만으로 WS·SSE·음성 사용 거부" 항목은 2026-12-31 ADR-049로 신뢰 기기 쿠키 스트림 허용으로 변경되었고, HTTP API의 Device Proof 거부는 유지된다. 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
 
+## 2027-01-01 사용자 등록 MCP 도구 허용과 Permission filter (ADR-050)
+
+- 범위: 사용자 등록 MCP 도구가 `SERVER_WRITE` fail closed로 전부 차단되어 채팅에서 사용할 수 없는 문제를 해결하기 위한 2027-01-01 사용자 지시(`@to-spec`) — "모델의 MCP 호출은 전면적으로 허용한다. 단, 사용자 등록 MCP를 호출할때 중립 LLM 모델에 호출하는 MCP에 대한 정보와 인자를 넘기고, 위험성을 판단하는 Permission filter를 도입한다." 상세 스펙은 [사용자 등록 MCP 도구 허용과 Permission filter 스펙](specs/mcp-permission-filter-spec.md), 결정은 [ADR-050](adrs/ADR-050.md), 사용자 스토리는 [US-30](user_story/US-30.md)을 따른다.
+- 변경(문서만): FR-11·FR-16에 `Effect.USER_MCP` 분류·호출별 중립 LLM Permission filter·fail closed MUST 추가, SECURITY.md·DATA_MODEL.md·AGENT_SPEC.md 계약 갱신, ADR-050·US-30 추가와 ADR/US 목록 갱신. 코드·테스트·DB 마이그레이션 변경은 없다.
+- 갱신(2027-01-01 추가 사용자 지시): Permission filter 입력에 대화 컨텍스트를 데이터로만 포함(대화 맥락이 없으면 과도하게 보수적으로 판단), 입력 템플릿(`conversation_context`, `tool{name, description, inputSchema}`, `arguments`)과 시스템 프롬프트(버전 1)·출력 `{approved, reason}` 계약을 스펙·ADR-050·FR-11·FR-16·SECURITY·DATA_MODEL·AGENT_SPEC·US-30에 반영.
+- 검증 결과: 문서 링크·목록 행 수 정합성 확인만 수행했다. 코드·테스트·실제 LLM/MCP 검증은 미착수다.
+- 미검증: Permission filter 구현·단위·통합 검증, 실제 등록 LLM·외부 MCP 대상 검증.
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
