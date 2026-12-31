@@ -1,7 +1,7 @@
 # 신뢰 기기 스트림 연결과 요청 세션·기기 식별 로깅 스펙
 
 - **출처**: 2026-12-31 사용자 지시 — 웹 앱의 실시간 연결이 "다시 연결 중"에 머무는 문제 보고 후: "일단 모든 스트림 요청은 등록된 Trusted device에서 받은 요청으로 간주한다." 및 "이 문제 분석이 끝난 후 수정할때, 프론트엔드로부터 받는 모든 요청에 세션ID 및 기기의 ID 로깅을 추가하는 목표를 추가한다."
-- **관련**: [FR-12](../srs/FR-12-26-27.md), [FR-23](../srs/FR-23.md), [NFR-10](../srs/NFR.md), [ADR-035](../adrs/ADR-035.md), [ADR-037](../adrs/ADR-037.md), [ADR-046](../adrs/ADR-046.md), [ADR-048](../adrs/ADR-048.md), [US-28](../user_story/US-28.md)
+- **관련**: [FR-12](../srs/FR-12-26-27.md), [FR-23](../srs/FR-23.md), [NFR-10](../srs/NFR.md), [ADR-035](../adrs/ADR-035.md), [ADR-037](../adrs/ADR-037.md), [ADR-046](../adrs/ADR-046.md), [ADR-049](../adrs/ADR-049.md), [US-29](../user_story/US-29.md)
 - **상태**: 구현 완료(커밋 `bcfd4f2`, PR #566). 서버 단위·통합 테스트 검증 완료, 실제 서버·브라우저 검증 미완료. 이 문서는 설계 문서이며 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -20,7 +20,7 @@
 
 ## User Stories
 
-사용자 스토리는 [US-28 — 신뢰 기기 스트림 연결과 요청 세션·기기 식별 로깅](../user_story/US-28.md)에 있으며, 같은 목록을 아래에 둔다.
+사용자 스토리는 [US-29 — 신뢰 기기 스트림 연결과 요청 세션·기기 식별 로깅](../user_story/US-29.md)에 있으며, 같은 목록을 아래에 둔다.
 
 1. 소유자로서 등록된 신뢰 기기에서 앱을 열면 실시간 연결이 "다시 연결 중"에 머물지 않고 바로 연결되길 원한다. 그래서 새 메시지와 상태 변화를 놓치지 않는다.
 2. 소유자로서 쿠키로 인증된 신뢰 기기의 스트림 요청이 연결 티켓 발급 없이 허용되길 원한다. 그래서 브라우저 클라이언트가 별도 티켓 흐름 없이 실시간 연결을 유지한다.
@@ -79,7 +79,7 @@
 
 ## Further Notes
 
-- 이 변경은 [ADR-037](../adrs/ADR-037.md)과 [FR-12.48](../srs/FR-12-26-27.md)의 장기 연결 계약을 스트림 요청에 한해 부분 대체하는 [ADR-048](../adrs/ADR-048.md)에 따른다. HTTP API의 Level 1 Device Proof 요구, 연결 티켓 발급·단일 사용 검증, 폐기 전파 5초 상한, 연결 티켓 연결의 주기 재증명은 유지한다.
+- 이 변경은 [ADR-037](../adrs/ADR-037.md)과 [FR-12.48](../srs/FR-12-26-27.md)의 장기 연결 계약을 스트림 요청에 한해 부분 대체하는 [ADR-049](../adrs/ADR-049.md)에 따른다. HTTP API의 Level 1 Device Proof 요구, 연결 티켓 발급·단일 사용 검증, 폐기 전파 5초 상한, 연결 티켓 연결의 주기 재증명은 유지한다.
 - 검증 기록: `uv run --locked ruff check apps/api apps/worker packages tests deploy` 통과. 변경 파일 관련 `ty check` 진단 없음. `tests/test_auth_connection_tickets.py` 12 passed, `tests/test_auth_end_to_end_transition.py`·`tests/test_logging_api_middleware.py` 23 passed, logging 계열 437 passed(1 skipped), auth 저장소·마이그레이션 59 passed, `test_auth*`·`test_realtime*`·`test_voice_api`·`test_text_tts` 포함 424 passed. 전체 스위트 분할 실행에서 변경 파일과 무관한 기존 baseline 실패만 확인했다(`test_mcp_transports.py::test_stdio_transport_stops_child_on_unexpected_read_error`, `test_server_bind.py` 4건, `test_raw_sql_guard.py::test_application_code_has_no_raw_sql`).
 - 부하 상태에서 `test_periodic_reproof_succeeds_and_closes_on_invalid_or_missing_proof`가 1회 실패했고 단독·파일 재실행에서 통과했다. `proof_iat_window_seconds=1`의 시간 민감 테스트로 이번 변경과 무관하다.
 - 이 스펙은 로컬 문서가 정본이며 `to-spec` 규칙에 따라 GitHub 이슈를 만들지 않는다.
@@ -88,11 +88,11 @@
 
 | 원문 및 승인 근거 | 보존할 동작·제약 | 변경 후 위치 또는 담당 이슈 | 처리 상태와 변경 승인 근거 | 검증 기준·증거 |
 | --- | --- | --- | --- | --- |
-| 2026-12-31 사용자 지시 "일단 모든 스트림 요청은 등록된 Trusted device에서 받은 요청으로 간주한다." | 쿠키 인증된 신뢰 기기 세션의 SSE·이벤트 WS·음성 WS 연결을 티켓 없이 허용 | 이 스펙, ADR-048, FR-12.48 | 신규 추가(사용자 지시) | `test_auth_connection_tickets.py`, `test_auth_end_to_end_transition.py` |
-| 2026-12-31 사용자 지시 "프론트엔드로부터 받는 모든 요청에 세션ID 및 기기의 ID 로깅을 추가" | 인증된 HTTP 요청 로그에 세션·기기 row UUID 기록 | 이 스펙, ADR-048, FR-23, NFR-10 | 신규 추가(사용자 지시) | `test_logging_api_middleware.py`, `test_logging_redaction.py` |
-| FR-12.48 "WebSocket·SSE·음성 연결은 HTTP 증명으로 발급한 짧은 수명·단일 사용 연결 티켓으로 시작한다" | 티켓 단일 사용·TTL·바인딩·원문 미기록, 연결 중 주기 재증명 | FR-12.48, ADR-037, ADR-048 | 부분 변경: 티켓은 제시 시 검증, 재증명은 티켓 연결에만 요구. 변경 승인 근거는 2026-12-31 사용자 지시 | `test_auth_connection_tickets.py` 티켓·재증명 테스트 |
-| FR-12.48 "티켓은 Session·Device·origin·용도에 바인딩하고 TTL 후 만료하며 원문을 로그에 남기지 않는다" | 티켓 바인딩·만료·원문 미기록 | FR-12.48, ADR-048 | 유지 | `test_auth_connection_tickets.py` |
-| FR-12.69 "기존 WebSocket·SSE·음성 연결의 경우 폐기 커밋 후 5초 이내" | 폐기 전파·DB 재검증·진행 중 스트림 중단 | FR-12.69, ADR-048 | 유지 | `test_auth_connection_tickets.py` 폐기 전파 테스트 |
-| FR-12.40 "Device-bound 세션의 인증된 API 요청은 Device Proof를 제시" | HTTP API의 Device Proof 요구 | FR-12.40, ADR-037, ADR-048 | 유지(스트림은 요청에 헤더를 실을 수 없어 trusted-device 요청으로 간주) | `test_auth_device_binding.py`, `test_auth_end_to_end_transition.py` |
-| ADR-037 "장기 연결은 짧은 수명·단일 사용 연결 티켓과 주기 재증명을 사용한다" | 장기 연결 인증 | ADR-037, ADR-048 | 부분 대체: 신뢰 기기 쿠키 스트림은 티켓·재증명 면제(임시), 티켓 연결은 유지 | ADR-048, 이 스펙 |
-| FR-23·NFR-10 "운영 로그에 토큰·비밀·원문 미기록" | 토큰·쿠키·Device Proof 미기록, 키 필터 | FR-23, NFR-10, ADR-046, ADR-048 | 유지·내부 row UUID 식별자 필드만 예외 허용 | `test_logging_redaction.py`, `test_logging_api_middleware.py` |
+| 2026-12-31 사용자 지시 "일단 모든 스트림 요청은 등록된 Trusted device에서 받은 요청으로 간주한다." | 쿠키 인증된 신뢰 기기 세션의 SSE·이벤트 WS·음성 WS 연결을 티켓 없이 허용 | 이 스펙, ADR-049, FR-12.48 | 신규 추가(사용자 지시) | `test_auth_connection_tickets.py`, `test_auth_end_to_end_transition.py` |
+| 2026-12-31 사용자 지시 "프론트엔드로부터 받는 모든 요청에 세션ID 및 기기의 ID 로깅을 추가" | 인증된 HTTP 요청 로그에 세션·기기 row UUID 기록 | 이 스펙, ADR-049, FR-23, NFR-10 | 신규 추가(사용자 지시) | `test_logging_api_middleware.py`, `test_logging_redaction.py` |
+| FR-12.48 "WebSocket·SSE·음성 연결은 HTTP 증명으로 발급한 짧은 수명·단일 사용 연결 티켓으로 시작한다" | 티켓 단일 사용·TTL·바인딩·원문 미기록, 연결 중 주기 재증명 | FR-12.48, ADR-037, ADR-049 | 부분 변경: 티켓은 제시 시 검증, 재증명은 티켓 연결에만 요구. 변경 승인 근거는 2026-12-31 사용자 지시 | `test_auth_connection_tickets.py` 티켓·재증명 테스트 |
+| FR-12.48 "티켓은 Session·Device·origin·용도에 바인딩하고 TTL 후 만료하며 원문을 로그에 남기지 않는다" | 티켓 바인딩·만료·원문 미기록 | FR-12.48, ADR-049 | 유지 | `test_auth_connection_tickets.py` |
+| FR-12.69 "기존 WebSocket·SSE·음성 연결의 경우 폐기 커밋 후 5초 이내" | 폐기 전파·DB 재검증·진행 중 스트림 중단 | FR-12.69, ADR-049 | 유지 | `test_auth_connection_tickets.py` 폐기 전파 테스트 |
+| FR-12.40 "Device-bound 세션의 인증된 API 요청은 Device Proof를 제시" | HTTP API의 Device Proof 요구 | FR-12.40, ADR-037, ADR-049 | 유지(스트림은 요청에 헤더를 실을 수 없어 trusted-device 요청으로 간주) | `test_auth_device_binding.py`, `test_auth_end_to_end_transition.py` |
+| ADR-037 "장기 연결은 짧은 수명·단일 사용 연결 티켓과 주기 재증명을 사용한다" | 장기 연결 인증 | ADR-037, ADR-049 | 부분 대체: 신뢰 기기 쿠키 스트림은 티켓·재증명 면제(임시), 티켓 연결은 유지 | ADR-049, 이 스펙 |
+| FR-23·NFR-10 "운영 로그에 토큰·비밀·원문 미기록" | 토큰·쿠키·Device Proof 미기록, 키 필터 | FR-23, NFR-10, ADR-046, ADR-049 | 유지·내부 row UUID 식별자 필드만 예외 허용 | `test_logging_redaction.py`, `test_logging_api_middleware.py` |

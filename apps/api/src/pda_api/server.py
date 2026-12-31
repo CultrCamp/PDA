@@ -65,6 +65,7 @@ from pda_logging import (
     ContentCapturePolicy,
     ContentFileSink,
     LoggingRuntimeConfig,
+    OperationalLogRingBuffer,
     configure_logging,
     emit,
     open_content_file_sink,
@@ -194,6 +195,7 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
+_OPERATIONAL_LOG_RING_BUFFER = OperationalLogRingBuffer(maxlen=2000)
 
 
 def build_content_capture(
@@ -544,6 +546,7 @@ def create_server_app(
             command_timeout=5.0,
         )
         sessions = create_sessionmaker(engine)
+        app.state.audit_sessions = sessions
         content_policy, content_sink = build_content_capture(config)
         app.state.content_policy = content_policy
         app.state.content_sink = content_sink
@@ -1282,6 +1285,7 @@ def create_server_app(
                 app.state.server_timezone_store = None
                 app.state.content_policy = None
                 app.state.content_sink = None
+                app.state.audit_sessions = None
                 if content_sink is not None:
                     with suppress(Exception):
                         content_sink.close(timeout=2.0)
@@ -1299,6 +1303,8 @@ def create_server_app(
             )
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
+    app.state.operational_log_file = config.resolved_logging.file
     # Keep request logging inside the existing request_context middleware so the
     # structured log trace_id matches the X-Trace-Id response/error contract.
     app.user_middleware.append(Middleware(RequestLoggingMiddleware))
@@ -1391,6 +1397,7 @@ def _logging_runtime_config(config: ServerEnvConfig) -> LoggingRuntimeConfig:
         max_field_length=logging_config.max_field_length,
         max_line_bytes=logging_config.max_line_bytes,
         sampling=logging_config.sampling,
+        extra_sinks=(_OPERATIONAL_LOG_RING_BUFFER,),
     )
 
 
@@ -1421,6 +1428,7 @@ def _bootstrap_logging_runtime_config() -> LoggingRuntimeConfig:
         format="console",
         file=None,
         sampling="off",
+        extra_sinks=(_OPERATIONAL_LOG_RING_BUFFER,),
     )
 
 

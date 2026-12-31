@@ -811,6 +811,7 @@ def create_app(
     from pda_api.memories import install_memories
     from pda_api.notification_channels import install_notification_channels
     from pda_api.notifications import install_notifications
+    from pda_api.operations import install_operations
     from pda_api.personality import install_personality
     from pda_api.proactive import install_proactive
     from pda_api.server_timezone import install_server_timezone
@@ -831,6 +832,7 @@ def create_app(
     install_diagnostics(app, owner)
     install_server_timezone(app, owner)
     install_runtime_info(app, owner)
+    install_operations(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
