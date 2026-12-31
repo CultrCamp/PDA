@@ -10,8 +10,10 @@ import asyncio
 import errno
 import logging
 import os
+import re
 import shutil
 import threading
+import time
 from collections.abc import Coroutine, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +35,9 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from pda_logging import LogLevel, get_logger
+from pda_logging.timing import elapsed_ms
+
 if os.name == "nt":
     import msvcrt
 else:
@@ -42,7 +47,75 @@ else:
 _SCHEMA_VERSION = 2
 logger = logging.getLogger(__name__)
 
+SLOT_ACQUIRE_EVENT = "gateway.slot.acquire"
+SLOT_WAIT_EVENT = "gateway.slot.wait"
+SLOT_MARK_UNKNOWN_EVENT = "gateway.slot.mark_unknown"
+SLOT_CANCEL_REQUESTED_EVENT = "gateway.slot.cancel_requested"
+SLOT_CANCEL_CONFIRMED_EVENT = "gateway.slot.cancel_confirmed"
+SLOT_RELEASE_EVENT = "gateway.slot.release"
+SLOT_OPERATOR_RELEASE_EVENT = "gateway.slot.operator_release"
+
+_GATEWAY_LOGGER = get_logger("gateway")
+_SAFE_SLOT_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_monotonic = time.monotonic
+
 type SlotLifecycle = Literal["idle", "active", "unknown"]
+
+
+def _safe_slot_reason(reason: object, default: str = "unknown") -> str:
+    if isinstance(reason, str) and _SAFE_SLOT_REASON_RE.match(reason):
+        return reason
+    return default
+
+
+def _safe_slot_epoch(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def _safe_slot_duration(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def emit_slot_event(
+    event: str,
+    *,
+    request_id: UUID | None,
+    owner_epoch: int,
+    reason: str,
+    duration_ms: int,
+    outcome: str = "ok",
+    level: LogLevel = LogLevel.INFO,
+) -> None:
+    """Record a gateway slot transition event without affecting slot ownership.
+
+    Logging is transition history only; the durable slot store remains the
+    authority for ownership. Any logging failure is isolated here and never
+    releases the slot or confirms remote termination.
+    """
+    safe_reason = _safe_slot_reason(reason)
+    safe_duration = _safe_slot_duration(duration_ms)
+    fields = {
+        "request_id": str(request_id) if request_id is not None else "",
+        "owner_epoch": _safe_slot_epoch(owner_epoch),
+        "reason": safe_reason,
+        "duration_ms": safe_duration,
+    }
+    try:
+        _GATEWAY_LOGGER.emit(
+            event,
+            level=level,
+            message="",
+            outcome=outcome,
+            reason=safe_reason,
+            duration_ms=safe_duration,
+            fields=fields,
+        )
+    except Exception:  # noqa: BLE001 - logging must never affect slot ownership
+        return
 
 
 class LLMSlotUnavailable(RuntimeError):
@@ -218,6 +291,7 @@ class _LockedSlot:
             return int(row[0]) if row is not None else None
 
     def claim(self, request_id: UUID) -> int | None:
+        started = _monotonic()
         now = _utc_now()
         statement = (
             update(slot_table)
@@ -237,7 +311,16 @@ class _LockedSlot:
             .returning(slot_table.c.owner_epoch)
         )
 
-        return self._runner.run(self._claim(statement))
+        owner_epoch = self._runner.run(self._claim(statement))
+        if owner_epoch is not None:
+            emit_slot_event(
+                SLOT_ACQUIRE_EVENT,
+                request_id=request_id,
+                owner_epoch=owner_epoch,
+                reason="slot_claimed",
+                duration_ms=elapsed_ms(started, _monotonic()),
+            )
+        return owner_epoch
 
     def mark_unknown(
         self,
@@ -246,6 +329,7 @@ class _LockedSlot:
         *,
         expected_epoch: int | None = None,
     ) -> None:
+        started = _monotonic()
         now = _utc_now()
         clean_reason = reason.strip()[:120] or "unknown"
         statement = (
@@ -259,8 +343,30 @@ class _LockedSlot:
         )
         if self._runner.run(self._rowcount(statement)) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
+        epoch = expected_epoch
+        if epoch is None:
+            try:
+                epoch = self.state().owner_epoch
+            except Exception:  # noqa: BLE001 - logging must not change transition result
+                epoch = 0
+        emit_slot_event(
+            SLOT_MARK_UNKNOWN_EVENT,
+            request_id=request_id,
+            owner_epoch=epoch,
+            reason=clean_reason,
+            duration_ms=elapsed_ms(started, _monotonic()),
+            outcome="unknown",
+            level=LogLevel.WARNING,
+        )
 
-    def release(self, request_id: UUID, *, expected_epoch: int | None = None) -> None:
+    def release(
+        self,
+        request_id: UUID,
+        *,
+        expected_epoch: int | None = None,
+        reason: str = "released",
+    ) -> None:
+        started = _monotonic()
         now = _utc_now()
         statement = (
             update(slot_table)
@@ -275,6 +381,19 @@ class _LockedSlot:
         )
         if self._runner.run(self._rowcount(statement)) != 1:
             raise LLMSlotUnavailable("The durable LLM slot has a different owner")
+        epoch = expected_epoch
+        if epoch is None:
+            try:
+                epoch = self.state().owner_epoch
+            except Exception:  # noqa: BLE001 - logging must not change transition result
+                epoch = 0
+        emit_slot_event(
+            SLOT_RELEASE_EVENT,
+            request_id=request_id,
+            owner_epoch=epoch,
+            reason=reason,
+            duration_ms=elapsed_ms(started, _monotonic()),
+        )
 
     def operator_release(
         self,
@@ -285,6 +404,7 @@ class _LockedSlot:
     ) -> SlotState:
         if not reason.strip():
             raise ValueError("Operator release requires a non-empty reason")
+        started = _monotonic()
         now = _utc_now()
         statement = (
             update(slot_table)
@@ -308,7 +428,15 @@ class _LockedSlot:
             raise LLMSlotUnavailable(
                 "Slot request ID or owner epoch does not match for operator release"
             )
-        return self.state()
+        released = self.state()
+        emit_slot_event(
+            SLOT_OPERATOR_RELEASE_EVENT,
+            request_id=request_id,
+            owner_epoch=expected_epoch,
+            reason="operator_release",
+            duration_ms=elapsed_ms(started, _monotonic()),
+        )
+        return released
 
     def request_id(self) -> UUID | None:
         return self.state().request_id
@@ -467,9 +595,21 @@ class LLMSlotStore:
             if not acquired:
                 # A live gateway process currently holds the exclusive OS lock.
                 return self.state()
-            return self._engine.run(self._inspect_locked())
+            started = _monotonic()
+            state, transitioned = self._engine.run(self._inspect_locked())
+            if transitioned and state.request_id is not None:
+                emit_slot_event(
+                    SLOT_MARK_UNKNOWN_EVENT,
+                    request_id=state.request_id,
+                    owner_epoch=state.owner_epoch,
+                    reason=state.unknown_reason or "owner_process_dead",
+                    duration_ms=elapsed_ms(started, _monotonic()),
+                    outcome="unknown",
+                    level=LogLevel.WARNING,
+                )
+            return state
 
-    async def _inspect_locked(self) -> SlotState:
+    async def _inspect_locked(self) -> tuple[SlotState, bool]:
         current = await self._load_state()
         if current.lifecycle_state == "active" and current.request_id is not None:
             engine = await self._engine._engine_for_loop()
@@ -492,8 +632,8 @@ class LLMSlotStore:
                     raise LLMSlotUnavailable(
                         "The durable LLM slot has a different owner"
                     )
-            return await self._load_state()
-        return current
+            return await self._load_state(), True
+        return current, False
 
     def operator_release(
         self,
@@ -573,8 +713,16 @@ async def _initialize_schema(
 
 
 __all__ = [
+    "SLOT_ACQUIRE_EVENT",
+    "SLOT_CANCEL_CONFIRMED_EVENT",
+    "SLOT_CANCEL_REQUESTED_EVENT",
+    "SLOT_MARK_UNKNOWN_EVENT",
+    "SLOT_OPERATOR_RELEASE_EVENT",
+    "SLOT_RELEASE_EVENT",
+    "SLOT_WAIT_EVENT",
     "LLMSlotStore",
     "LLMSlotUnavailable",
     "SlotLifecycle",
     "SlotState",
+    "emit_slot_event",
 ]
