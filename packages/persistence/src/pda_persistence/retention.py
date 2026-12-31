@@ -23,6 +23,8 @@ DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 3650
 RETENTION_AUDIT_ACTION = "retention_update"
 RETENTION_AUDIT_OBJECT = "config:retention"
+RETENTION_CONFLICT_REASON = "retention_version_conflict"
+RETENTION_UPDATE_FAILED_REASON = "retention_update_failed"
 
 CONTROLLABLE_DELETION_SCOPE: tuple[str, ...] = (
     "conversation_messages",
@@ -57,6 +59,18 @@ class RetentionConflict(Exception):
 
 class RetentionUnavailable(Exception):
     """Retention persistence is unavailable."""
+
+
+_SAFE_CONFLICT_REASONS = frozenset({RETENTION_CONFLICT_REASON})
+
+
+def _safe_conflict_reason(exc: RetentionConflict) -> str:
+    """Return a bounded safe reason code, never raw exception text."""
+
+    candidate = str(exc).strip()
+    if candidate in _SAFE_CONFLICT_REASONS:
+        return candidate
+    return RETENTION_CONFLICT_REASON
 
 
 class RetentionStore(Protocol):
@@ -385,7 +399,7 @@ class RetentionService:
                 previous_version=previous_version,
                 new_version=None,
                 outcome="denied",
-                reason=str(exc) or "retention_version_conflict",
+                reason=_safe_conflict_reason(exc),
             )
             raise
         except Exception:
@@ -395,7 +409,7 @@ class RetentionService:
                 previous_version=previous_version,
                 new_version=None,
                 outcome="failed",
-                reason="operation_failed",
+                reason=RETENTION_UPDATE_FAILED_REASON,
             )
             raise
         self._record_config_audit(

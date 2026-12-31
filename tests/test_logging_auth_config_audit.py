@@ -42,6 +42,7 @@ from pda_persistence.providers import (
 from pda_persistence.retention import (
     InMemoryRetentionStore,
     RetentionConflict,
+    RetentionPolicy,
     RetentionService,
 )
 from pda_persistence.settings import ChatCipher
@@ -715,8 +716,18 @@ def test_retention_policy_change_audits_field_names_versions_and_trace() -> None
         "trace_id": "trace-retention-1",
         "request_id": "req-retention-1",
     }
+    assert [event.fields["changed_fields"] for event in events] == [
+        ["archive_days", "retention_days"],
+        ["retention_days"],
+    ]
+    assert [event.fields["previous_version"] for event in events] == ["0", "1"]
+    assert [event.fields["policy_version"] for event in events] == ["1", "2"]
+    for event in events:
+        assert "retention_days" not in event.fields
+        assert "archive_days" not in event.fields
     assert all(should_ignore_for_audit_write(event) is True for event in events)
     _assert_no_secret_values(json.dumps([first.metadata, second.metadata]))
+    _assert_no_secret_values(json.dumps([event.to_dict() for event in events]))
 
 
 def test_retention_version_conflict_audits_denied_not_ok() -> None:
@@ -758,7 +769,142 @@ def test_retention_version_conflict_audits_denied_not_ok() -> None:
     assert all(item.outcome != "ok" for item in records)
     events = capture.find(event="audit.config.retention_update")
     assert len(events) == 1
-    assert events[0].outcome == "denied"
+    event = events[0]
+    assert event.outcome == "denied"
+    assert event.fields["changed_fields"] == ["retention_days"]
+    assert event.fields["previous_version"] == "0"
+
+
+def test_retention_update_durable_event_keeps_change_metadata_after_restart() -> None:
+    capture = _configure_capture()
+    owner_id = uuid4()
+    now = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+
+    async def run_first_process() -> None:
+        bridge = ConfigAuditBridge()
+        service = RetentionService(InMemoryRetentionStore(), audit_bridge=bridge)
+        with isolated_trace_context(make_trace(trace_id="trace-retention-durable")):
+            updated = await service.update_policy(
+                owner_id,
+                retention_days=14,
+                archive_days=30,
+                expected_version=0,
+                now=now,
+            )
+            assert updated.version == 1
+            assert isinstance(bridge.audit_store, InMemoryAuditStore)
+
+    asyncio.run(run_first_process())
+
+    # The process-local InMemoryAuditStore is gone on restart; the bridged
+    # operational event is the durable record of what changed.
+    events = capture.find(event="audit.config.retention_update")
+    assert len(events) == 1
+    event = events[0]
+    assert event.fields["changed_fields"] == ["archive_days", "retention_days"]
+    assert event.fields["previous_version"] == "0"
+    assert event.fields["policy_version"] == "1"
+    assert set(event.fields) >= {
+        "bridge_depth",
+        "source",
+        "audit_bridge",
+        "audit_record_id",
+        "actor_scope",
+        "object_ref",
+        "policy_version",
+        "changed_fields",
+        "previous_version",
+    }
+    assert "retention_days" not in event.fields
+    assert "archive_days" not in event.fields
+    _assert_no_secret_values(event.to_json())
+
+
+class _RaisingRetentionStore(InMemoryRetentionStore):
+    def __init__(self, exc: Exception) -> None:
+        super().__init__()
+        self._exc = exc
+
+    async def set(
+        self,
+        owner_id: UUID,
+        *,
+        retention_days: int,
+        archive_days: int | None,
+        expected_version: int,
+        now: datetime,
+    ) -> RetentionPolicy:
+        del owner_id, retention_days, archive_days, expected_version, now
+        raise self._exc
+
+
+def test_retention_conflict_and_failure_reasons_are_normalized_codes() -> None:
+    capture = _configure_capture()
+    owner_id = uuid4()
+    now = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+    conflict_bridge = ConfigAuditBridge()
+    conflict_service = RetentionService(
+        _RaisingRetentionStore(
+            RetentionConflict(
+                "synthetic conflict secret=sk-test-secret-1234567890 "
+                "/home/alice/private"
+            )
+        ),
+        audit_bridge=conflict_bridge,
+    )
+
+    async def run_conflict() -> None:
+        with pytest.raises(RetentionConflict):
+            await conflict_service.update_policy(
+                owner_id,
+                retention_days=14,
+                archive_days=None,
+                expected_version=0,
+                now=now,
+            )
+
+    asyncio.run(run_conflict())
+    assert isinstance(conflict_bridge.audit_store, InMemoryAuditStore)
+    conflict_record = conflict_bridge.audit_store.records[0]
+    assert conflict_record.outcome == "denied"
+    assert conflict_record.reason == "retention_version_conflict"
+    _assert_no_secret_values(json.dumps(conflict_record.metadata))
+    conflict_events = capture.find(event="audit.config.retention_update")
+    assert len(conflict_events) == 1
+    assert conflict_events[0].fields["changed_fields"] == ["retention_days"]
+    assert conflict_events[0].fields["previous_version"] == "0"
+    _assert_no_secret_values(conflict_events[0].to_json())
+
+    failure_bridge = ConfigAuditBridge()
+    failure_service = RetentionService(
+        _RaisingRetentionStore(
+            RuntimeError(
+                "synthetic failure secret=sk-test-secret-1234567890 /home/alice/private"
+            )
+        ),
+        audit_bridge=failure_bridge,
+    )
+
+    async def run_failure() -> None:
+        with pytest.raises(RuntimeError):
+            await failure_service.update_policy(
+                owner_id,
+                retention_days=14,
+                archive_days=None,
+                expected_version=0,
+                now=now,
+            )
+
+    asyncio.run(run_failure())
+    assert isinstance(failure_bridge.audit_store, InMemoryAuditStore)
+    failure_record = failure_bridge.audit_store.records[0]
+    assert failure_record.outcome == "failed"
+    assert failure_record.reason == "retention_update_failed"
+    _assert_no_secret_values(json.dumps(failure_record.metadata))
+    failure_events = capture.find(event="audit.config.retention_update")
+    assert len(failure_events) == 2
+    assert failure_events[1].outcome == "failed"
+    _assert_no_secret_values(failure_events[1].to_json())
 
 
 def test_retention_audit_write_failure_is_observed_and_policy_still_commits() -> None:
