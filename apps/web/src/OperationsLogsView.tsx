@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { OperationsFailureNotice, OperationsTabs } from "./OperationsSettings";
 import {
+  DEFAULT_LOG_FOLLOW,
   LOG_COMPONENTS,
+  LOG_FOLLOW_INTERVAL_MS,
   classifyOperationsFailure,
   filterLogEvents,
   formatLogFields,
+  logEventKey,
   logEventTraceId,
   logLevelTone,
+  mergeFollowLogEvents,
   operationsComponentLabel,
   operationsComponentOptions,
   readOperationsLogs,
@@ -18,9 +22,7 @@ import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Badge, Button } from "./ui/primitives";
 
-function logRowKey(item: OperationsLogEvent): string {
-  return `${item.timestamp}:${item.component}:${item.event}:${logEventTraceId(item) ?? ""}`;
-}
+const PAGE_LIMIT = 100;
 
 export function OperationsLogsView() {
   const timeZone = useDisplayTimezone();
@@ -31,6 +33,7 @@ export function OperationsLogsView() {
   const [level, setLevel] = useState("");
   const [traceInput, setTraceInput] = useState("");
   const [traceFilter, setTraceFilter] = useState("");
+  const [follow, setFollow] = useState(DEFAULT_LOG_FOLLOW);
   const [items, setItems] = useState<OperationsLogEvent[]>([]);
   const [nextCursor, setNextCursor] = useState<number | string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -115,6 +118,96 @@ export function OperationsLogsView() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!follow) return;
+    if (selected.length === 0) return;
+    if (loading) return;
+    if (failure?.kind === "denied") return;
+
+    let cancelled = false;
+    let stopped = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+
+    function clearTimer() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function isHidden(): boolean {
+      return typeof document !== "undefined" && document.visibilityState === "hidden";
+    }
+
+    function schedule() {
+      clearTimer();
+      if (cancelled || stopped || inFlight || isHidden()) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void poll();
+      }, LOG_FOLLOW_INTERVAL_MS);
+    }
+
+    async function poll() {
+      if (cancelled || stopped || inFlight || isHidden()) return;
+      inFlight = true;
+      const active = new AbortController();
+      controller = active;
+      try {
+        const response = await readOperationsLogs(
+          {
+            components: selected,
+            level: level || undefined,
+            trace_id: traceFilter || undefined,
+            limit: PAGE_LIMIT,
+          },
+          active.signal,
+        );
+        if (cancelled || active.signal.aborted) return;
+        applyKnownComponents(response.known_components ?? response.components);
+        setItems((previous) => mergeFollowLogEvents(previous, response.items ?? []));
+        setUnavailable(response.unavailable === true);
+      } catch (reason: unknown) {
+        if (cancelled || active.signal.aborted) return;
+        const nextFailure = classifyOperationsFailure(reason, "로그를 불러올 수 없습니다.");
+        if (nextFailure.kind === "denied") {
+          stopped = true;
+          setFailure(nextFailure);
+          return;
+        }
+      } finally {
+        inFlight = false;
+        controller = null;
+        if (!cancelled && !stopped) schedule();
+      }
+    }
+
+    function onVisibilityChange() {
+      if (cancelled) return;
+      if (isHidden()) {
+        clearTimer();
+        return;
+      }
+      schedule();
+    }
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    schedule();
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      controller?.abort();
+    };
+  }, [follow, selected, level, traceFilter, loading, failure?.kind, applyKnownComponents]);
+
   const visibleItems = useMemo(() => filterLogEvents(items, selected), [items, selected]);
 
   function onToggle(component: string) {
@@ -157,10 +250,10 @@ export function OperationsLogsView() {
       if (controller.signal.aborted) return;
       applyKnownComponents(response.known_components ?? response.components);
       setItems((previous) => {
-        const seen = new Set(previous.map(logRowKey));
+        const seen = new Set(previous.map(logEventKey));
         const appended: OperationsLogEvent[] = [];
         for (const item of response.items ?? []) {
-          const key = logRowKey(item);
+          const key = logEventKey(item);
           if (seen.has(key)) continue;
           seen.add(key);
           appended.push(item);
@@ -241,6 +334,16 @@ export function OperationsLogsView() {
         <section className="ui-card settings-card settings-grid-span operations-log-card">
           <div className="settings-card-head">
             <h2>로그 목록</h2>
+            <label className="operations-follow-toggle">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="로그 Follow"
+                checked={follow}
+                onChange={(event) => setFollow(event.target.checked)}
+              />
+              <span>Follow</span>
+            </label>
           </div>
           {failure && <OperationsFailureNotice failure={failure} />}
           {selected.length === 0 ? (

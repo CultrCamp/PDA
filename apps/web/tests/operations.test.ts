@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ChatRequestError } from "../src/chat.ts";
 import {
+  DEFAULT_LOG_FOLLOW,
   LOG_COMPONENTS,
+  LOG_FOLLOW_INTERVAL_MS,
   classifyOperationsFailure,
   filterLogEvents,
   formatChangedFields,
   formatEstimatedCost,
   formatHeartbeatAge,
   formatLogFields,
+  logEventKey,
   logEventTraceId,
   logLevelTone,
+  mergeFollowLogEvents,
   operationsAuditDomainLabel,
   operationsComponentLabel,
   operationsComponentOptions,
@@ -281,6 +285,98 @@ test("log helpers format heartbeat age, trace ids, fields and changed fields", (
   assert.equal(formatChangedFields(["tone", "", 3]), "tone");
   assert.equal(formatChangedFields(null), "");
   assert.equal(formatChangedFields(42), "");
+});
+
+test("DEFAULT_LOG_FOLLOW enables follow with a 3 second poll interval", () => {
+  assert.equal(DEFAULT_LOG_FOLLOW, true);
+  assert.equal(LOG_FOLLOW_INTERVAL_MS, 3000);
+});
+
+test("logEventKey builds a stable key from timestamp, component, event and trace id", () => {
+  assert.equal(
+    logEventKey(
+      event({
+        timestamp: "2026-12-31T00:00:00Z",
+        component: "api",
+        event: "api.a",
+        trace_id: "trace-1",
+      }),
+    ),
+    "2026-12-31T00:00:00Z:api:api.a:trace-1",
+  );
+  assert.equal(
+    logEventKey(event({ trace_id: null, trace: { trace_id: "trace-2" } })),
+    "2026-12-31T00:00:00Z:api:api.request.finished:trace-2",
+  );
+  assert.equal(
+    logEventKey(event({ trace_id: null, trace: null })),
+    "2026-12-31T00:00:00Z:api:api.request.finished:",
+  );
+});
+
+test("mergeFollowLogEvents prepends unseen events and dedupes overlapping ones", () => {
+  const older = event({ timestamp: "2026-12-31T00:00:00Z", event: "api.old" });
+  const shared = event({ timestamp: "2026-12-31T00:00:01Z", event: "api.shared" });
+  const newest = event({ timestamp: "2026-12-31T00:00:03Z", event: "api.newest" });
+  const middle = event({ timestamp: "2026-12-31T00:00:02Z", event: "api.middle" });
+  const existing = [shared, older];
+
+  const merged = mergeFollowLogEvents(existing, [newest, middle, shared, newest]);
+
+  assert.deepEqual(
+    merged.map((item) => item.event),
+    ["api.newest", "api.middle", "api.shared", "api.old"],
+  );
+  assert.deepEqual(
+    existing.map((item) => item.event),
+    ["api.shared", "api.old"],
+  );
+});
+
+test("mergeFollowLogEvents handles empty inputs and returns existing when nothing is new", () => {
+  const existing = [
+    event({ timestamp: "2026-12-31T00:00:01Z", event: "api.one" }),
+    event({ timestamp: "2026-12-31T00:00:00Z", event: "api.two" }),
+  ];
+
+  assert.equal(mergeFollowLogEvents(existing, []), existing);
+  assert.equal(mergeFollowLogEvents(existing, [existing[0]]), existing);
+  assert.equal(mergeFollowLogEvents(existing, [existing[1], existing[0]]), existing);
+  assert.deepEqual(mergeFollowLogEvents([], []), []);
+
+  const fresh = [event({ timestamp: "2026-12-31T00:00:02Z", event: "api.fresh" })];
+  assert.deepEqual(mergeFollowLogEvents([], fresh), fresh);
+});
+
+test("mergeFollowLogEvents caps the result at maxItems without dropping existing items under the cap", () => {
+  const existing = [
+    event({ timestamp: "2026-12-31T00:00:00Z", event: "api.old" }),
+    event({ timestamp: "2026-12-30T23:59:59Z", event: "api.older" }),
+  ];
+  const incoming = [
+    event({ timestamp: "2026-12-31T00:00:03Z", event: "api.new-1" }),
+    event({ timestamp: "2026-12-31T00:00:02Z", event: "api.new-2" }),
+    event({ timestamp: "2026-12-31T00:00:01Z", event: "api.new-3" }),
+  ];
+
+  assert.deepEqual(
+    mergeFollowLogEvents(existing, incoming, 3).map((item) => item.event),
+    ["api.new-1", "api.new-2", "api.new-3"],
+  );
+  assert.deepEqual(
+    mergeFollowLogEvents(existing, incoming, 5).map((item) => item.event),
+    ["api.new-1", "api.new-2", "api.new-3", "api.old", "api.older"],
+  );
+
+  const longExisting = [
+    event({ timestamp: "2026-12-31T00:00:02Z", event: "a" }),
+    event({ timestamp: "2026-12-31T00:00:01Z", event: "b" }),
+    event({ timestamp: "2026-12-31T00:00:00Z", event: "c" }),
+  ];
+  assert.deepEqual(
+    mergeFollowLogEvents(longExisting, [], 2).map((item) => item.event),
+    ["a", "b"],
+  );
 });
 
 test("operations readers request the ops endpoints with no-store, CSRF and signal", async () => {
