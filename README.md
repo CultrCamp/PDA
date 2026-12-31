@@ -304,6 +304,8 @@ The API is versioned under `/api/v1`. Health endpoints are unauthenticated and c
 - `GET /health/ready` returns `200` when PostgreSQL is reachable and a worker heartbeat is fresher than 15 seconds; otherwise `503`. Redis is a wakeup accelerator and does not fail readiness by itself.
 - `GET /api/v1/ops/diagnostics` and `GET /api/v1/ops/metrics` require an authenticated owner session.
 
+Operations that change credentials or other sensitive settings (for example MCP integration changes, manifest refresh, or deletion) require recent user verification. When the last WebAuthn verification is older than `auth_reauth_seconds` (default 300 seconds), the server rejects them with `403 step_up_required`. To run these operations, register this browser as a trusted device or re-authenticate with your Passkey. The web client requests the Passkey re-authentication automatically and retries the operation once.
+
 ## Development
 
 ```bash
