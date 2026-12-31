@@ -313,8 +313,8 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 4. **롤백:** 문제가 있으면 `0047` downgrade 대신 마이그레이션 전 PostgreSQL 백업으로 복원한다. 복원 후에는 `verify_and_apply_auth_restore`로 폐기 원장을 대조하고 필요 시 위 restore guard 절차를 따른다.
 5. **기존 세션 폐기:** 마이그레이션은 기존 `auth_state` 세션·Challenge·시도 기록을 이관하지 않고 폐기한다. 이전 세션 Cookie는 첫 요청부터 401이며 신뢰 디바이스로 승격되지 않는다.
 6. **재로그인·디바이스 등록:** 각 기기에서 기존 Passkey로 한 번 로그인(Level 0)하고 최근 UV Step-up 후 명시적으로 `device-register-options`/`device-register`를 수행해 Level 1 디바이스 바인딩 세션과 Device Key를 등록한다. 기존 Passkey 재등록은 요구하지 않는다.
-7. **구클라이언트 차단:** API·도구·WS/SSE/음성은 새 클라이언트 계약과 함께 배포한다. Level 1 세션은 `X-PDA-Device-Proof`가 없으면 401 `device_proof_required`, 장기 연결은 단일 사용 `connection-ticket`이 없으면 401 `connection_ticket_required`로 차단된다.
-8. **전환 후 확인:** Passkey 로그인·UV Step-up·디바이스 등록·Device Proof API 호출·장기 연결 티켓·폐기 전파·복구 코드 복구·민감 경로 Step-up을 실제 서버에서 확인한 뒤 트래픽을 전환한다.
+7. **구클라이언트 차단:** API·도구는 새 클라이언트 계약과 함께 배포한다. Level 1 세션은 `X-PDA-Device-Proof`가 없으면 401 `device_proof_required`로 차단된다. 장기 연결은 단일 사용 `connection-ticket`을 지원하며, 2026-12-31 [ADR-048](adrs/ADR-048.md)에 따라 등록된 신뢰 기기의 쿠키 인증 스트림 연결은 연결 티켓 없이 허용된다(세션 없음·복구·폐기 세션, 폐기·만료 기기는 거부).
+8. **전환 후 확인:** Passkey 로그인·UV Step-up·디바이스 등록·Device Proof API 호출·신뢰 기기 쿠키 스트림과 장기 연결 티켓·폐기 전파·복구 코드 복구·민감 경로 Step-up을 실제 서버에서 확인한 뒤 트래픽을 전환한다.
 
 ## 9. 운영 점검 및 릴리스
 Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.

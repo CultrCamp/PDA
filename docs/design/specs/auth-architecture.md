@@ -28,7 +28,7 @@ Passkey 기반 Opaque Stateful Session을 유지하고 다음 구조로 전환�
 
 - **도메인 분리**: Owner, WebAuthn Credential, Device, Device Key, Session, Challenge, Recovery를 독립 객체로 관리한다.
 - **명시적 디바이스 등록**: 신규 디바이스는 Passkey 로그인만으로 신뢰하지 않는다. 최근 WebAuthn UV와 새 디바이스 키 소유 증명으로 명시적으로 등록한다.
-- **요청별 디바이스 소유 증명**: 인증된 API 요청은 비대칭 디바이스 키로 서명한 Proof-of-Possession을 함께 제시한다. 장기 연결은 짧은 단일 사용 연결 티켓과 주기 재증명을 사용한다.
+- **요청별 디바이스 소유 증명**: 인증된 API 요청은 비대칭 디바이스 키로 서명한 Proof-of-Possession을 함께 제시한다. 장기 연결은 짧은 단일 사용 연결 티켓과 주기 재증명을 사용한다. 2026-12-31 [ADR-048](../../adrs/ADR-048.md)로 등록된 신뢰 기기의 쿠키 인증 스트림 연결은 연결 티켓 없이 신뢰 기기 요청으로 간주하며, 주기 재증명은 연결 티켓으로 시작한 연결에만 요구한다.
 - **Bearer Refresh Token 없는 지속 로그인**: 세션이 만료되어도 신뢰 디바이스의 유효한 소유 증명이 있으면 서버 Challenge 응답으로 새 세션을 발급한다. 장기 Bearer Token은 존재하지 않는다.
 - **독립 시간축**: 세션 유휴·절대 만료, 토큰 회전, 디바이스 증명 신선도, 디바이스 신뢰 수명, 민감 작업 UV 신선도를 분리한다.
 - **실제 사용자 활동만 유휴 연장**: 채팅 전송·실제 음성 상호작용·사용자 UI 조작·인증된 WS의 실제 사용자 요청만 활동으로 인정한다.
@@ -650,7 +650,7 @@ sequenceDiagram
 | Session Idle Timeout | 마지막 실제 사용자 활동 이후 만료 | Level 1 7일, Level 2 14일, Level 0 30분 | 상시 컴패니언은 며칠간 대화가 없을 수 있다. 만료 후에도 신뢰 디바이스는 소유 증명으로 무로그인 재개하므로 짧은 유휴 만료의 사용성 비용이 작다. 실제 활동만 연장한다. |
 | Session Absolute Lifetime | 개별 세션의 최대 수명 | Level 1 30일, Level 2 90일, Level 0 24시간 | 회전해도 개별 세션의 절대 수명은 늘리지 않는다. 새 세션은 소유 증명으로 발급한다. 비바인딩 Bearer는 짧게 제한한다. |
 | Session Rotation Interval | 세션 토큰 교체 주기 | 24시간 | 탈취 Cookie의 유효 창을 제한한다. 이전 토큰 Grace는 60초이며 재회전·Step-up에 쓰지 않는다. |
-| Device Proof Freshness | 디바이스 소유 증명의 유효 기간 | 요청 증명 `iat` 허용 창 ±60초, 장기 연결 재증명 5분 | 요청마다 새 증명을 검증한다. 연결은 주기 재증명한다. Challenge TTL 120초, 단일 사용. 연결 티켓 TTL 30초. |
+| Device Proof Freshness | 디바이스 소유 증명의 유효 기간 | 요청 증명 `iat` 허용 창 ±60초, 장기 연결 재증명 5분 | 요청마다 새 증명을 검증한다. 연결 티켓으로 시작한 연결은 주기 재증명하고, 신뢰 기기 쿠키 스트림은 DB 재검증으로 폐기를 전파한다(ADR-048). Challenge TTL 120초, 단일 사용. 연결 티켓 TTL 30초. |
 | Device Trust Lifetime | 등록 디바이스 신뢰의 유효 기간 | Level 1 180일, Level 2 365일 | 자동 연장하지 않는다. 만료 시 해당 디바이스에서 WebAuthn UV로 재신뢰한다. 세션 절대 만료보다 우선한다. |
 | User Verification Freshness | 민감 작업을 허용하는 UV 신선도 | 300초 | 기존 `reauth_seconds` 300초를 유지한다. Step-up은 세션 절대 만료를 연장하지 않는다. |
 
@@ -722,7 +722,7 @@ sequenceDiagram
 - **키 회전**: 새 키 등록 요청에 기존 키의 Challenge 서명과 새 키의 Challenge 소유 증명을 함께 포함한다. 서버는 새 키를 활성화하고 이전 키를 짧은 Grace 후 폐기한다. Grace 중 이전 키 서명 요청은 허용하되 재회전은 새 키로만 수행한다.
 - **동시 요청**: 각 요청의 `jti`는 독립이며 재전송 기록 삽입은 세션 행 잠금과 무관하다. 세션 회전·재발급·폐기·Device 폐기는 대상 행 잠금 또는 조건부 갱신으로 직렬화한다. 같은 Challenge의 동시 소비는 하나만 성공한다.
 - **실패 처리**: 서명·origin·바인딩·만료·재전송 실패는 상세 원인을 노출하지 않는 일반 인증 오류로 응답한다. Device·키 단위 Rate Limit과 보안 감사를 적용한다. 폐기·만료된 Device·키·세션은 즉시 거부한다.
-- **장기 연결**: WebSocket·SSE·음성은 HTTP 증명으로 발급한 연결 티켓(256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩)으로 시작한다. 서버는 연결을 Session·Device에 묶고 5분 주기로 Challenge 기반 재증명을 수행한다. 연결 티켓 원문은 로그·메트릭에 남기지 않는다. 브라우저 WebSocket이 사용자 정의 헤더를 못 보내는 제약 때문에 쿼리·서브프로토콜 등 전달 방식을 구현 시 정하며, 로그에서 값을 제거한다.
+- **장기 연결**: WebSocket·SSE·음성은 HTTP 증명으로 발급한 연결 티켓(256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩)으로 시작한다. 서버는 연결을 Session·Device에 묶고 5분 주기로 Challenge 기반 재증명을 수행한다. 연결 티켓 원문은 로그·메트릭에 남기지 않는다. 브라우저 WebSocket이 사용자 정의 헤더를 못 보내는 제약 때문에 쿼리·서브프로토콜 등 전달 방식을 구현 시 정하며, 로그에서 값을 제거한다. 2026-12-31 [ADR-048](../../adrs/ADR-048.md): 쿠키로 인증된 등록 신뢰 기기 세션의 스트림 연결은 연결 티켓 없이 신뢰 기기 요청으로 허용하고, 세션이 없거나 복구·폐기된 세션과 폐기·신뢰 만료 기기는 거부한다. 주기 재증명은 연결 티켓으로 시작한 연결에만 요구하고, DB 재검증과 폐기 즉시 통지는 모든 스트림에 유지한다.
 
 ### 8.3 보증 수준별 허용 정책
 
@@ -837,7 +837,7 @@ sequenceDiagram
 | 연결 티켓 | 단일 사용 조건부 소비 | 동시 연결 하나만 성공 |
 
 - 다중 인스턴스에서 모든 잠금·단일 사용 상태는 PostgreSQL이 공유한다. 인스턴스 메모리를 권위로 쓰지 않는다.
-- 장기 연결은 연결 시 Session·Device를 묶고, 주기적 재검증과 재증명으로 폐기를 전파한다.
+- 장기 연결은 연결 시 Session·Device를 묶고, 주기적 재검증과 (연결 티켓 연결의 경우) 재증명으로 폐기를 전파한다.
 
 ### 10.5 요청 경로와 쓰기 증폭
 
@@ -950,7 +950,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | C18 | Fail-closed, `disabled`도 저장소 필요, Redis 비권위 | T17 | FR-12.95~103 |
 | C19 | 정규화 저장소·행 잠금·조건부 갱신·단일 사용 Challenge | T13, T14 | FR-12.104~111 |
 | C20 | 폐기 원장·soft revoke·백업 복원 대조·restore guard | T18 | FR-12.70, FR-12.100~103 |
-| C21 | 연결 티켓 단일 사용·TTL·로그 제거, 장기 연결 재검증·재증명 | T1, T14, T20 | FR-12.48, FR-12.69 |
+| C21 | 연결 티켓 단일 사용·TTL·로그 제거, 신뢰 기기 쿠키 스트림 허용(ADR-048), 장기 연결 재검증·재증명 | T1, T14, T20 | FR-12.48, FR-12.69 |
 | C22 | OIDC RP PKCE·state·nonce·issuer/subject, 서버 측 토큰 (OIDC 범위 제외 — 2026-12-31 #461) | T23 | FR-12.128~131 |
 | C23 | 비밀 write-only, 토큰·키 localStorage 금지, Service Worker 캐시 제한 | T5, T20 | FR-12.112~120 |
 | C24 | 서버 시각 권위·NTP·허용 창·역행 보호 | T22 | FR-12.101 |
@@ -979,7 +979,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | `POST /api/v1/auth/recovery-codes` | 복구 코드 생성·재발급 | 세션 + 최근 UV | 코드는 응답에서 한 번만, 해시 저장 |
 | `POST /api/v1/auth/recover` | 복구 코드 사용 | 복구 코드 + Rate Limit | 전체 세션·Device·키·Challenge·나머지 코드 폐기, 제한 복구 세션 |
 | `POST /api/v1/auth/rotate` | 세션 토큰 회전 | 세션 + Device Proof | 새 토큰·CSRF, 이전 토큰 Grace, 절대 만료 유지 |
-| `POST /api/v1/auth/connection-ticket` | WS·SSE·음성 연결 티켓 | 세션 + Device Proof | 256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩 |
+| `POST /api/v1/auth/connection-ticket` | WS·SSE·음성 연결 티켓 | 세션 + Device Proof | 256bit, TTL 30초, 단일 사용, Session·Device·origin·용도 바인딩. 2026-12-31 ADR-048로 신뢰 기기 쿠키 스트림은 티켓 없이 허용하고 티켓은 제시 시 검증한다 |
 
 - 인증된 API 요청은 `X-PDA-Device-Proof` 헤더에 JWS를 포함한다(Device-bound 세션; Level 0 제한 세션은 쿠키 전용 예외 — 2026-12-31 #461). 요청 증명이 없거나 실패하면 401이며 상세 원인을 노출하지 않는다.
 - 상태 코드·오류 코드는 `step_up_required`, `device_proof_required`, `device_revoked`, `device_trust_expired`, `session_expired`, `session_revoked`, `auth_unavailable` 등 클라이언트가 구분 가능한 안정된 코드를 사용한다.
@@ -1119,7 +1119,7 @@ STRIDE 기준으로 정리한다. 특정 기술이 모든 공격을 방어한다
 | V4 | 신뢰 디바이스 재접속·브라우저/PWA 재시작 시 무로그인 | FR-12.6, FR-12.62~65 |
 | V5 | 만료 세션 소유 증명 재발급, 신뢰 만료·폐기·키 손실 거부 | FR-12.62, FR-12.32, FR-12.36 |
 | V6 | 요청 증명 서명·origin·method·URI·iat·jti·did·sid 검증 | FR-12.40~42, FR-12.44 |
-| V7 | 쿠키만으로 API·WS·SSE·음성 사용 거부 | FR-12.40, FR-12.48 |
+| V7 | 쿠키만으로 API 사용 거부, 신뢰 기기 쿠키 스트림은 허용(2026-12-31 ADR-048) | FR-12.40, FR-12.48 |
 | V8 | Challenge 용도·바인딩·TTL·동시 소비 하나만 성공 | FR-12.43, FR-12.46 |
 | V9 | 회전·Grace·다중 탭·동시 회전 하나만 성공 | FR-12.59~60 |
 | V10 | 로그아웃·세션 폐기·전체 폐기 후 토큰 패밀리 전체 무효 | FR-12.68~70 |
