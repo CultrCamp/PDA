@@ -33,6 +33,7 @@ from typing import Any
 __all__ = [
     "FORBIDDEN_FIELD_KEYS",
     "SAFE_ERROR_CODES",
+    "SAFE_IDENTIFIER_FIELD_KEYS",
     "classify_exception",
     "enforce_field_length",
     "enforce_line_bytes",
@@ -95,6 +96,13 @@ FORBIDDEN_FIELD_KEYS: frozenset[str] = frozenset(
         "response_body",
         "request_body",
     }
+)
+
+# Exact field keys that carry internal auth row identifiers (UUIDs, never
+# credentials) and pass the key filter even though they contain an otherwise
+# forbidden segment such as "session". Values still go through value redaction.
+SAFE_IDENTIFIER_FIELD_KEYS: frozenset[str] = frozenset(
+    {"auth_session_id", "auth_device_id"}
 )
 
 _FORBIDDEN_SEGMENTS: frozenset[str] = frozenset(
@@ -352,6 +360,8 @@ def _normalize_key(key: str) -> str:
 def _is_forbidden_key(key: str) -> bool:
     normalized = _normalize_key(key)
     if not normalized:
+        return False
+    if normalized in SAFE_IDENTIFIER_FIELD_KEYS:
         return False
     if normalized in FORBIDDEN_FIELD_KEYS:
         return True

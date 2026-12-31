@@ -269,22 +269,21 @@ def test_connection_ticket_rejects_recovery_session_and_grace_token():
         assert _issue_ticket(client).status_code == 200
 
 
-def test_level1_connections_require_valid_single_use_ticket():
+def test_level1_streams_accept_trusted_device_without_ticket_and_keep_ticket_checks():
     app, store, token = _events_app()
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         _, key, device_id, session_id = _register(client)
-        assert (
-            client.get("/api/v1/events/stream?after=0").status_code == 401
-        )
-        with (
-            pytest.raises(WebSocketDisconnect),
-            client.websocket_connect(
-                "wss://testserver/api/v1/events/ws",
-                headers={"Origin": ORIGIN},
-            ),
-        ):
-            pass
+        # Stream requests from the registered trusted device are accepted
+        # without a connection ticket (SSE and WS).
+        with client.stream("GET", "/api/v1/events/stream?after=0") as response:
+            assert response.status_code == 200
+            assert next(response.iter_lines()) == ": keepalive"
+        with client.websocket_connect(
+            "wss://testserver/api/v1/events/ws",
+            headers={"Origin": ORIGIN},
+        ) as socket:
+            assert socket.receive_json() == {"type": "keepalive"}
 
         ticket = _issue_ticket(
             client, purpose="events_ws", key=key, device_id=device_id, session_id=session_id
@@ -373,6 +372,8 @@ def test_ticket_rejects_wrong_origin_revoked_session_and_device():
             ).status_code
             == 401
         )
+        # A revoked session is no longer a trusted-device stream request.
+        assert client.get("/api/v1/events/stream?after=0").status_code == 401
 
     app, store, token = _events_app()
     with TestClient(app, base_url=ORIGIN) as client:
@@ -388,21 +389,25 @@ def test_ticket_rejects_wrong_origin_revoked_session_and_device():
             ).status_code
             == 401
         )
+        # A revoked device is not a trusted device: cookie streams are rejected.
+        assert client.get("/api/v1/events/stream?after=0").status_code == 401
 
 
-def test_voice_ws_requires_ticket_and_rejects_bad_tickets(tmp_path):
+def test_voice_ws_accepts_trusted_device_without_ticket_and_rejects_bad_tickets(
+    tmp_path,
+):
     app, _store, _chat = voice_fixture(tmp_path, enforce=True)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, SETUP_TOKEN, Authenticator()).status_code == 200
         _, key, device_id, session_id = _register(client)
-        with (
-            pytest.raises(WebSocketDisconnect),
-            client.websocket_connect(
-                "wss://testserver/api/v1/voice/ws",
-                headers={"origin": ORIGIN},
-            ),
-        ):
-            pass
+        # A voice stream from the registered trusted device is accepted
+        # without a connection ticket.
+        with client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws",
+            headers={"origin": ORIGIN},
+        ) as socket:
+            socket.send_json(voice_frame("voice.start", str(uuid4()), 0))
+            assert socket.receive_json()["type"] == "voice.ready"
         ticket = _issue_ticket(
             client, purpose="voice_ws", key=key, device_id=device_id, session_id=session_id
         ).json()["ticket"]

@@ -159,6 +159,7 @@ class ConnectionBinding:
     device_id: UUID | None
     purpose: str
     binding_level: int
+    via_ticket: bool = False
 
 
 def parse_reproof_frame(message: object) -> tuple[str | None, str | None] | None:
@@ -772,7 +773,13 @@ class AuthService:
         *,
         purpose: str,
     ) -> ConnectionBinding:
-        """Authorize a long-lived WS/SSE/voice connection with a single-use ticket."""
+        """Authorize a long-lived WS/SSE/voice connection.
+
+        A single-use connection ticket is consumed when one is presented. Without
+        a ticket, a cookie-authenticated session is treated as a request from a
+        registered trusted device and accepted for the stream connection, while
+        missing, revoked, expired and recovery sessions are still rejected.
+        """
         if purpose not in CONNECTION_PURPOSES:
             raise AuthFailure(401, "challenge_invalid")
         mutation = isinstance(request, WebSocket)
@@ -805,15 +812,10 @@ class AuthService:
                     view is not None
                     and view.revoked_at is None
                     and view.token_revoked_at is None
-                    and view.binding_level >= 1
-                ):
-                    raise AuthFailure(401, "connection_ticket_required")
-                if (
-                    view is not None
-                    and view.revoked_at is None
-                    and view.token_revoked_at is None
                     and not view.recovery
                 ):
+                    if view.binding_level >= 1:
+                        await self._require_trusted_device(tx, view.device_id, now_dt)
                     binding = ConnectionBinding(
                         owner_id=owner.id,
                         session_id=view.session_id,
@@ -836,7 +838,7 @@ class AuthService:
                 if session.recovery:
                     raise HTTPException(401)
                 if session.binding_level >= 1:
-                    raise AuthFailure(401, "connection_ticket_required")
+                    await self._require_trusted_device(tx, session.device_id, now_dt)
                 binding = ConnectionBinding(
                     owner_id=owner.id,
                     session_id=session.session_id,
@@ -852,6 +854,23 @@ class AuthService:
         state.connection_purpose = binding.purpose
         state.connection_binding_level = binding.binding_level
         return binding
+
+    async def _require_trusted_device(
+        self,
+        tx: NormalizedAuthTx,
+        device_id: UUID | None,
+        now_dt: datetime,
+    ) -> None:
+        """Reject stream connections from a missing, revoked or expired device."""
+        if device_id is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        device = await tx.devices.get_device(device_id)
+        if device is None:
+            raise AuthFailure(401, "device_proof_invalid")
+        if device.revoked_at is not None or device.trust_state == "revoked":
+            raise AuthFailure(401, "device_revoked")
+        if not is_device_trust_active(device, now=now_dt):
+            raise AuthFailure(401, "device_trust_expired")
 
     async def _consume_connection_ticket(
         self,
@@ -937,6 +956,7 @@ class AuthService:
             device_id=device_id,
             purpose=purpose,
             binding_level=session.binding_level,
+            via_ticket=True,
         )
 
     async def issue_connection_ticket(
@@ -1183,6 +1203,10 @@ class AuthService:
         )
         if not allowed:
             raise AuthFailure(401, "session_revoked")
+        # Request logs attach the authenticated session/device row identifiers
+        # (never tokens) for frontend requests, including denied ones.
+        request.state.auth_session_id = view.session_id
+        request.state.auth_device_id = view.device_id
         if enforce_device_proof and view.binding_level >= 1:
             await self.enforce_device_proof(
                 tx, view, request, now_dt, revalidate=revalidate
