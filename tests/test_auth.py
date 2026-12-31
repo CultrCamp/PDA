@@ -388,8 +388,8 @@ def test_passkey_label_uses_submitted_name_and_defaults_when_blank():
         assert labels == ["Laptop Passkey", "Passkey"]
 
 
-def test_recovery_can_register_a_replacement_at_the_normal_device_limit():
-    app, _, token = fixture(attempt_limit=100)
+def test_recovery_revokes_existing_credentials_and_registers_replacement():
+    app, store, token = fixture(attempt_limit=100)
     with TestClient(app, base_url=ORIGIN) as client:
         assert setup(client, token, Authenticator()).status_code == 200
         for _ in range(15):
@@ -403,7 +403,12 @@ def test_recovery_can_register_a_replacement_at_the_normal_device_limit():
                 == 200
             )
         code = post(client, "recovery-codes").json()["codes"][0]
-        assert post(client, "recover", {"code": code}).status_code == 200
+        recovered = post(client, "recover", {"code": code})
+        assert recovered.status_code == 200
+        assert recovered.json()["existing_passkeys_revoked"] is True
+        assert all(
+            item.revoked_at is not None for item in store.list_raw_credentials()
+        )
         options = post(client, "register-options")
         assert options.status_code == 200
         assert (
@@ -414,7 +419,10 @@ def test_recovery_can_register_a_replacement_at_the_normal_device_limit():
             ).status_code
             == 200
         )
-        assert len(post(client, "credentials").json()["items"]) == 17
+        assert len(post(client, "credentials").json()["items"]) == 1
+        raw = store.list_raw_credentials()
+        assert len(raw) == 17
+        assert sum(item.revoked_at is None for item in raw) == 1
 
 
 def test_auth_audit_identifies_actor_target_and_failure_without_secrets():
@@ -518,7 +526,7 @@ def test_login_reauth_rotation_recovery_and_revocation():
             ).status_code
             == 200
         )
-        assert len(post(client, "credentials").json()["items"]) == 2
+        assert len(post(client, "credentials").json()["items"]) == 1
         assert post(client, "revoke-all").status_code == 200
         assert post(client, "sessions").status_code == 401
 

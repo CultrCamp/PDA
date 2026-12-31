@@ -1145,6 +1145,20 @@ class AuthService:
             < timedelta(seconds=self.settings.reauth_seconds)
         )
 
+    def require_step_up(
+        self,
+        action: str,
+        session: TokenSessionView,
+        now_dt: datetime,
+    ) -> None:
+        """Enforce the #483 sensitive-action UV policy registry."""
+        if action not in SENSITIVE_ACTIONS:
+            return
+        if not self.is_uv_fresh(session, now_dt):
+            raise AuthFailure(
+                SENSITIVE_ACTION_STATUS.get(action, 401), "step_up_required"
+            )
+
     async def enforce_device_proof(
         self,
         tx: NormalizedAuthTx,
@@ -1531,6 +1545,12 @@ class AuthService:
                         raise HTTPException(401)
                     if mutation and not isinstance(request, WebSocket):
                         self.csrf(session, request)
+                    if not isinstance(request, WebSocket):
+                        policy = sensitive_route_policy(
+                            request.method, request.url.path
+                        )
+                        if policy is not None and not self.is_uv_fresh(session, now_dt):
+                            raise AuthFailure(403, "step_up_required")
                     if activity:
                         await tx.sessions.record_activity(
                             session.session_id,
@@ -1807,6 +1827,7 @@ def install_auth(
                 "setup_pending": owner is None,
                 "authenticated": authenticated,
                 "recovery_pending": recovery_pending,
+                "existing_passkeys_revoked": recovery_pending,
                 "warning": "앱 인증이 꺼져 있습니다. 외부 보호 계층이 필요합니다."
                 if settings.mode == "disabled"
                 else None,
@@ -1986,6 +2007,211 @@ ACTIONS = {
     "logout",
 }
 
+# #461/#483 confirmed sensitive operations. Device Proof never replaces the
+# recent WebAuthn UV required by these actions.
+SENSITIVE_ACTIONS: frozenset[str] = frozenset(
+    {
+        "register-options",
+        "revoke-credential",
+        "device-register-options",
+        "device-register",
+        "device-retrust",
+        "revoke-device",
+        "revoke-session",
+        "revoke-all",
+        "recovery-codes",
+    }
+)
+
+SENSITIVE_ACTION_STATUS: dict[str, int] = {
+    "device-register-options": 403,
+    "device-register": 403,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SensitiveRoutePolicy:
+    """Server-side classification of one sensitive operation."""
+
+    method: str
+    path: str
+    category: str
+    action: str | None = None
+
+
+# Auth actions are dispatched by POST /api/v1/auth/{action}; every other
+# entry classifies a concrete API route that must require recent UV when it
+# runs through AuthService.authorize. OIDC connection changes are excluded
+# from the #461/#483 scope.
+SENSITIVE_ROUTE_POLICIES: tuple[SensitiveRoutePolicy, ...] = (
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "passkey_registration", "register-options"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "passkey_revocation", "revoke-credential"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "device_registration", "device-register-options"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "device_registration", "device-register"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "device_trust", "device-retrust"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "device_revocation", "revoke-device"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "session_revocation", "revoke-session"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "session_revocation", "revoke-all"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/auth/{action}", "recovery_codes", "recovery-codes"
+    ),
+    SensitiveRoutePolicy("POST", "/api/v1/providers", "provider_secret_management"),
+    SensitiveRoutePolicy(
+        "PATCH", "/api/v1/providers/{provider_id}", "provider_secret_management"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/providers/{provider_id}/test", "provider_secret_management"
+    ),
+    SensitiveRoutePolicy(
+        "POST",
+        "/api/v1/providers/{provider_id}/slot/release",
+        "provider_secret_management",
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/providers/{provider_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy("POST", "/api/v1/integrations", "external_credential_management"),
+    SensitiveRoutePolicy(
+        "PATCH",
+        "/api/v1/integrations/{integration_id}",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy(
+        "POST",
+        "/api/v1/integrations/{integration_id}/refresh",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy(
+        "POST",
+        "/api/v1/integrations/{integration_id}/oauth/authorize",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/integrations/{integration_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/mail/accounts", "external_credential_management"
+    ),
+    SensitiveRoutePolicy(
+        "PATCH",
+        "/api/v1/mail/accounts/{account_id}",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/mail/accounts/{account_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy("POST", "/api/v1/mail/allowlist", "security_boundary"),
+    SensitiveRoutePolicy("DELETE", "/api/v1/mail/allowlist", "security_boundary"),
+    SensitiveRoutePolicy(
+        "PUT",
+        "/api/v1/settings/notifications/channels/{kind}",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/push/subscriptions", "external_credential_management"
+    ),
+    SensitiveRoutePolicy(
+        "POST",
+        "/api/v1/push/subscriptions/rotate",
+        "external_credential_management",
+    ),
+    SensitiveRoutePolicy("GET", "/api/v1/memories/export", "data_export"),
+    SensitiveRoutePolicy(
+        "GET",
+        "/api/v1/diagnostics/context/streams/{stream_kind}/{stream_id}/export",
+        "data_export",
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/attachments/{attachment_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE",
+        "/api/v1/vision/frames/sessions/{capture_session_id}",
+        "destructive_deletion",
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/memories/{memory_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/knowledge/documents/{document_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/knowledge/targets/{target_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/push/subscriptions/{subscription_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/diagnostics/context/captures", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy(
+        "DELETE", "/api/v1/conversations/{conversation_id}", "destructive_deletion"
+    ),
+    SensitiveRoutePolicy("PUT", "/api/v1/settings/retention", "security_boundary"),
+    SensitiveRoutePolicy(
+        "PUT", "/api/v1/diagnostics/context/settings", "security_boundary"
+    ),
+    SensitiveRoutePolicy("POST", "/api/v1/setup/server/validate", "security_boundary"),
+    SensitiveRoutePolicy("POST", "/api/v1/setup/complete", "security_boundary"),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/setup/bootstrap/validate", "security_boundary"
+    ),
+    SensitiveRoutePolicy(
+        "POST", "/api/v1/setup/bootstrap/complete", "security_boundary"
+    ),
+)
+
+
+def _route_pattern_matches(pattern: str, path: str) -> bool:
+    pattern_parts = pattern.strip("/").split("/")
+    path_parts = path.strip("/").split("/")
+    if len(pattern_parts) != len(path_parts):
+        return False
+    for expected, actual in zip(pattern_parts, path_parts, strict=True):
+        if expected.startswith("{") and expected.endswith("}"):
+            if not actual:
+                return False
+            continue
+        if expected != actual:
+            return False
+    return True
+
+
+def sensitive_route_policy(
+    method: str, path: str, *, action: str | None = None
+) -> SensitiveRoutePolicy | None:
+    """Return the policy for a concrete request or a live route template."""
+    normalized_method = method.upper()
+    normalized_path = path.rstrip("/") or "/"
+    for policy in SENSITIVE_ROUTE_POLICIES:
+        if policy.method != normalized_method:
+            continue
+        if policy.action is not None:
+            if action != policy.action:
+                continue
+        elif action is not None:
+            continue
+        if _route_pattern_matches(policy.path, normalized_path):
+            return policy
+    return None
+
+
 AUTHENTICATION_VERIFICATION = {
     "login": UserVerificationRequirement.DISCOURAGED,
     "reauth": UserVerificationRequirement.REQUIRED,
@@ -2013,8 +2239,7 @@ async def dispatch(
         if device_session.recovery:
             raise HTTPException(401)
         service.csrf(device_session, request)
-        if not service.is_uv_fresh(device_session, now_dt):
-            raise AuthFailure(403, "step_up_required")
+        service.require_step_up("device-register-options", device_session, now_dt)
         if (
             await tx.credentials.count_active_challenges(now=now_dt)
             >= MAX_ACTIVE_CHALLENGES
@@ -2052,8 +2277,7 @@ async def dispatch(
         if device_session.recovery:
             raise HTTPException(401)
         service.csrf(device_session, request)
-        if not service.is_uv_fresh(device_session, now_dt):
-            raise AuthFailure(403, "step_up_required")
+        service.require_step_up("device-register", device_session, now_dt)
         name = body.get("name")
         if not isinstance(name, str) or _contains_control_characters(name):
             raise AuthFailure(422, "invalid_request")
@@ -2589,8 +2813,7 @@ async def dispatch(
         if retrust_session.recovery:
             raise HTTPException(401)
         service.csrf(retrust_session, request)
-        if not service.is_uv_fresh(retrust_session, now_dt):
-            raise AuthFailure(401, "step_up_required")
+        service.require_step_up("device-retrust", retrust_session, now_dt)
         body_device_id = body.get("device_id")
         issue_level1_session = False
         if retrust_session.binding_level >= 1:
@@ -2744,6 +2967,7 @@ async def dispatch(
         recovery_registration = False
         candidate_owner_id: UUID | None = None
         extra_state: dict[str, str] = {}
+        reauth_action: str | None = None
         if purpose == "setup":
             if owner is not None:
                 raise HTTPException(404)
@@ -2767,16 +2991,24 @@ async def dispatch(
             if purpose == "reauth" and session_view.recovery:
                 raise HTTPException(401)
             recovery_registration = purpose == "register" and session_view.recovery
-            if (
-                purpose == "register"
-                and not session_view.recovery
-                and not service.is_uv_fresh(session_view, now_dt)
-            ):
-                raise AuthFailure(401, "step_up_required")
+            if purpose == "register" and not session_view.recovery:
+                service.require_step_up("register-options", session_view, now_dt)
             if owner is None:
                 raise HTTPException(401)
+            if purpose == "reauth":
+                raw_action = body.get("action")
+                if raw_action is not None:
+                    if (
+                        not isinstance(raw_action, str)
+                        or not 1 <= len(raw_action) <= 128
+                        or _contains_control_characters(raw_action)
+                    ):
+                        raise AuthFailure(422, "invalid_request")
+                    reauth_action = raw_action
+                binding_id = digest(request.cookies.get(COOKIE, ""))
+            else:
+                binding_id = str(session_view.session_id)
             binding_type = "session"
-            binding_id = str(session_view.session_id)
             user_id = owner.id.bytes
         elif purpose == "login":
             if owner is None:
@@ -2819,9 +3051,21 @@ async def dispatch(
                 session_id=(
                     session_view.session_id if session_view is not None else None
                 ),
-                device_id=None,
-                action_hash=None,
-                state={**internal, **extra_state},
+                device_id=(
+                    session_view.device_id
+                    if purpose == "reauth" and session_view is not None
+                    else None
+                ),
+                action_hash=(
+                    digest(f"{settings.origin}:{reauth_action}")
+                    if purpose == "reauth" and reauth_action is not None
+                    else None
+                ),
+                state={
+                    **internal,
+                    **extra_state,
+                    **({"origin": settings.origin} if purpose == "reauth" else {}),
+                },
             )
         )
         if not inserted:
@@ -2847,19 +3091,38 @@ async def dispatch(
             session_view = await service.resolve_session(tx, request, now_dt)
             service.require_current_token(session_view)
             service.csrf(session_view, request)
-            if (
-                session_view.session_id != challenge.session_id
-                or challenge.binding_id != str(session_view.session_id)
-            ):
-                raise HTTPException(401)
-            if purpose == "reauth" and session_view.recovery:
-                raise HTTPException(401)
-            if (
-                purpose == "register"
-                and not session_view.recovery
-                and not service.is_uv_fresh(session_view, now_dt)
-            ):
-                raise AuthFailure(401, "step_up_required")
+            if challenge.binding_type != "session":
+                raise AuthFailure(401, "challenge_invalid")
+            if purpose == "reauth":
+                if (
+                    session_view.session_id != challenge.session_id
+                    or session_view.device_id != challenge.device_id
+                    or challenge.binding_id != digest(request.cookies.get(COOKIE, ""))
+                    or challenge.state.get("origin") != settings.origin
+                ):
+                    raise AuthFailure(401, "challenge_invalid")
+                raw_action = body.get("action")
+                expected_action_hash: str | None = None
+                if raw_action is not None:
+                    if (
+                        not isinstance(raw_action, str)
+                        or not 1 <= len(raw_action) <= 128
+                        or _contains_control_characters(raw_action)
+                    ):
+                        raise AuthFailure(422, "invalid_request")
+                    expected_action_hash = digest(f"{settings.origin}:{raw_action}")
+                if challenge.action_hash != expected_action_hash:
+                    raise AuthFailure(401, "challenge_invalid")
+                if session_view.recovery:
+                    raise HTTPException(401)
+            else:
+                if (
+                    session_view.session_id != challenge.session_id
+                    or challenge.binding_id != str(session_view.session_id)
+                ):
+                    raise HTTPException(401)
+                if not session_view.recovery:
+                    service.require_step_up("register-options", session_view, now_dt)
         elif purpose == "setup":
             if (
                 owner is not None
@@ -2910,6 +3173,8 @@ async def dispatch(
                 challenge.state, credential_response
             )
             uv = auth_data.is_user_verified()
+            if not uv:
+                raise AuthFailure(401, "step_up_required")
             data = auth_data.credential_data
             if data is None:
                 raise ValueError("Missing credential")
@@ -3061,6 +3326,7 @@ async def dispatch(
             raise HTTPException(401)
         if not await tx.credentials.consume_recovery_code(selected.id, now=now_dt):
             raise HTTPException(401)
+        trace_id = request_trace_id(request)
         revoked_sessions = await tx.sessions.revoke_all_sessions(
             owner.id, reason="recovery", now=now_dt
         )
@@ -3070,14 +3336,67 @@ async def dispatch(
                 entity_id=session_id,
                 reason="recovery",
                 actor="owner",
-                trace_id=request_trace_id(request),
+                trace_id=trace_id,
                 now=now_dt,
             )
             service._queue_revocation(session_id=session_id)
-        service._queue_revocation(owner_id=owner.id)
+        for device in await tx.devices.list_devices(owner.id):
+            device_revoked = await tx.devices.mark_device_revoked(
+                device.id, reason="recovery", now=now_dt
+            )
+            if device_revoked:
+                await tx.devices.append_revocation(
+                    entity_type="device",
+                    entity_id=device.id,
+                    reason="recovery",
+                    actor="owner",
+                    trace_id=trace_id,
+                    now=now_dt,
+                )
+            revoked_keys = await tx.devices.revoke_device_keys(
+                device.id, reason="recovery", now=now_dt
+            )
+            for key_pk in revoked_keys:
+                await tx.devices.append_revocation(
+                    entity_type="device_key",
+                    entity_id=key_pk,
+                    reason="recovery",
+                    actor="owner",
+                    trace_id=trace_id,
+                    now=now_dt,
+                )
+            if device_revoked or revoked_keys:
+                service._queue_revocation(device_id=device.id)
+        revoked_credentials = await tx.credentials.revoke_all_credentials(
+            owner.id, reason="recovery", now=now_dt
+        )
+        for credential_id in revoked_credentials:
+            await tx.devices.append_revocation(
+                entity_type="passkey_credential",
+                entity_id=credential_id,
+                reason="recovery",
+                actor="owner",
+                trace_id=trace_id,
+                now=now_dt,
+            )
         await tx.credentials.invalidate_challenges(now=now_dt, all_challenges=True)
-        await service.issue_session(tx, response, now_dt, owner.id, None, recovery=True)
-        return {"ok": True, "registration_required": True}
+        await tx.credentials.revoke_recovery_codes(owner.id, now=now_dt)
+        service._queue_revocation(owner_id=owner.id)
+        await service.issue_session(
+            tx,
+            response,
+            now_dt,
+            owner.id,
+            None,
+            recovery=True,
+            binding_level=0,
+            auth_method="recovery",
+        )
+        return {
+            "ok": True,
+            "registration_required": True,
+            "existing_passkeys_revoked": True,
+        }
     if owner is None:
         raise HTTPException(401)
     session = await service.resolve_session(
@@ -3087,7 +3406,7 @@ async def dispatch(
         enforce_device_proof=action != "device-key-rotate",
     )
     service.csrf(session, request)
-    if session.recovery:
+    if session.recovery and action != "logout":
         raise HTTPException(401)
     if action == "connection-ticket":
         service.require_current_token(session)
@@ -3098,10 +3417,7 @@ async def dispatch(
         service.require_current_token(session)
     elif action not in ("sessions", "credentials", "logout"):
         service.require_current_token(session)
-        if action not in ("device-rename", "device-key-rotate") and not (
-            service.is_uv_fresh(session, now_dt)
-        ):
-            raise AuthFailure(401, "step_up_required")
+        service.require_step_up(action, session, now_dt)
     if action == "sessions":
         credential_names: dict[UUID, str | None] = {}
         items = []

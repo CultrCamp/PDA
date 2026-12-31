@@ -117,6 +117,22 @@ async def exercise(dsn, directory, capsys: pytest.CaptureFixture[str]):
                 post(second, "recover", {"code": code}),
             )
             assert sorted(result.status_code for result in recovery) == [200, 401]
+            # #461/#484: recovery revokes every existing credential and leaves
+            # only the restricted recovery session in the same transaction.
+            async with store.transaction() as tx:
+                owner_record = await tx.devices.get_owner()
+                assert owner_record is not None
+                active_credentials = await tx.credentials.list_credentials(
+                    owner_record.id, active_only=True
+                )
+                active_sessions = [
+                    item
+                    for item in await tx.sessions.list_sessions(owner_record.id)
+                    if item.revoked_at is None
+                ]
+            assert active_credentials == []
+            assert len(active_sessions) == 1
+            assert active_sessions[0].recovery is True
             # A fresh service instance reads the same committed singleton.
             restarted = create_app(origin=ORIGIN)
             install_auth(
