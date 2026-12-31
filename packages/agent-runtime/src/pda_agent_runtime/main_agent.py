@@ -56,6 +56,7 @@ MAX_REPLY_CHARS = 16000
 
 CHAT_LOG_COMPONENT = "chat"
 CHAT_TURN_QUEUED_EVENT = "chat.turn.queued"
+CHAT_TURN_CLAIMED_EVENT = "chat.turn.claimed"
 CHAT_TURN_STARTED_EVENT = "chat.turn.started"
 CHAT_ATTEMPT_STARTED_EVENT = "chat.attempt.started"
 CHAT_DELTA_EVENT = "chat.delta"
@@ -71,6 +72,101 @@ _FAILURE_STAGES: frozenset[str] = frozenset(
 _SAFE_CHAT_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _CHAT_LOGGER = get_logger(CHAT_LOG_COMPONENT)
 
+# Bounded-enum worker turn metrics (#270 AC6). Labels are limited to the
+# terminal outcome and failure stage; request/turn/user identifiers and raw
+# reason text are never used as labels.
+_WORKER_METRIC_LOCK = threading.Lock()
+_WORKER_TURN_COUNTS: dict[tuple[str, str], int] = {}
+_WORKER_TURN_DURATION_SUM: dict[tuple[str, str], float] = {}
+_WORKER_TURN_DURATION_COUNT: dict[tuple[str, str], int] = {}
+_WORKER_METRIC_OUTCOMES = frozenset({"ok", "failed", "cancelled"})
+_WORKER_METRIC_STAGES = _FAILURE_STAGES | frozenset({"none"})
+
+
+def _metric_label(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+
+
+def record_worker_turn_metric(
+    *,
+    outcome: str,
+    stage: str | None,
+    wall_ms: int,
+) -> None:
+    """Record one bounded-enum worker turn outcome and wall duration."""
+
+    safe_outcome = outcome if outcome in _WORKER_METRIC_OUTCOMES else "failed"
+    safe_stage = stage if stage in _WORKER_METRIC_STAGES else "none"
+    key = (safe_outcome, safe_stage)
+    seconds = max(0, int(wall_ms)) / 1000.0
+    try:
+        with _WORKER_METRIC_LOCK:
+            _WORKER_TURN_COUNTS[key] = _WORKER_TURN_COUNTS.get(key, 0) + 1
+            _WORKER_TURN_DURATION_SUM[key] = (
+                _WORKER_TURN_DURATION_SUM.get(key, 0.0) + seconds
+            )
+            _WORKER_TURN_DURATION_COUNT[key] = (
+                _WORKER_TURN_DURATION_COUNT.get(key, 0) + 1
+            )
+    except Exception:  # noqa: BLE001 - metrics must never break a turn
+        return
+
+
+def reset_worker_turn_metrics() -> None:
+    """Clear the bounded-enum worker turn metric registry (for tests)."""
+
+    with _WORKER_METRIC_LOCK:
+        _WORKER_TURN_COUNTS.clear()
+        _WORKER_TURN_DURATION_SUM.clear()
+        _WORKER_TURN_DURATION_COUNT.clear()
+
+
+def render_worker_turn_metrics() -> str:
+    """Render bounded-enum worker turn and duration metric families."""
+
+    with _WORKER_METRIC_LOCK:
+        keys = sorted(_WORKER_TURN_COUNTS)
+        counts = dict(_WORKER_TURN_COUNTS)
+        sums = dict(_WORKER_TURN_DURATION_SUM)
+        duration_counts = dict(_WORKER_TURN_DURATION_COUNT)
+    lines = [
+        "# HELP pda_worker_turns_total Chat turns by outcome and failure stage.",
+        "# TYPE pda_worker_turns_total counter",
+    ]
+    for key in keys:
+        outcome, stage = key
+        labels = (
+            f'outcome="{_metric_label(outcome)}",'
+            f'stage="{_metric_label(stage)}"'
+        )
+        lines.append(f"pda_worker_turns_total{{{labels}}} {counts[key]}")
+    lines.extend(
+        [
+            "# HELP pda_worker_turn_duration_seconds Chat turn wall duration in seconds by outcome and failure stage.",
+            "# TYPE pda_worker_turn_duration_seconds summary",
+        ]
+    )
+    for key in keys:
+        outcome, stage = key
+        labels = (
+            f'outcome="{_metric_label(outcome)}",'
+            f'stage="{_metric_label(stage)}"'
+        )
+        lines.append(
+            f"pda_worker_turn_duration_seconds_sum{{{labels}}} "
+            f"{sums.get(key, 0.0):.6f}"
+        )
+        lines.append(
+            f"pda_worker_turn_duration_seconds_count{{{labels}}} "
+            f"{duration_counts.get(key, 0)}"
+        )
+    return "\n".join(lines) + "\n"
+
 
 def _safe_chat_reason(value: object, *, default: str) -> str:
     if isinstance(value, str) and _SAFE_CHAT_REASON_RE.match(value):
@@ -85,7 +181,8 @@ class ChatTurnLifecycle:
     ``component="chat"`` and carry the active trace ``turn_id``,
     ``request_id``, ``attempt`` and ``retry_index`` when present:
 
-    * ``chat.turn.queued`` / ``chat.turn.started`` (with ``queue_wait_ms``)
+    * ``chat.turn.queued`` (API enqueue) / ``chat.turn.claimed`` (worker
+      claim) / ``chat.turn.started`` (with ``queue_wait_ms``)
     * ``chat.attempt.started`` per model attempt
     * ``chat.delta`` / ``chat.voice`` (counts and lengths only, never text)
     * ``chat.part`` (part type and lengths only, never text)
@@ -198,15 +295,38 @@ class ChatTurnLifecycle:
         self._queued_at = self._clock()
         self._emit(CHAT_TURN_QUEUED_EVENT, duration_ms=0)
 
-    def mark_started(self) -> None:
-        """Record turn start and the monotonic queue wait when available."""
+    def mark_claimed(self, *, now_ns: int | None = None) -> None:
+        """Record that a worker claimed the queued turn.
+
+        Emits ``chat.turn.claimed`` rather than ``chat.turn.queued`` so the
+        API enqueue and worker claim are distinct lifecycle events and are
+        not double counted. ``now_ns`` optionally supplies the monotonic
+        claim instant in nanoseconds; otherwise the configured clock is
+        sampled.
+        """
+
+        self._queued_at = (
+            now_ns / 1_000_000_000 if now_ns is not None else self._clock()
+        )
+        self._emit(CHAT_TURN_CLAIMED_EVENT, duration_ms=0)
+
+    def mark_started(self, *, queue_wait_ms: int | None = None) -> None:
+        """Record turn start and the monotonic queue wait when available.
+
+        ``queue_wait_ms`` may be supplied by the worker when a durable enqueue
+        timestamp exists; otherwise the wait is measured from ``mark_queued``.
+        """
 
         now = self._clock()
-        queue_wait_ms = (
-            elapsed_ms(self._queued_at, now)
-            if self._queued_at is not None
-            else 0
-        )
+        if queue_wait_ms is not None:
+            computed_wait = max(0, int(queue_wait_ms))
+        else:
+            computed_wait = (
+                elapsed_ms(self._queued_at, now)
+                if self._queued_at is not None
+                else 0
+            )
+        queue_wait_ms = computed_wait
         self._queue_wait_ms = queue_wait_ms
         self._started_at = now
         self._collector = SpanCollector(self._clock)
@@ -475,6 +595,11 @@ class ChatTurnLifecycle:
             LogLevel.WARNING
             if envelope_outcome == "failed"
             else LogLevel.INFO
+        )
+        record_worker_turn_metric(
+            outcome=envelope_outcome,
+            stage=stage,
+            wall_ms=wall_ms,
         )
         try:
             return _CHAT_LOGGER.emit_once(

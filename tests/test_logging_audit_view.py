@@ -534,6 +534,52 @@ def test_mixed_case_trace_id_matches_jsonl_and_ring_buffer_while_redacting(
     assert "sk-test-secret" not in ring_serialized
 
 
+def test_legacy_audit_rows_without_newer_optional_fields_read_without_backfill(
+    tmp_path: Path,
+) -> None:
+    legacy = AuditRecord(
+        event_id="evt-legacy-1",
+        domain="notification",
+        action="channel.updated",
+        actor_scope="owner",
+        object_ref="notification:1",
+        outcome="ok",
+        trace_id="trace-legacy-1",
+    )
+    assert legacy.metadata == {}
+    assert legacy.reason is None
+    assert legacy.policy_version is None
+    assert legacy.job_id is None
+    assert legacy.request_id is None
+    assert legacy.tool_call_id is None
+
+    reader = TableAuditReader(
+        {
+            "auth_audit": [],
+            "provider_audit": [],
+            "tool_audit": [],
+            "notification_audit": [legacy],
+        }
+    )
+    view = LoggingAuditView(reader, tmp_path / "missing.jsonl")
+
+    result = view.query(trace_id="trace-legacy-1")
+    assert result.audits == (legacy,)
+    assert result.audits[0].metadata == {}
+    assert result.audits[0].policy_version is None
+    assert result.audits[0].reason is None
+    assert result.operational_events == ()
+    assert result.operational_log_unavailable is True
+    assert result.operational_log_source == "unavailable"
+
+    # Querying newer optional correlation fields on legacy rows neither raises
+    # nor mutates/backfills the stored record.
+    by_request = view.query(request_id="req-absent")
+    assert by_request.audits == ()
+    assert legacy.metadata == {}
+    assert not hasattr(view, "backfill")
+
+
 def test_view_exposes_only_read_only_query_api() -> None:
     view = LoggingAuditView(FakeAuditReader([]))
     public_methods = {

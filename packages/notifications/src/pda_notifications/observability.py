@@ -24,9 +24,16 @@ Events and fields
   ``notification_id``.
 - ``notification.delivery.finished`` / ``notification.delivery.failed``:
   ``notification_id``, ``channel``, ``delivery_status``, ``attempt``,
-  ``is_retry``, ``delivery_mode`` (``new`` | ``retry``).
+  ``is_retry``, ``delivery_mode`` (``new`` | ``retry`` | ``fallback`` |
+  ``renotify``), optional ``policy_version`` and ``renotify_count``.
+- ``notification.renotify.scheduled``: ``notification_id``, ``severity``,
+  ``channel``, ``renotify_count``, ``delivery_mode`` (``renotify``), optional
+  ``policy_version``; reason is a bounded token (``renotify_due``).
 - ``notification.ack.recorded``: ``notification_id``, ``action``
   (``read`` | ``ack``), ``status``.
+
+``policy_version`` is an allow-listed routing/proactive store version and is
+omitted when unavailable. Logging failures never propagate to callers.
 - ``notification.subscription.disabled``: ``subscription_id``, ``disabled``,
   optional ``status_code``; reason ``gone`` | ``not_found``.
 """
@@ -35,6 +42,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Any
 from uuid import UUID
 
 from pda_logging import LogLevel, get_logger
@@ -42,6 +50,7 @@ from pda_logging import LogLevel, get_logger
 _LOGGER = get_logger("notification")
 
 _SAFE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SAFE_SEVERITIES = frozenset({"CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT"})
 _SAFE_CHANNELS = frozenset({"inbox", "push", "smtp", "webhook", "mqtt"})
 _SAFE_STATUSES = frozenset({"unread", "read", "acked"})
@@ -51,6 +60,36 @@ _SAFE_DELIVERY_STATUSES = frozenset(
 _SAFE_OUTCOMES = frozenset(
     {"ok", "denied", "failed", "cancelled", "unknown", "skipped"}
 )
+_SAFE_DELIVERY_MODES = frozenset({"new", "retry", "fallback", "renotify"})
+
+
+def _emit(event: str, **kwargs: Any) -> None:
+    """Emit without ever propagating logging failures into domain state."""
+
+    try:
+        _LOGGER.emit(event, **kwargs)
+    except Exception:  # noqa: BLE001 - logging must not alter delivery/ACK state
+        return
+
+
+def _safe_policy_version(value: object) -> int | str | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and _SAFE_VERSION_RE.match(value):
+        return value
+    return None
+
+
+def _add_policy_version(fields: dict[str, object], value: object) -> None:
+    safe = _safe_policy_version(value)
+    if safe is not None:
+        fields["policy_version"] = safe
+
+
+def _safe_delivery_mode(value: str | None, default: str) -> str:
+    return value if value in _SAFE_DELIVERY_MODES else default
 
 
 def _safe_token(value: str | None, default: str) -> str:
@@ -95,7 +134,7 @@ def emit_dedup_evaluated(
 ) -> None:
     """Record a dedup decision; the notification id is the existing/new row."""
 
-    _LOGGER.emit(
+    _emit(
         "notification.dedup.evaluated",
         message="notification dedup evaluated",
         outcome="ok",
@@ -115,7 +154,7 @@ def emit_dedup_suppressed(
 ) -> None:
     """Record a notification create suppressed by an existing dedup key."""
 
-    _LOGGER.emit(
+    _emit(
         "notification.dedup.suppressed",
         message="notification deduplicated",
         outcome="skipped",
@@ -134,6 +173,7 @@ def emit_dnd_suppressed(
     notification_id: UUID | None = None,
     channel: str | None = None,
     reason: str = "quiet_hours",
+    policy_version: object = None,
 ) -> None:
     """Record delivery suppression by quiet hours / do-not-disturb."""
 
@@ -146,7 +186,8 @@ def emit_dnd_suppressed(
         fields["notification_id"] = str(notification_id)
     if channel is not None:
         fields["channel"] = _safe_channel(channel)
-    _LOGGER.emit(
+    _add_policy_version(fields, policy_version)
+    _emit(
         "notification.dnd.suppressed",
         message="notification suppressed by quiet hours",
         outcome="skipped",
@@ -163,6 +204,7 @@ def emit_channel_selected(
     push_allowed: bool,
     suppressed_by_quiet_hours: bool,
     notification_id: UUID | None = None,
+    policy_version: object = None,
 ) -> None:
     """Record the planned channel selection for a notification severity."""
 
@@ -175,7 +217,8 @@ def emit_channel_selected(
     }
     if notification_id is not None:
         fields["notification_id"] = str(notification_id)
-    _LOGGER.emit(
+    _add_policy_version(fields, policy_version)
+    _emit(
         "notification.channel.selected",
         message="notification channel selected",
         outcome="ok",
@@ -195,21 +238,32 @@ def _emit_delivery(
     attempt: int,
     outcome: str,
     reason: str | None,
+    delivery_mode: str | None = None,
+    policy_version: object = None,
+    renotify_count: int | None = None,
 ) -> None:
     safe_attempt = max(0, int(attempt))
     is_retry = safe_attempt > 1
+    default_mode = "retry" if is_retry else "new"
     fields: dict[str, object] = {
         "notification_id": str(notification_id),
         "channel": _safe_channel(channel),
         "delivery_status": _safe_delivery_status(status),
         "attempt": safe_attempt,
         "is_retry": is_retry,
-        "delivery_mode": "retry" if is_retry else "new",
+        "delivery_mode": _safe_delivery_mode(delivery_mode, default_mode),
     }
+    _add_policy_version(fields, policy_version)
+    if (
+        renotify_count is not None
+        and isinstance(renotify_count, int)
+        and not isinstance(renotify_count, bool)
+    ):
+        fields["renotify_count"] = max(0, renotify_count)
     safe_reason = (
         None if reason is None else _safe_token(reason, "delivery_failed")
     )
-    _LOGGER.emit(
+    _emit(
         event,
         level=level,
         message=message,
@@ -227,6 +281,9 @@ def emit_delivery_finished(
     attempt: int,
     outcome: str = "ok",
     reason: str | None = None,
+    delivery_mode: str | None = None,
+    policy_version: object = None,
+    renotify_count: int | None = None,
 ) -> None:
     """Record a completed delivery attempt (sent or skipped)."""
 
@@ -240,6 +297,9 @@ def emit_delivery_finished(
         attempt=attempt,
         outcome=outcome,
         reason=reason,
+        delivery_mode=delivery_mode,
+        policy_version=policy_version,
+        renotify_count=renotify_count,
     )
 
 
@@ -251,6 +311,9 @@ def emit_delivery_failed(
     attempt: int,
     outcome: str = "failed",
     reason: str | None = None,
+    delivery_mode: str | None = None,
+    policy_version: object = None,
+    renotify_count: int | None = None,
 ) -> None:
     """Record a failed, timed-out, rejected, unknown or retry-wait attempt."""
 
@@ -264,6 +327,40 @@ def emit_delivery_failed(
         attempt=attempt,
         outcome=outcome,
         reason=reason,
+        delivery_mode=delivery_mode,
+        policy_version=policy_version,
+        renotify_count=renotify_count,
+    )
+
+
+def emit_renotify_scheduled(
+    *,
+    notification_id: UUID,
+    severity: str,
+    renotify_count: int,
+    reason: str = "renotify_due",
+    channel: str = "push",
+    policy_version: object = None,
+) -> None:
+    """Record a scheduled re-notification of an unacknowledged notification."""
+
+    safe_reason = _safe_token(reason, "renotify_due")
+    safe_count = max(0, int(renotify_count))
+    fields: dict[str, object] = {
+        "notification_id": str(notification_id),
+        "severity": _safe_severity(severity),
+        "channel": _safe_channel(channel),
+        "delivery_mode": "renotify",
+        "renotify_count": safe_count,
+        "reason": safe_reason,
+    }
+    _add_policy_version(fields, policy_version)
+    _emit(
+        "notification.renotify.scheduled",
+        message="notification renotify scheduled",
+        outcome="ok",
+        reason=safe_reason,
+        fields=fields,
     )
 
 
@@ -276,7 +373,7 @@ def emit_ack_recorded(
     """Record an inbox read or explicit ACK."""
 
     safe_action = action if action in {"read", "ack"} else "ack"
-    _LOGGER.emit(
+    _emit(
         "notification.ack.recorded",
         message="notification read/ack recorded",
         outcome="ok",
@@ -306,7 +403,7 @@ def emit_subscription_disabled(
         and not isinstance(status_code, bool)
     ):
         fields["status_code"] = status_code
-    _LOGGER.emit(
+    _emit(
         "notification.subscription.disabled",
         message="push subscription disabled",
         outcome="ok",
@@ -323,5 +420,6 @@ __all__ = [
     "emit_delivery_failed",
     "emit_delivery_finished",
     "emit_dnd_suppressed",
+    "emit_renotify_scheduled",
     "emit_subscription_disabled",
 ]

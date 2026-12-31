@@ -1,9 +1,11 @@
 """Service layer for server-side unified Provider sources, capability tests, slot recovery, and audit."""
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx2
@@ -17,6 +19,14 @@ from pda_api.decision_runtime import (
 )
 from pda_decision_providers.errors import DecisionError, DecisionErrorCode
 from pda_decision_providers.metrics import DecisionMetrics
+from pda_logging import (
+    AuditCoordinator,
+    AuditReconcileSummary,
+    AuditRecord,
+    InMemoryReceiptStore,
+    JsonlFileReceiptStore,
+    ReceiptStoreProtocol,
+)
 from pda_persistence.install_config import InstallProviderConfig
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
@@ -117,6 +127,130 @@ def _implemented_capabilities(item: ProviderView) -> list[AICapability]:
     ]
 
 
+def _provider_changed_fields(
+    existing: ProviderView,
+    updated: ProviderView,
+    *,
+    api_key: str | None,
+    clear_secret: bool,
+) -> list[str]:
+    """Return changed Provider field names only; never include values or secrets."""
+    changed: list[str] = []
+    if existing.endpoint != updated.endpoint:
+        changed.append("endpoint")
+    if existing.capabilities != updated.capabilities:
+        changed.append("capabilities")
+    if existing.capability_models != updated.capability_models:
+        changed.append("capability_models")
+    if existing.timeout_seconds != updated.timeout_seconds:
+        changed.append("timeout_seconds")
+    if existing.is_default != updated.is_default:
+        changed.append("is_default")
+    if existing.enabled != updated.enabled:
+        changed.append("enabled")
+    if existing.allow_fallback != updated.allow_fallback:
+        changed.append("allow_fallback")
+    if existing.fallback_order != updated.fallback_order:
+        changed.append("fallback_order")
+    if existing.capability.settings != updated.capability.settings:
+        changed.append("capability_settings")
+    if existing.usage_policy != updated.usage_policy:
+        changed.append("usage_policy")
+    if existing.speech_options != updated.speech_options:
+        changed.append("speech_options")
+    if existing.queue != updated.queue:
+        changed.append("queue")
+    if existing.decision_options != updated.decision_options:
+        changed.append("decision_options")
+    if api_key and api_key.strip():
+        changed.append("api_key")
+    if clear_secret:
+        changed.append("clear_secret")
+    return changed
+
+
+_SLOT_AUDIT_RECEIPTS_FILE = "slot_audit_receipts.jsonl"
+_AUDIT_WRITE_TIMEOUT_SECONDS = 10.0
+
+
+def _owner_id_from_actor_scope(actor_scope: str) -> UUID:
+    prefix = "owner:"
+    if not actor_scope.startswith(prefix):
+        raise ValueError("Unsupported provider audit actor scope")
+    return UUID(actor_scope[len(prefix) :])
+
+
+def _provider_id_from_object_ref(object_ref: str) -> UUID:
+    prefix = "provider:"
+    if not object_ref.startswith(prefix):
+        raise ValueError("Unsupported provider audit object reference")
+    return UUID(object_ref[len(prefix) :])
+
+
+def _provider_audit_event(record: AuditRecord) -> tuple[UUID, ProviderAuditEvent]:
+    owner_id = _owner_id_from_actor_scope(record.actor_scope)
+    provider_id = _provider_id_from_object_ref(record.object_ref)
+    metadata: dict[str, str | int | bool | None] = {}
+    for key, value in record.metadata.items():
+        if value is None or isinstance(value, (str, int, bool)):
+            metadata[key] = value
+        else:
+            metadata[key] = str(value)
+    trace_id = UUID(record.trace_id) if record.trace_id else uuid4()
+    return owner_id, ProviderAuditEvent(
+        event_id=UUID(record.event_id),
+        occurred_at=datetime.now(UTC),
+        actor_id=owner_id,
+        provider_id=provider_id,
+        action=record.action,
+        outcome=record.outcome,
+        trace_id=trace_id,
+        metadata=metadata,
+    )
+
+
+class _ProviderAuditStore:
+    """Synchronous ``AuditStoreProtocol`` adapter over the async provider repository.
+
+    ``AuditCoordinator`` is synchronous; the coordinator runs in a worker thread
+    while this adapter schedules the repository write back onto the running
+    event loop. The write is deduplicated by ``event_id`` so a replay after a
+    crash between the audit write and receipt bookkeeping cannot append a
+    duplicate row.
+    """
+
+    def __init__(
+        self,
+        repository: ProviderRepository,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        self._repository = repository
+        self._loop = loop
+
+    async def _write(self, record: AuditRecord) -> str:
+        owner_id, event = _provider_audit_event(record)
+        existing = await self._repository.list_audit(owner_id, limit=200)
+        if any(item.event_id == event.event_id for item in existing):
+            return record.event_id
+        await self._repository.append_audit(owner_id, event)
+        return record.event_id
+
+    def write_audit(
+        self,
+        record: AuditRecord,
+        *,
+        tx: Any = None,
+        dedup_key: str | None = None,
+    ) -> str:
+        del tx, dedup_key
+        future = asyncio.run_coroutine_threadsafe(self._write(record), self._loop)
+        try:
+            return future.result(timeout=_AUDIT_WRITE_TIMEOUT_SECONDS)
+        except Exception:
+            future.cancel()
+            raise
+
+
 class ProviderValidationError(ValueError):
     """Provider settings are incompatible with the selected adapter."""
 
@@ -158,6 +292,7 @@ class ProviderService:
         decision_runtime: DecisionProviderRuntime | None = None,
         validator: SafeDestinationValidator | None = None,
         allow_private_network: bool = False,
+        receipt_store: ReceiptStoreProtocol | None = None,
     ) -> None:
         self._repo = repository
         self._settings = settings
@@ -165,6 +300,31 @@ class ProviderService:
         self._decision_runtime = decision_runtime
         self._validator = validator
         self._allow_private_network = allow_private_network
+        self._receipt_store = receipt_store
+        self._slot_receipt_store: ReceiptStoreProtocol | None = None
+
+    def _slot_audit_receipt_store(self) -> ReceiptStoreProtocol:
+        if self._receipt_store is not None:
+            return self._receipt_store
+        if self._slot_receipt_store is not None:
+            return self._slot_receipt_store
+        slot_root = self._settings.slot_root
+        store: ReceiptStoreProtocol
+        if slot_root is not None:
+            try:
+                store = JsonlFileReceiptStore(slot_root / _SLOT_AUDIT_RECEIPTS_FILE)
+            except Exception:  # noqa: BLE001 - fallback to in-memory receipt store
+                store = InMemoryReceiptStore()
+        else:
+            store = InMemoryReceiptStore()
+        self._slot_receipt_store = store
+        return store
+
+    def _slot_audit_coordinator(self) -> AuditCoordinator:
+        return AuditCoordinator(
+            _ProviderAuditStore(self._repo, asyncio.get_running_loop()),
+            self._slot_audit_receipt_store(),
+        )
 
     def _decision_validator(self) -> tuple[SafeDestinationValidator, bool]:
         if self._validator is not None:
@@ -475,6 +635,15 @@ class ProviderService:
                 trace_id=trace_id,
                 metadata={
                     "policy_version": updated.policy_version,
+                    "previous_version": existing.policy_version,
+                    "changed_fields": ",".join(
+                        _provider_changed_fields(
+                            existing,
+                            updated,
+                            api_key=api_key,
+                            clear_secret=clear_secret,
+                        )
+                    ),
                     "supports_streaming": updated.capability.settings.supports_streaming,
                     "supports_usage_reporting": updated.capability.settings.supports_usage_reporting,
                     "capabilities": ",".join(updated.capabilities),
@@ -761,23 +930,30 @@ class ProviderService:
             )
         finally:
             store.close()
-        await self._repo.append_audit(
-            owner_id,
-            ProviderAuditEvent(
-                event_id=uuid4(),
-                occurred_at=datetime.now(UTC),
-                actor_id=owner_id,
-                provider_id=provider_id,
-                action="slot.operator_released",
-                outcome="succeeded",
-                trace_id=trace_id,
-                metadata={
-                    "request_id": str(request_id),
-                    "previous_epoch": expected_epoch,
-                    "new_epoch": released.owner_epoch,
-                    "reason": reason.strip()[:200],
-                },
-            ),
+        audit_record = AuditRecord(
+            event_id=str(uuid4()),
+            domain="provider",
+            action="slot.operator_released",
+            actor_scope=f"owner:{owner_id}",
+            object_ref=f"provider:{provider_id}",
+            outcome="succeeded",
+            trace_id=str(trace_id),
+            request_id=str(request_id),
+            metadata={
+                "request_id": str(request_id),
+                "previous_epoch": expected_epoch,
+                "new_epoch": released.owner_epoch,
+                "reason": reason.strip()[:200],
+            },
+        )
+        dedup_key = (
+            f"slot.operator_released:{provider_id}:{request_id}:{expected_epoch}"
+        )
+        coordinator = self._slot_audit_coordinator()
+        await asyncio.to_thread(
+            coordinator.record_cross_store,
+            audit_record,
+            dedup_key=dedup_key,
         )
         return SlotStatusView(
             provider_id=provider_id,
@@ -788,6 +964,11 @@ class ProviderService:
             started_at=released.started_at,
             updated_at=released.updated_at,
         )
+
+    async def reconcile_slot_audit_receipts(self) -> AuditReconcileSummary:
+        """Retry only pending slot-audit writes without re-running slot release."""
+        coordinator = self._slot_audit_coordinator()
+        return await asyncio.to_thread(coordinator.reconcile_receipts)
 
 
 async def _update_install_provider(

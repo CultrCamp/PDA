@@ -24,9 +24,11 @@ from pda_agent_runtime.llm_slot import (
     SLOT_ACQUIRE_EVENT,
     SLOT_CANCEL_CONFIRMED_EVENT,
     SLOT_CANCEL_REQUESTED_EVENT,
+    SLOT_CANCEL_RESULT_EVENT,
     SLOT_MARK_UNKNOWN_EVENT,
     SLOT_OPERATOR_RELEASE_EVENT,
     SLOT_RELEASE_EVENT,
+    SLOT_TERMINATION_CONFIRMED_EVENT,
     SLOT_WAIT_EVENT,
     LLMSlotStore,
 )
@@ -136,6 +138,8 @@ def _assert_slot_event(
     owner_epoch: int,
     trace_id: str,
     job_id: str,
+    previous_state: str | None = None,
+    new_state: str | None = None,
 ) -> None:
     assert event.event == event_name
     assert event.component == "gateway"
@@ -144,7 +148,15 @@ def _assert_slot_event(
     assert trace.get("trace_id") == trace_id
     assert trace.get("job_id") == job_id
     fields = event.fields
-    assert set(fields) == {"request_id", "owner_epoch", "reason", "duration_ms"}
+    assert set(fields) == {
+        "request_id",
+        "owner_epoch",
+        "reason",
+        "duration_ms",
+        "previous_state",
+        "new_state",
+        "occupancy_ms",
+    }
     assert fields["request_id"] == str(request_id)
     assert fields["owner_epoch"] == owner_epoch
     assert isinstance(fields["owner_epoch"], int)
@@ -154,6 +166,14 @@ def _assert_slot_event(
     assert isinstance(fields["duration_ms"], int)
     assert fields["duration_ms"] >= 0
     assert fields["duration_ms"] == event.duration_ms
+    assert fields["previous_state"] in {"idle", "active", "unknown"}
+    assert fields["new_state"] in {"idle", "active", "unknown"}
+    if previous_state is not None:
+        assert fields["previous_state"] == previous_state
+    if new_state is not None:
+        assert fields["new_state"] == new_state
+    assert isinstance(fields["occupancy_ms"], int)
+    assert fields["occupancy_ms"] >= 0
 
 
 def test_acquire_and_release_events_include_fields_and_trace(
@@ -193,8 +213,11 @@ def test_acquire_and_release_events_include_fields_and_trace(
             owner_epoch=1,
             trace_id="trace-gw-acquire",
             job_id="job-gw-acquire",
+            previous_state="idle",
+            new_state="active",
         )
         assert acquire.fields["reason"] == "slot_claimed"
+        assert acquire.fields["occupancy_ms"] == 0
         _assert_slot_event(
             release,
             event_name=SLOT_RELEASE_EVENT,
@@ -202,6 +225,8 @@ def test_acquire_and_release_events_include_fields_and_trace(
             owner_epoch=1,
             trace_id="trace-gw-acquire",
             job_id="job-gw-acquire",
+            previous_state="active",
+            new_state="idle",
         )
         assert release.fields["reason"] == "completed"
         assert gateway.slot_state().lifecycle_state == "idle"
@@ -245,6 +270,8 @@ def test_wait_event_records_slot_contention_and_trace(
             owner_epoch=1,
             trace_id="trace-gw-wait",
             job_id="job-gw-wait",
+            previous_state="active",
+            new_state="active",
         )
         assert wait.fields["reason"] == "slot_not_idle"
         assert slot_store.state().request_id == blocker.request_id
@@ -305,6 +332,7 @@ def test_timeout_mark_unknown_and_confirmed_termination_events(
             SLOT_ACQUIRE_EVENT,
             SLOT_MARK_UNKNOWN_EVENT,
             SLOT_CANCEL_CONFIRMED_EVENT,
+            SLOT_TERMINATION_CONFIRMED_EVENT,
             SLOT_RELEASE_EVENT,
         ]
         by_name = {event.event: event for event in gateway_events}
@@ -315,6 +343,8 @@ def test_timeout_mark_unknown_and_confirmed_termination_events(
             owner_epoch=1,
             trace_id="trace-gw-unknown",
             job_id="job-gw-unknown",
+            previous_state="active",
+            new_state="unknown",
         )
         assert by_name[SLOT_MARK_UNKNOWN_EVENT].fields["reason"] == "timeout"
         _assert_slot_event(
@@ -324,10 +354,26 @@ def test_timeout_mark_unknown_and_confirmed_termination_events(
             owner_epoch=1,
             trace_id="trace-gw-unknown",
             job_id="job-gw-unknown",
+            previous_state="unknown",
+            new_state="unknown",
         )
         assert (
             by_name[SLOT_CANCEL_CONFIRMED_EVENT].fields["reason"]
             == "remote_cancel_confirmed"
+        )
+        _assert_slot_event(
+            by_name[SLOT_TERMINATION_CONFIRMED_EVENT],
+            event_name=SLOT_TERMINATION_CONFIRMED_EVENT,
+            request_id=request.request_id,
+            owner_epoch=1,
+            trace_id="trace-gw-unknown",
+            job_id="job-gw-unknown",
+            previous_state="unknown",
+            new_state="unknown",
+        )
+        assert (
+            by_name[SLOT_TERMINATION_CONFIRMED_EVENT].fields["reason"]
+            == "termination_confirmed"
         )
         _assert_slot_event(
             by_name[SLOT_RELEASE_EVENT],
@@ -336,8 +382,14 @@ def test_timeout_mark_unknown_and_confirmed_termination_events(
             owner_epoch=1,
             trace_id="trace-gw-unknown",
             job_id="job-gw-unknown",
+            previous_state="unknown",
+            new_state="idle",
         )
         assert by_name[SLOT_RELEASE_EVENT].fields["reason"] == "termination_confirmed"
+        assert (
+            by_name[SLOT_RELEASE_EVENT].fields["occupancy_ms"]
+            >= by_name[SLOT_MARK_UNKNOWN_EVENT].fields["occupancy_ms"]
+        )
 
     asyncio.run(run())
 
@@ -374,6 +426,9 @@ def test_cancel_requested_is_distinct_from_cancel_confirmed(
                 requested = sink.find(event=SLOT_CANCEL_REQUESTED_EVENT)
                 assert len(requested) == 1
                 assert sink.find(event=SLOT_CANCEL_CONFIRMED_EVENT) == []
+                results = sink.find(event=SLOT_CANCEL_RESULT_EVENT)
+                assert len(results) == 1
+                assert results[0].outcome == "unconfirmed"
                 assert gateway.active_request_id == request.request_id
 
                 provider.cancel_confirmed = True
@@ -382,6 +437,12 @@ def test_cancel_requested_is_distinct_from_cancel_confirmed(
                     is CancelResult.CONFIRMED
                 )
                 assert len(sink.find(event=SLOT_CANCEL_REQUESTED_EVENT)) == 2
+                results = sink.find(event=SLOT_CANCEL_RESULT_EVENT)
+                assert len(results) == 2
+                assert [event.outcome for event in results] == [
+                    "unconfirmed",
+                    "confirmed",
+                ]
                 confirmed = sink.find(event=SLOT_CANCEL_CONFIRMED_EVENT)
                 assert len(confirmed) == 1
                 # Remote confirmation does not release the local slot by itself.
@@ -399,8 +460,21 @@ def test_cancel_requested_is_distinct_from_cancel_confirmed(
                 owner_epoch=1,
                 trace_id="trace-gw-cancel",
                 job_id="job-gw-cancel",
+                previous_state="active",
+                new_state="active",
             )
             assert event.fields["reason"] == "local_cancel_requested"
+        for event in sink.find(event=SLOT_CANCEL_RESULT_EVENT):
+            _assert_slot_event(
+                event,
+                event_name=SLOT_CANCEL_RESULT_EVENT,
+                request_id=request.request_id,
+                owner_epoch=1,
+                trace_id="trace-gw-cancel",
+                job_id="job-gw-cancel",
+                previous_state="active",
+                new_state="active",
+            )
         _assert_slot_event(
             confirmed[0],
             event_name=SLOT_CANCEL_CONFIRMED_EVENT,
@@ -408,6 +482,8 @@ def test_cancel_requested_is_distinct_from_cancel_confirmed(
             owner_epoch=1,
             trace_id="trace-gw-cancel",
             job_id="job-gw-cancel",
+            previous_state="active",
+            new_state="active",
         )
         assert confirmed[0].fields["reason"] == "remote_cancel_confirmed"
 
@@ -455,8 +531,15 @@ def test_operator_release_event_uses_safe_reason_and_trace(
             owner_epoch=1,
             trace_id="trace-gw-operator",
             job_id="job-gw-operator",
+            previous_state="unknown",
+            new_state="idle",
         )
         assert operator_events[0].fields["reason"] == "operator_release"
+        mark_event = sink.find(event=SLOT_MARK_UNKNOWN_EVENT)[0]
+        assert (
+            operator_events[0].fields["occupancy_ms"]
+            >= mark_event.fields["occupancy_ms"]
+        )
         captured = json.dumps(sink.dicts, ensure_ascii=False)
         assert raw_reason not in captured
         assert raw_reason not in stream.getvalue()
@@ -491,6 +574,8 @@ def test_inspect_process_death_emits_mark_unknown_with_trace(
         owner_epoch=1,
         trace_id="trace-gw-inspect",
         job_id="job-gw-inspect",
+        previous_state="active",
+        new_state="unknown",
     )
     assert mark_events[0].fields["reason"] == "owner_process_dead"
 

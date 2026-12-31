@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
+from pda_agent_runtime.main_agent import render_worker_turn_metrics
 from pda_api.auth import (
     CONNECTION_DB_RECHECK_SECONDS,
     CONNECTION_REPROOF_HTM,
@@ -38,8 +39,14 @@ from pda_api.frames import (
     install_frames,
 )
 from pda_api.knowledge import EmbeddingProviderResolver, install_knowledge
+from pda_api.logging_middleware import render_http_metrics
 from pda_api.provider_service import ProviderAPISettings, ProviderService
-from pda_api.realtime import owner_events_from, parse_last_event_id, sse_event_id
+from pda_api.realtime import (
+    StreamSessionTracker,
+    owner_events_from,
+    parse_last_event_id,
+    sse_event_id,
+)
 from pda_api.runtime_info import install_runtime_info
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_api.voice import VoiceSessionRegistry
@@ -58,6 +65,8 @@ from pda_emotion import (
     InMemoryEmotionStore,
     RelationshipState,
 )
+from pda_logging import emit
+from pda_logging.context import get_trace_dict
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import KnowledgeIndexingService
@@ -101,6 +110,11 @@ from pda_persistence.retention import (
 from pda_persistence.server_timezone import ServerTimezoneResolver
 from pda_providers.request_queues import render_request_queue_metrics
 from pda_scheduler import JobState
+from pda_security.audit_bridge import (
+    ConfigAuditBridge,
+    emit_audit_write_failed,
+    normalize_trace_id,
+)
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
 type ReadinessWorker = WorkerReadiness | Literal["unknown"]
@@ -109,6 +123,27 @@ type DependencyStatus = Literal["ok", "unavailable"]
 type WakeupStatus = Literal["ok", "unavailable", "unconfigured"]
 
 logger = logging.getLogger(__name__)
+
+_UNKNOWN_SLOT_REASONS: frozenset[str] = frozenset(
+    {
+        "timeout",
+        "stream_aborted",
+        "partial_failure",
+        "incomplete_stream",
+        "consumer_cancelled",
+        "provider_error",
+        "mismatched_event",
+        "unconfirmed_after_restart",
+        "owner_process_dead",
+        "unknown",
+    }
+)
+
+
+def _bounded_unknown_slot_reason(reason: str | None) -> str:
+    if isinstance(reason, str) and reason in _UNKNOWN_SLOT_REASONS:
+        return reason
+    return "unknown"
 
 
 class Liveness(TypedDict):
@@ -165,6 +200,7 @@ class OpsDiagnostics(BaseModel):
     jobs: JobCounts
     slots: list[SlotDiagnostics]
     scheduler: SchedulerJobCounts | None = None
+    unknown_slot_reasons: dict[str, int] | None = None
 
 
 class Error(BaseModel):
@@ -308,7 +344,12 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
                 f'pda_scheduler_jobs{{state="dead_letter"}} {scheduler.dead_letter}',
             ]
         )
-    return "\n".join(lines) + "\n"
+    return (
+        "\n".join(lines)
+        + "\n"
+        + render_http_metrics()
+        + render_worker_turn_metrics()
+    )
 
 
 def _accepts_keyword(function: Any, name: str) -> bool:
@@ -371,6 +412,27 @@ def _log_readiness_transition(
     if getattr(app.state, "readiness_log_key", None) == key:
         return
     app.state.readiness_log_key = key
+    outcome = "ok" if mode == "normal" else mode
+    fields: dict[str, Any] = {"mode": mode, "worker_state": worker_state}
+    if worker_status is not None:
+        fields["worker_status"] = worker_status
+    if heartbeat_age_seconds is not None:
+        fields["heartbeat_age_seconds"] = heartbeat_age_seconds
+    if redis_wakeup is not None:
+        fields["redis_wakeup"] = redis_wakeup
+    if unknown_slots:
+        fields["unknown_slots"] = list(unknown_slots)
+    emitted = emit(
+        "server",
+        "server.readiness",
+        level="info" if mode == "normal" else "warning",
+        message="",
+        outcome=outcome,
+        fields=fields,
+    )
+    if emitted:
+        return
+    # Fallback for embeddings/tests without an active pda_logging runtime.
     if mode == "normal":
         logger.info("server_ready mode=normal worker=%s", worker_state)
         return
@@ -699,6 +761,46 @@ def create_app(
             backup_delay_note=BACKUP_DELAY_NOTE,
         )
 
+    def config_audit_bridge(app_instance: FastAPI) -> ConfigAuditBridge:
+        bridge = getattr(app_instance.state, "config_audit_bridge", None)
+        if isinstance(bridge, ConfigAuditBridge):
+            return bridge
+        bridge = ConfigAuditBridge()
+        app_instance.state.config_audit_bridge = bridge
+        return bridge
+
+    def record_expression_config_audit(
+        request: Request,
+        owner_id: UUID,
+        *,
+        changed_fields: list[str],
+        outcome: str,
+        reason: str | None = None,
+    ) -> None:
+        try:
+            config_audit_bridge(request.app).record_change(
+                action="expression_setting_update",
+                actor_scope=f"owner:{owner_id}",
+                object_ref="config:expression",
+                changed_fields=changed_fields,
+                previous_version=None,
+                new_version=None,
+                outcome=outcome,
+                reason=reason,
+                trace_id=normalize_trace_id(
+                    getattr(request.state, "trace_id", None)
+                ),
+                request_id=normalize_trace_id(
+                    getattr(request.state, "request_id", None)
+                ),
+            )
+        except Exception:  # noqa: BLE001 - audit failure must not break settings
+            emit_audit_write_failed(
+                domain="config",
+                action="expression_setting_update",
+                denied=False,
+            )
+
     from pda_api.attachments import install_attachments
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
@@ -809,6 +911,14 @@ def create_app(
             redis_wakeup=redis_wakeup,
             unknown_slots=unknown_slots,
         )
+        unknown_reason_counts: dict[str, int] = {}
+        for slot in slots:
+            if slot.lifecycle_state != "unknown":
+                continue
+            reason = _bounded_unknown_slot_reason(slot.unknown_reason)
+            unknown_reason_counts[reason] = (
+                unknown_reason_counts.get(reason, 0) + 1
+            )
         return OpsDiagnostics(
             mode=mode,
             database="ok",
@@ -822,6 +932,7 @@ def create_app(
             jobs=JobCounts(**counts),
             slots=slots,
             scheduler=scheduler_counts,
+            unknown_slot_reasons=unknown_reason_counts or None,
         )
 
     Owner = Annotated[UUID, Depends(owner)]
@@ -974,8 +1085,27 @@ def create_app(
         owner_id: Owner,
     ) -> ExpressionSetting:
         service = emotion_service(request)
-        saved = await service.set_expression_intensity(
-            owner_id, body.expression_intensity
+        previous = await service.get_expression_intensity(owner_id)
+        try:
+            saved = await service.set_expression_intensity(
+                owner_id, body.expression_intensity
+            )
+        except Exception:
+            record_expression_config_audit(
+                request,
+                owner_id,
+                changed_fields=["expression_intensity"],
+                outcome="failed",
+                reason="unavailable",
+            )
+            raise
+        record_expression_config_audit(
+            request,
+            owner_id,
+            changed_fields=(
+                ["expression_intensity"] if saved != previous else []
+            ),
+            outcome="ok",
         )
         return ExpressionSetting(expression_intensity=saved)
 
@@ -1206,6 +1336,22 @@ def create_app(
             request.state.trace_id,
             attachment_ids=tuple(body.attachment_ids),
         )
+        queued_trace = dict(get_trace_dict() or {})
+        if "trace_id" not in queued_trace and getattr(
+            request.state, "trace_id", None
+        ) is not None:
+            queued_trace["trace_id"] = str(request.state.trace_id)
+        queued_trace.setdefault("turn_id", str(turn.id))
+        queued_trace.setdefault("job_id", str(turn.id))
+        emit(
+            "chat",
+            "chat.turn.queued",
+            level="info",
+            message="",
+            outcome="ok",
+            fields={"state": turn.state},
+            trace=queued_trace,
+        )
         speech_enabled = body.speech and body.mode == "normal"
         speech_output.start_turn(
             owner_id,
@@ -1300,8 +1446,12 @@ def create_app(
         initial_owner = await owner_events_from(store, owner_id, owner_cursor, 100)
         initial = merge_realtime_events(initial_chat, initial_owner)
 
+        content_policy = getattr(app.state, "content_policy", None)
+
         async def frames() -> AsyncIterator[str]:
             nonlocal chat_cursor, owner_cursor
+            tracker = StreamSessionTracker(content_policy=content_policy)
+            tracker.started()
             subscription = speech_output.hub.subscribe(owner_id)
             transient_hub = getattr(store, "transient_events", None)
             transient_subscription = (
@@ -1322,6 +1472,7 @@ def create_app(
                 # Revalidate the bound session and listen for revocation wake-ups.
                 while loop.time() < deadline:
                     if revocation_event is not None and revocation_event.is_set():
+                        tracker.cancelled(reason="revoked")
                         return
                     if binding is not None and auth_service is not None:
                         if (
@@ -1334,6 +1485,7 @@ def create_app(
                                 device_id=binding.device_id,
                                 owner_id=binding.owner_id,
                             ):
+                                tracker.cancelled(reason="revoked")
                                 return
                     else:
                         try:
@@ -1341,8 +1493,10 @@ def create_app(
                                 request, revalidate=True
                             )
                         except HTTPException, AuthUnavailable:
+                            tracker.cancelled(reason="unauthenticated")
                             return
                         if authenticated_owner != owner_id:
+                            tracker.cancelled(reason="unauthenticated")
                             return
                     had_events = bool(batch)
                     for event in batch:
@@ -1390,13 +1544,24 @@ def create_app(
                         )
                         batch = merge_realtime_events(chat_batch, owner_batch)
                     except ChatUnavailable:
+                        tracker.failed(reason="unavailable")
                         return
+            except asyncio.CancelledError:
+                tracker.cancelled(reason="client_cancelled")
+                raise
+            except GeneratorExit:
+                tracker.cancelled(reason="client_cancelled")
+                raise
+            except Exception as exc:
+                tracker.failed(error=exc)
+                raise
             finally:
                 if registration is not None:
                     registration.unregister()
                 speech_output.hub.unsubscribe(owner_id, subscription)
                 if transient_hub is not None and transient_subscription is not None:
                     transient_hub.unsubscribe(owner_id, transient_subscription)
+                tracker.finish()
 
         return StreamingResponse(
             frames(),
@@ -1410,8 +1575,13 @@ def create_app(
         after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
         owner_after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
     ) -> None:
+        tracker = StreamSessionTracker(
+            content_policy=getattr(app.state, "content_policy", None)
+        )
+        tracker.started()
         auth = getattr(app.state, "auth", None)
         if auth is None:
+            tracker.failed(reason="unavailable")
             await socket.close(code=1008)
             return
         owner_id: UUID | None = None
@@ -1449,6 +1619,7 @@ def create_app(
             while True:
                 now_mono = loop.time()
                 if revocation_event is not None and revocation_event.is_set():
+                    tracker.cancelled(reason="revoked")
                     await socket.close(code=1008)
                     return
                 if (
@@ -1456,6 +1627,7 @@ def create_app(
                     and reproof_deadline is not None
                     and now_mono >= reproof_deadline
                 ):
+                    tracker.cancelled(reason="reproof_timeout")
                     await socket.close(code=1008)
                     return
                 if now_mono - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
@@ -1465,6 +1637,7 @@ def create_app(
                         device_id=binding.device_id,
                         owner_id=binding.owner_id,
                     ):
+                        tracker.cancelled(reason="revoked")
                         await socket.close(code=1008)
                         return
                 if (
@@ -1480,6 +1653,7 @@ def create_app(
                             binding.session_id, binding.device_id
                         )
                     except HTTPException, AuthUnavailable:
+                        tracker.failed(reason="unavailable")
                         await socket.close(code=1008)
                         return
                     reproof_challenge = challenge
@@ -1491,6 +1665,7 @@ def create_app(
                     try:
                         message = receive.result()
                     except WebSocketDisconnect:
+                        tracker.cancelled(reason="client_cancelled")
                         return
                     except RuntimeError, ValueError:
                         message = None
@@ -1513,12 +1688,14 @@ def create_app(
                             except HTTPException, AuthUnavailable:
                                 verified = False
                             if not verified:
+                                tracker.cancelled(reason="reproof_failed")
                                 await socket.close(code=1008)
                                 return
                             reproof_challenge = None
                             reproof_deadline = None
                             last_reproof = loop.time()
                         else:
+                            tracker.cancelled(reason="reproof_failed")
                             await socket.close(code=1008)
                             return
                 store = getattr(app.state, "chat", None)
@@ -1556,10 +1733,18 @@ def create_app(
                 if len(batch) < 100:
                     await subscription.wait(0.25)
         except HTTPException, AuthUnavailable, ChatUnavailable, ChatMissing:
+            tracker.failed(reason="unavailable")
             with suppress(WebSocketDisconnect, RuntimeError):
                 await socket.close(code=1008)
         except WebSocketDisconnect:
+            tracker.cancelled(reason="client_cancelled")
             return
+        except asyncio.CancelledError:
+            tracker.cancelled(reason="client_cancelled")
+            raise
+        except Exception as exc:
+            tracker.failed(error=exc)
+            raise
         finally:
             if receive is not None:
                 if not receive.done():
@@ -1575,6 +1760,7 @@ def create_app(
                 and transient_subscription is not None
             ):
                 transient_hub.unsubscribe(owner_id, transient_subscription)
+            tracker.finish()
 
     from pda_api.voice import install_voice
 

@@ -64,6 +64,7 @@ from pda_speech import (
     manifest_from_capabilities,
 )
 from pda_speech.capabilities import CapabilityManifest
+from pda_speech.instrumentation import emit_expression_loss
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +198,45 @@ def append_warnings(report: LossReport, warnings: Iterable[str]) -> LossReport:
         if warning not in merged:
             merged.append(warning)
     return report.model_copy(update={"warnings": tuple(merged)})
+
+
+_REQUIRED_FEATURE_PREFIX = "required_feature_unsatisfied:"
+
+
+def _required_feature_failure(warnings: Iterable[str]) -> str | None:
+    for warning in warnings:
+        if isinstance(warning, str) and warning.startswith(_REQUIRED_FEATURE_PREFIX):
+            return warning
+    return None
+
+
+def _loss_counts(loss: LossReport) -> dict[str, int]:
+    counts = {"applied": 0, "approximate": 0, "omitted": 0}
+    for status in loss.features.values():
+        if status in counts:
+            counts[status] += 1
+    return counts
+
+
+def _resolution_loss(
+    resolution: ResolutionResult,
+    phrase: SpeechPhrase,
+    snapshot: UtteranceSnapshot,
+) -> LossReport | None:
+    """Merge the first available compilation with plan/snapshot/resolution warnings."""
+
+    for evaluation in resolution.bindings:
+        compilation = evaluation.compilation
+        if compilation is None:
+            continue
+        loss = append_warnings(
+            compilation.losses,
+            phrase.plan.warnings if phrase.plan is not None else (),
+        )
+        loss = append_warnings(loss, snapshot.warnings)
+        loss = append_warnings(loss, resolution.warnings)
+        return loss
+    return None
 
 
 def _request_style(compiled: CompiledSpeech) -> str | None:
@@ -737,11 +777,13 @@ def _voice_plan_payload(
     compilation: CompilationResult,
     manifest: CapabilityManifest | None,
     sample_rate: int,
+    resolution_warnings: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     assert phrase.plan is not None
     ir = phrase.plan.ir
     loss = append_warnings(compilation.losses, phrase.plan.warnings)
     loss = append_warnings(loss, snapshot.warnings)
+    loss = append_warnings(loss, resolution_warnings)
     warnings = sanitize_loss_warnings(loss.warnings, ir)
     ir_segment = next(
         (
@@ -838,7 +880,9 @@ def _initial_failure_code(
     snapshot: UtteranceSnapshot,
     resolution: ResolutionResult,
 ) -> str:
-    del resolution
+    required = _required_feature_failure(resolution.warnings)
+    if required is not None:
+        return required
     for code in snapshot.resolution_codes:
         if code:
             return code
@@ -872,6 +916,26 @@ class PhraseSynthesizer:
         last_code: str | None = None
         audio_state = {"emitted": False}
 
+        def emit_loss(
+            resolution: ResolutionResult,
+            *,
+            required_feature_failed: str | None = None,
+            fallback_reason: str | None = None,
+        ) -> None:
+            loss = _resolution_loss(resolution, phrase, snapshot)
+            counts = (
+                _loss_counts(loss)
+                if loss is not None
+                else {"applied": 0, "approximate": 0, "omitted": 0}
+            )
+            emit_expression_loss(
+                applied=counts["applied"],
+                approximate=counts["approximate"],
+                omitted=counts["omitted"],
+                required_feature_failed=required_feature_failed,
+                fallback_reason=fallback_reason,
+            )
+
         while True:
             resolution = resolver.resolve(
                 ir,
@@ -884,7 +948,13 @@ class PhraseSynthesizer:
             selected_index = resolution.selected_index
             compilation = resolution.compilation
             if selected is None or selected_index is None or compilation is None:
+                required_failed = _required_feature_failure(resolution.warnings)
                 final_code = last_code or _initial_failure_code(snapshot, resolution)
+                emit_loss(
+                    resolution,
+                    required_feature_failed=required_failed,
+                    fallback_reason=resolution.text_fallback_reason or final_code,
+                )
                 await emit_failure(final_code)
                 if final_code == "audio_limit" and not audio_state["emitted"]:
                     return "limited"
@@ -928,6 +998,7 @@ class PhraseSynthesizer:
                     binding_index=selected_index,
                     compilation=compilation,
                     manifest=manifest,
+                    resolution_warnings=resolution.warnings,
                     emit_plan=emit_plan,
                     emit_chunk=emit_chunk,
                     authorize=authorize,
@@ -939,6 +1010,7 @@ class PhraseSynthesizer:
             except Exception as exc:  # noqa: BLE001 - provider failures fall back.
                 code = error_code(exc)
                 if audio_state["emitted"]:
+                    emit_loss(resolution, fallback_reason=code)
                     await emit_failure(code)
                     return "failed"
                 last_code = code
@@ -954,6 +1026,7 @@ class PhraseSynthesizer:
                 continue
             if result == "cancelled":
                 return "cancelled"
+            emit_loss(resolution)
             return "ok"
 
     async def _synthesize_binding(
@@ -966,6 +1039,7 @@ class PhraseSynthesizer:
         binding_index: int,
         compilation: CompilationResult,
         manifest: CapabilityManifest | None,
+        resolution_warnings: tuple[str, ...] = (),
         emit_plan: Callable[[dict[str, Any]], Awaitable[None]],
         emit_chunk: Callable[[dict[str, Any]], Awaitable[None]],
         authorize: Callable[[], Awaitable[None]] | None,
@@ -1025,13 +1099,19 @@ class PhraseSynthesizer:
             compilation=compilation,
             manifest=manifest,
             sample_rate=capabilities.sample_rate,
+            resolution_warnings=resolution_warnings,
         )
         max_audio_bytes = capabilities.sample_rate * 2 * 60
         emitted = 0
         plan_emitted = False
         provider = cast(TTSProvider, target.provider)
         estimated_audio_duration_ms = int(plan_payload["plan"]["duration_ms"])
-        tracker = TTSRequestTracker(audio_duration_ms=estimated_audio_duration_ms)
+        tracker = TTSRequestTracker(
+            audio_duration_ms=estimated_audio_duration_ms,
+            provider=target.adapter_type,
+            model=target.model or binding.model_id or None,
+            config_version=snapshot.profile.version,
+        )
         tracker.started()
 
         def actual_audio_duration_ms() -> int:

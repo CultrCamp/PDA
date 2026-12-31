@@ -60,6 +60,7 @@ from pda_persistence.schema import (
     worker_heartbeat,
 )
 from pda_persistence.settings import ChatCipher
+from pda_security.audit_bridge import diff_config_field_names
 
 # Each encrypted field binds its own context so ciphertexts cannot be swapped.
 _ENDPOINT_CONTEXT = b"push-subscription:endpoint"
@@ -1112,6 +1113,28 @@ class PostgresNotificationStore:
 
     # --- Notification channels, routing, allowlist, tasks, audit (#21) ---
 
+    @staticmethod
+    def _audit_metadata(
+        *,
+        changed_fields: list[str],
+        previous_version: int,
+        actor_scope: str | None,
+        trace_id: str | None,
+        enrich: bool,
+    ) -> dict[str, object]:
+        if not enrich:
+            return {}
+        metadata: dict[str, object] = {
+            "changed_fields": sorted(set(changed_fields)),
+            "previous_version": previous_version,
+            "outcome": "ok",
+        }
+        if actor_scope is not None:
+            metadata["actor_scope"] = actor_scope
+        if trace_id is not None:
+            metadata["trace_id"] = trace_id
+        return metadata
+
     async def save_channel(
         self,
         owner_id: UUID,
@@ -1122,11 +1145,14 @@ class PostgresNotificationStore:
         secret: str | None = None,
         expected_version: int | None = None,
         clear_secret: bool = False,
+        actor_scope: str | None = None,
+        trace_id: str | None = None,
     ) -> NotificationChannelRecord:
         expected_config = _CHANNEL_CONFIG_MODELS[kind]
         if not isinstance(config, expected_config):
             raise ValueError("channel config does not match kind")  # noqa: TRY004
         config_payload = config.model_dump(mode="json")
+        enrich_audit = actor_scope is not None or trace_id is not None
         async with self._connection() as session, session.begin():
             row = (
                 (
@@ -1175,18 +1201,34 @@ class PostgresNotificationStore:
                 )
                 if inserted is not None:
                     created = self._channel_from_row(inserted)
+                    created_fields = diff_config_field_names(
+                        {},
+                        {"enabled": created.enabled, **config_payload},
+                    )
+                    if created.has_secret:
+                        created_fields = sorted({*created_fields, "secret"})
+                    audit_record = {
+                        "schema_version": "1",
+                        "kind": kind,
+                        "enabled": created.enabled,
+                        "has_secret": created.has_secret,
+                        "allow_private_network": config.allow_private_network,
+                        "version": created.version,
+                    }
+                    audit_record.update(
+                        self._audit_metadata(
+                            changed_fields=created_fields,
+                            previous_version=0,
+                            actor_scope=actor_scope,
+                            trace_id=trace_id,
+                            enrich=enrich_audit,
+                        )
+                    )
                     await self._insert_audit_locked(
                         session,
                         owner_id,
                         "channel.updated",
-                        {
-                            "schema_version": "1",
-                            "kind": kind,
-                            "enabled": created.enabled,
-                            "has_secret": created.has_secret,
-                            "allow_private_network": config.allow_private_network,
-                            "version": created.version,
-                        },
+                        audit_record,
                         now,
                     )
                     return created
@@ -1241,18 +1283,39 @@ class PostgresNotificationStore:
                 .one()
             )
             record = self._channel_from_row(updated)
+            previous_config = _json_value(row["config"])
+            previous_payload: dict[str, object] = {"enabled": bool(row["enabled"])}
+            if isinstance(previous_config, dict):
+                previous_payload.update(previous_config)
+            current_payload = {"enabled": record.enabled, **config_payload}
+            updated_fields = diff_config_field_names(
+                previous_payload,
+                current_payload,
+            )
+            if clear_secret or secret is not None:
+                updated_fields = sorted({*updated_fields, "secret"})
+            audit_record = {
+                "schema_version": "1",
+                "kind": kind,
+                "enabled": record.enabled,
+                "has_secret": record.has_secret,
+                "allow_private_network": config.allow_private_network,
+                "version": record.version,
+            }
+            audit_record.update(
+                self._audit_metadata(
+                    changed_fields=updated_fields,
+                    previous_version=current_version,
+                    actor_scope=actor_scope,
+                    trace_id=trace_id,
+                    enrich=enrich_audit,
+                )
+            )
             await self._insert_audit_locked(
                 session,
                 owner_id,
                 "channel.updated",
-                {
-                    "schema_version": "1",
-                    "kind": kind,
-                    "enabled": record.enabled,
-                    "has_secret": record.has_secret,
-                    "allow_private_network": config.allow_private_network,
-                    "version": record.version,
-                },
+                audit_record,
                 now,
             )
             return record
@@ -1383,12 +1446,15 @@ class PostgresNotificationStore:
         *,
         expected_version: int,
         now: datetime,
+        actor_scope: str | None = None,
+        trace_id: str | None = None,
     ) -> tuple[NotificationRouting, int]:
         payload = routing.model_dump(mode="json")
+        enrich_audit = actor_scope is not None or trace_id is not None
         async with self._connection() as session, session.begin():
             row = (
                 await session.execute(
-                    select(settings.c.version)
+                    select(settings.c.version, settings.c.value)
                     .where(
                         settings.c.scope == _SETTINGS_SCOPE,
                         settings.c.key == _ROUTING_KEY,
@@ -1397,9 +1463,25 @@ class PostgresNotificationStore:
                 )
             ).first()
             current = 0 if row is None else int(row[0])
+            previous_raw = None if row is None else _json_value(row[1])
+            previous_payload = previous_raw if isinstance(previous_raw, dict) else None
+            changed_fields = diff_config_field_names(previous_payload, payload)
             if current != expected_version:
                 raise NotificationChannelConflict("notification_channel_conflict")
             next_version = current + 1
+            audit_record: dict[str, object] = {
+                "schema_version": "1",
+                "version": next_version,
+            }
+            audit_record.update(
+                self._audit_metadata(
+                    changed_fields=changed_fields,
+                    previous_version=current,
+                    actor_scope=actor_scope,
+                    trace_id=trace_id,
+                    enrich=enrich_audit,
+                )
+            )
             if row is None:
                 inserted = (
                     await session.execute(
@@ -1422,7 +1504,7 @@ class PostgresNotificationStore:
                     session,
                     owner_id,
                     "routing.updated",
-                    {"schema_version": "1", "version": next_version},
+                    audit_record,
                     now,
                 )
                 return routing, next_version
@@ -1444,7 +1526,7 @@ class PostgresNotificationStore:
                 session,
                 owner_id,
                 "routing.updated",
-                {"schema_version": "1", "version": next_version},
+                audit_record,
                 now,
             )
         return routing, next_version

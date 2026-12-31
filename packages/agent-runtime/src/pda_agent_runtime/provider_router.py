@@ -100,6 +100,12 @@ def _safe_reason(reason: str | None, *, default: str = "operation_failed") -> st
     return default
 
 
+def _safe_request_id(value: object) -> str:
+    if isinstance(value, UUID):
+        return str(value)
+    return ""
+
+
 def _resolve_request_kind(explicit: str | None, request: LLMRequest) -> str:
     raw: object = explicit
     if raw is None:
@@ -141,20 +147,28 @@ class _LLMRequestMetrics:
     def __init__(
         self,
         *,
+        request_id: UUID | None,
         provider_key: str,
         model: str,
         attempt: int,
         retry_index: int,
         request_kind: str,
         fallback_used: bool,
+        fallback_reason: str | None,
         started: float,
     ) -> None:
+        self._request_id = _safe_request_id(request_id)
         self._provider_key = _safe_identifier(provider_key, _PROVIDER_KEY_RE)
         self._model = _safe_identifier(model, _MODEL_RE)
         self._attempt = attempt
         self._retry_index = retry_index
         self._request_kind = request_kind
         self._fallback_used = fallback_used
+        self._fallback_reason = (
+            _safe_reason(fallback_reason, default="unknown")
+            if fallback_reason is not None
+            else None
+        )
         self._started = started
         self._ttft_ms: int | None = None
         self._first_visible_ms: int | None = None
@@ -174,6 +188,7 @@ class _LLMRequestMetrics:
         reason: str | None,
     ) -> dict[str, Any]:
         return {
+            "request_id": self._request_id,
             "provider_key": self._provider_key,
             "model": self._model,
             "attempt": self._attempt,
@@ -187,6 +202,7 @@ class _LLMRequestMetrics:
             "reasoning_tokens": reasoning_tokens,
             "request_kind": self._request_kind,
             "fallback_used": self._fallback_used,
+            "fallback_reason": self._fallback_reason,
             "reason": reason,
         }
 
@@ -599,6 +615,7 @@ class PolicyLLMRouter:
         prompt_est = sum(_estimate_tokens(m.text) for m in request.messages)
         resolved_request_kind = _resolve_request_kind(request_kind, request)
         attempt = 0
+        fallback_reason: str | None = None
 
         for index, route in enumerate(candidates):
             routed_request = (
@@ -620,12 +637,14 @@ class PolicyLLMRouter:
             except LLMQuotaExceeded as exc:
                 attempt += 1
                 quota_metrics = _LLMRequestMetrics(
+                    request_id=request.request_id,
                     provider_key=route.provider_key,
                     model=routed_request.model,
                     attempt=attempt,
                     retry_index=0,
                     request_kind=resolved_request_kind,
                     fallback_used=index > 0,
+                    fallback_reason=fallback_reason if index > 0 else None,
                     started=time.monotonic(),
                 )
                 quota_metrics.emit_started()
@@ -647,6 +666,7 @@ class PolicyLLMRouter:
                 )
                 last_error = exc
                 if index + 1 < len(candidates):
+                    fallback_reason = "quota_exceeded"
                     continue
                 raise
 
@@ -655,12 +675,14 @@ class PolicyLLMRouter:
                 started = time.monotonic()
                 attempt += 1
                 metrics = _LLMRequestMetrics(
+                    request_id=request.request_id,
                     provider_key=route.provider_key,
                     model=routed_request.model,
                     attempt=attempt,
                     retry_index=retry_index,
                     request_kind=resolved_request_kind,
                     fallback_used=index > 0,
+                    fallback_reason=fallback_reason if index > 0 else None,
                     started=started,
                 )
                 metrics.emit_started()
@@ -773,6 +795,7 @@ class PolicyLLMRouter:
                                 await self._sleep(delay)
                             continue
                     if index + 1 < len(candidates):
+                        fallback_reason = err_code
                         break
                     raise
                 except (
@@ -802,6 +825,7 @@ class PolicyLLMRouter:
                     )
                     last_error = exc
                     if not received_chunks and index + 1 < len(candidates):
+                        fallback_reason = err_code
                         break
                     raise
                 except (LLMTimeout, LLMRequestCancelled, LLMProviderError) as exc:

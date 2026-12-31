@@ -24,6 +24,7 @@ from pda_logging.redaction import SAFE_ERROR_CODES, classify_exception
 from pda_logging.timing import Clock, elapsed_ms
 
 __all__ = [
+    "SPEECH_EXPRESSION_LOSS",
     "SPEECH_LOG_COMPONENT",
     "STT_REQUEST_FAILED",
     "STT_REQUEST_FINISHED",
@@ -40,6 +41,7 @@ __all__ = [
     "VoiceTurnOutcome",
     "VoiceTurnTracker",
     "compute_rtf",
+    "emit_expression_loss",
     "emit_stt_failed",
     "emit_stt_finished",
     "emit_stt_started",
@@ -62,6 +64,8 @@ TTS_REQUEST_STARTED = "tts.request.started"
 TTS_REQUEST_FIRST_AUDIO = "tts.request.first_audio"
 TTS_REQUEST_FINISHED = "tts.request.finished"
 TTS_REQUEST_FAILED = "tts.request.failed"
+
+SPEECH_EXPRESSION_LOSS = "speech.expression.loss"
 
 VOICE_TURN_SUMMARY = "voice.turn.summary"
 
@@ -86,8 +90,71 @@ _SPEECH_REASON_CODES: frozenset[str] = SAFE_ERROR_CODES | frozenset(
         "response_too_large",
         "provider_unavailable",
         "compile_failed",
+        "tts_unavailable",
+        "no_bindings",
+        "all_bindings_failed",
+        "no_eligible_binding",
+        "profile_version_mismatch",
     }
 )
+
+_REQUIRED_FEATURE_PREFIX = "required_feature_unsatisfied:"
+_REQUIRED_FEATURE_NAMES: frozenset[str] = frozenset(
+    {
+        "language",
+        "rate",
+        "pitch",
+        "volume",
+        "breathiness",
+        "pause",
+        "vocalization",
+        "emotion",
+        "emotion_intensity",
+        "style",
+        "segment_emotion",
+    }
+)
+_IDENTIFIER_MAX_LENGTH = 128
+_IDENTIFIER_CHARS: frozenset[str] = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/+@-"
+)
+
+
+def _safe_identifier(value: object) -> str | None:
+    """Bound provider/model identifiers to a safe ASCII charset and length."""
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > _IDENTIFIER_MAX_LENGTH:
+        return None
+    if any(char not in _IDENTIFIER_CHARS for char in text):
+        return None
+    return text
+
+
+def _safe_config_version(value: object) -> int | str | None:
+    """Accept a non-negative version number or a bounded identifier only."""
+
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    return _safe_identifier(value)
+
+
+def _safe_required_feature_code(value: object) -> str | None:
+    """Accept only the allow-listed ``required_feature_unsatisfied:<feature>`` code."""
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text.startswith(_REQUIRED_FEATURE_PREFIX):
+        return None
+    feature = text[len(_REQUIRED_FEATURE_PREFIX) :]
+    if feature not in _REQUIRED_FEATURE_NAMES:
+        return None
+    return text
 
 
 class VoiceTurnOutcome(StrEnum):
@@ -295,6 +362,9 @@ def _safe_reason(reason: str | None, *, default: str | None = None) -> str | Non
         return "operation_failed"
     if reason in _SPEECH_REASON_CODES:
         return reason
+    required = _safe_required_feature_code(reason)
+    if required is not None:
+        return required
     return "operation_failed"
 
 
@@ -341,6 +411,9 @@ def _stt_fields(
     chunk_count: int,
     byte_count: int,
     reason: str | None,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
 ) -> dict[str, Any]:
     return {
         "duration_ms": duration_ms,
@@ -349,6 +422,9 @@ def _stt_fields(
         "chunk_count": _coerce_non_negative_int(chunk_count),
         "bytes": _coerce_non_negative_int(byte_count),
         "reason": reason,
+        "provider": _safe_identifier(provider),
+        "model": _safe_identifier(model),
+        "config_version": _safe_config_version(config_version),
     }
 
 
@@ -360,6 +436,9 @@ def _tts_fields(
     chunk_count: int,
     byte_count: int,
     reason: str | None,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
 ) -> dict[str, Any]:
     return {
         "ttfa_ms": ttfa_ms,
@@ -369,6 +448,9 @@ def _tts_fields(
         "chunk_count": _coerce_non_negative_int(chunk_count),
         "bytes": _coerce_non_negative_int(byte_count),
         "reason": reason,
+        "provider": _safe_identifier(provider),
+        "model": _safe_identifier(model),
+        "config_version": _safe_config_version(config_version),
     }
 
 
@@ -377,6 +459,9 @@ def emit_stt_started(
     audio_duration_ms: int | None = None,
     chunk_count: int = 0,
     byte_count: int = 0,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``stt.request.started`` for one transcription request."""
@@ -396,6 +481,9 @@ def emit_stt_started(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=None,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -407,6 +495,9 @@ def emit_stt_finished(
     audio_duration_ms: int | None = None,
     chunk_count: int = 0,
     byte_count: int = 0,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``stt.request.finished`` with monotonic duration and RTF."""
@@ -427,6 +518,9 @@ def emit_stt_finished(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=None,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -440,6 +534,9 @@ def emit_stt_failed(
     byte_count: int = 0,
     error: BaseException | None = None,
     reason: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``stt.request.failed`` with a safe reason code only."""
@@ -461,6 +558,9 @@ def emit_stt_failed(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=safe_reason,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -469,6 +569,9 @@ def emit_stt_failed(
 def emit_tts_started(
     *,
     audio_duration_ms: int | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``tts.request.started`` for one synthesis request."""
@@ -489,6 +592,9 @@ def emit_tts_started(
             chunk_count=0,
             byte_count=0,
             reason=None,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -500,6 +606,9 @@ def emit_tts_first_audio(
     audio_duration_ms: int | None = None,
     chunk_count: int = 1,
     byte_count: int = 0,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``tts.request.first_audio`` with monotonic TTFA."""
@@ -521,6 +630,9 @@ def emit_tts_first_audio(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=None,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -533,6 +645,9 @@ def emit_tts_finished(
     audio_duration_ms: int | None = None,
     chunk_count: int = 0,
     byte_count: int = 0,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``tts.request.finished`` with TTFA, monotonic duration and RTF."""
@@ -555,6 +670,9 @@ def emit_tts_finished(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=None,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
         trace=trace,
     )
@@ -569,6 +687,9 @@ def emit_tts_failed(
     byte_count: int = 0,
     error: BaseException | None = None,
     reason: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    config_version: int | str | None = None,
     trace: TraceLike = None,
 ) -> bool:
     """Emit ``tts.request.failed`` with a safe reason code only."""
@@ -592,7 +713,49 @@ def emit_tts_failed(
             chunk_count=chunk_count,
             byte_count=byte_count,
             reason=safe_reason,
+            provider=provider,
+            model=model,
+            config_version=config_version,
         ),
+        trace=trace,
+    )
+
+
+def emit_expression_loss(
+    *,
+    applied: int = 0,
+    approximate: int = 0,
+    omitted: int = 0,
+    required_feature_failed: str | None = None,
+    fallback_reason: str | None = None,
+    trace: TraceLike = None,
+) -> bool:
+    """Emit ``speech.expression.loss`` with bounded counts and safe codes only."""
+
+    required = _safe_required_feature_code(required_feature_failed)
+    fallback = _safe_reason(fallback_reason, default=None)
+    if required is not None:
+        outcome = "failed"
+    elif fallback is not None:
+        outcome = "fallback"
+    else:
+        outcome = "ok"
+    level = LogLevel.INFO if outcome == "ok" else LogLevel.WARNING
+    return emit(
+        SPEECH_LOG_COMPONENT,
+        SPEECH_EXPRESSION_LOSS,
+        level=level,
+        message="speech expression loss",
+        outcome=outcome,
+        reason=required or fallback,
+        duration_ms=None,
+        fields={
+            "applied": _coerce_non_negative_int(applied),
+            "approximate": _coerce_non_negative_int(approximate),
+            "omitted": _coerce_non_negative_int(omitted),
+            "required_feature_failed": required,
+            "fallback_reason": fallback,
+        },
         trace=trace,
     )
 
@@ -610,6 +773,9 @@ class STTRequestTracker:
         audio_duration_ms: int | None = None,
         chunk_count: int = 0,
         byte_count: int = 0,
+        provider: str | None = None,
+        model: str | None = None,
+        config_version: int | str | None = None,
         clock: Clock = time.monotonic,
         trace: TraceLike = None,
     ) -> None:
@@ -618,6 +784,9 @@ class STTRequestTracker:
         self._audio_duration_ms = _coerce_audio_duration_ms(audio_duration_ms)
         self._chunk_count = _coerce_non_negative_int(chunk_count)
         self._byte_count = _coerce_non_negative_int(byte_count)
+        self._provider = _safe_identifier(provider)
+        self._model = _safe_identifier(model)
+        self._config_version = _safe_config_version(config_version)
         self._trace = trace
         self._started = False
         self._terminal = False
@@ -638,6 +807,19 @@ class STTRequestTracker:
     def audio_duration_ms(self) -> int | None:
         return self._audio_duration_ms
 
+    def set_identifiers(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        config_version: int | str | None = None,
+    ) -> None:
+        """Attach allow-listed provider identifiers resolved after start."""
+
+        self._provider = _safe_identifier(provider)
+        self._model = _safe_identifier(model)
+        self._config_version = _safe_config_version(config_version)
+
     def started(self) -> bool:
         if self._started or self._terminal:
             return False
@@ -646,6 +828,9 @@ class STTRequestTracker:
             audio_duration_ms=self._audio_duration_ms,
             chunk_count=self._chunk_count,
             byte_count=self._byte_count,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -677,6 +862,9 @@ class STTRequestTracker:
             audio_duration_ms=self._audio_duration_ms,
             chunk_count=self._chunk_count,
             byte_count=self._byte_count,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -699,6 +887,9 @@ class STTRequestTracker:
             byte_count=self._byte_count,
             error=error,
             reason=reason,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -715,12 +906,18 @@ class TTSRequestTracker:
         self,
         *,
         audio_duration_ms: int | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        config_version: int | str | None = None,
         clock: Clock = time.monotonic,
         trace: TraceLike = None,
     ) -> None:
         self._clock = clock
         self._started_at = clock()
         self._audio_duration_ms = _coerce_audio_duration_ms(audio_duration_ms)
+        self._provider = _safe_identifier(provider)
+        self._model = _safe_identifier(model)
+        self._config_version = _safe_config_version(config_version)
         self._trace = trace
         self._chunk_count = 0
         self._byte_count = 0
@@ -728,6 +925,19 @@ class TTSRequestTracker:
         self._ttfa_ms: int | None = None
         self._started = False
         self._terminal = False
+
+    def set_identifiers(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        config_version: int | str | None = None,
+    ) -> None:
+        """Attach allow-listed provider identifiers resolved after start."""
+
+        self._provider = _safe_identifier(provider)
+        self._model = _safe_identifier(model)
+        self._config_version = _safe_config_version(config_version)
 
     @property
     def elapsed_ms(self) -> int:
@@ -760,6 +970,9 @@ class TTSRequestTracker:
         self._started = True
         return emit_tts_started(
             audio_duration_ms=self._audio_duration_ms,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -776,6 +989,9 @@ class TTSRequestTracker:
             audio_duration_ms=self._audio_duration_ms,
             chunk_count=self._chunk_count,
             byte_count=self._byte_count,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -828,6 +1044,9 @@ class TTSRequestTracker:
             audio_duration_ms=self._audio_duration_ms,
             chunk_count=self._chunk_count,
             byte_count=self._byte_count,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -851,6 +1070,9 @@ class TTSRequestTracker:
             byte_count=self._byte_count,
             error=error,
             reason=reason,
+            provider=self._provider,
+            model=self._model,
+            config_version=self._config_version,
             trace=self._trace,
         )
 
@@ -952,6 +1174,7 @@ def emit_voice_turn_summary(
     server_chunks_sent: int | None = None,
     generation: int | None = None,
     late_chunks_dropped: int = 0,
+    late_expression_dropped: int = 0,
     dedup_key: str | None = None,
     trace: TraceLike = None,
 ) -> bool:
@@ -1022,7 +1245,12 @@ def emit_voice_turn_summary(
         "audio_duration_ms": _coerce_audio_duration_ms(audio_duration_ms),
         "reason": reason_code,
     }
-    if validation is not None or generation is not None or late_chunks_dropped:
+    if (
+        validation is not None
+        or generation is not None
+        or late_chunks_dropped
+        or late_expression_dropped
+    ):
         fields.update(
             {
                 "server_synth_to_first_audio_ms": safe_synth_to_first_audio,
@@ -1051,6 +1279,9 @@ def emit_voice_turn_summary(
                 ),
                 "generation": _coerce_optional_non_negative_int(generation),
                 "late_chunks_dropped": _coerce_non_negative_int(late_chunks_dropped),
+                "late_expression_dropped": _coerce_non_negative_int(
+                    late_expression_dropped
+                ),
             }
         )
     level = (
@@ -1159,6 +1390,7 @@ class VoiceTurnTracker:
         server_chunks_sent: int | None = None,
         generation: int | None = None,
         late_chunks_dropped: int = 0,
+        late_expression_dropped: int = 0,
         speech_ir: object | None = None,
     ) -> bool:
         """Emit the terminal summary exactly once; ``speech_ir`` is ignored."""
@@ -1276,6 +1508,7 @@ class VoiceTurnTracker:
             server_chunks_sent=server_chunks_sent,
             generation=generation,
             late_chunks_dropped=late_chunks_dropped,
+            late_expression_dropped=late_expression_dropped,
             dedup_key=self._dedup_key,
             trace=self._trace,
         )

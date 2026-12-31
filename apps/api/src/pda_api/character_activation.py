@@ -88,6 +88,10 @@ def _normalize_generation(value: object) -> int:
     return value
 
 
+def _normalize_bundle_version(value: object) -> str | None:
+    return _normalize_version("bundle_version", value)
+
+
 def _normalize_changed_fields(
     changed_fields: Sequence[str] | None,
 ) -> list[str] | None:
@@ -117,6 +121,7 @@ def character_audit_record(
     previous_version: str | int | None = None,
     new_version: str | int | None = None,
     generation: int = 0,
+    bundle_version: str | int | None = None,
     trace_id: str | UUID | None = None,
     request_id: str | UUID | None = None,
     policy_version: str | None = None,
@@ -152,6 +157,7 @@ def character_audit_record(
     previous = _normalize_version("previous_version", previous_version)
     new = _normalize_version("new_version", new_version)
     generation_value = _normalize_generation(generation)
+    bundle_version_value = _normalize_bundle_version(bundle_version)
     field_names = _normalize_changed_fields(changed_fields)
 
     resolved_policy = (
@@ -165,6 +171,8 @@ def character_audit_record(
         "new_version": new,
         "generation": generation_value,
     }
+    if bundle_version_value is not None:
+        metadata["bundle_version"] = bundle_version_value
     if field_names is not None:
         metadata["changed_fields"] = field_names
 
@@ -410,6 +418,7 @@ class CharacterAuditBridge:
                 "previous_version",
                 "new_version",
                 "generation",
+                "bundle_version",
                 "changed_fields",
             )
             if key in record.metadata
@@ -464,6 +473,7 @@ class CharacterAuditBridge:
         previous_version: str | int | None = None,
         new_version: str | int | None = None,
         generation: int = 0,
+        bundle_version: str | int | None = None,
         trace_id: str | UUID | None = None,
         request_id: str | UUID | None = None,
         policy_version: str | None = None,
@@ -480,6 +490,7 @@ class CharacterAuditBridge:
             previous_version=previous_version,
             new_version=new_version,
             generation=generation,
+            bundle_version=bundle_version,
             trace_id=trace_id,
             request_id=request_id,
             policy_version=policy_version,
@@ -518,6 +529,7 @@ class CharacterAuditBridge:
         previous_version: str | int | None = None,
         new_version: str | int | None = None,
         generation: int = 0,
+        bundle_version: str | int | None = None,
         outcome: str = "ok",
         reason: str | None = None,
         changed_fields: Sequence[str] | None = None,
@@ -534,6 +546,7 @@ class CharacterAuditBridge:
             previous_version=previous_version,
             new_version=new_version,
             generation=generation,
+            bundle_version=bundle_version,
             trace_id=trace_id,
             request_id=request_id,
             reason=reason,
@@ -923,6 +936,7 @@ class CharacterActivationService:
         new_version: int | None,
         generation: int,
         outcome: str,
+        bundle_version: str | int | None = None,
         trace_id: UUID | None = None,
         request_id: str | UUID | None = None,
         reason: str | None = None,
@@ -935,6 +949,7 @@ class CharacterActivationService:
                 previous_version=previous_version,
                 new_version=new_version,
                 generation=generation,
+                bundle_version=bundle_version,
                 outcome=outcome,
                 reason=reason,
                 trace_id=normalize_trace_id(trace_id),
@@ -1049,8 +1064,10 @@ class CharacterActivationService:
             current_generation = current.active.generation_id
         previous_version = None if current is None else current.active.version
         previous_generation = None if current is None else current.active.epoch
+        target_bundle_version: int | None = None
         try:
             target = await characters.get(owner_id, character_id)
+            target_bundle_version = target.version
             if (
                 body.expected_bundle_version is not None
                 and target.version != body.expected_bundle_version
@@ -1063,6 +1080,7 @@ class CharacterActivationService:
                 character_id,
                 previous_version=previous_version,
                 generation=previous_generation or 0,
+                bundle_version=target_bundle_version,
                 exc=exc,
                 trace_id=trace_id,
                 request_id=request_id,
@@ -1083,6 +1101,7 @@ class CharacterActivationService:
                 character_id,
                 previous_version=previous_version,
                 generation=previous_generation or 0,
+                bundle_version=target_bundle_version,
                 exc=exc,
                 trace_id=trace_id,
                 request_id=request_id,
@@ -1094,6 +1113,7 @@ class CharacterActivationService:
             previous_version=previous_version,
             new_version=state.active.version,
             generation=state.active.epoch,
+            bundle_version=state.active.bundle_version,
             outcome="ok",
             trace_id=trace_id,
             request_id=request_id,
@@ -1112,6 +1132,7 @@ class CharacterActivationService:
         exc: BaseException,
         trace_id: UUID | None,
         request_id: str | UUID | None,
+        bundle_version: str | int | None = None,
     ) -> None:
         denied = isinstance(exc, (CharacterConflict, CharacterBundleInvalid))
         self._record_switch_audit(
@@ -1120,6 +1141,7 @@ class CharacterActivationService:
             previous_version=previous_version,
             new_version=None,
             generation=generation,
+            bundle_version=bundle_version,
             outcome="denied" if denied else "failed",
             trace_id=trace_id,
             request_id=request_id,

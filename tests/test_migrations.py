@@ -83,6 +83,7 @@ EXPECTED_ORDER = [
     "0045_normalized_auth_schema.sql",
     "0046_auth_proof_jti.sql",
     "0047_migrate_auth_state.sql",
+    "0048_notification_audit_append_only.sql",
 ]
 
 # Revision 0047 irreversibly drops auth_state, so round-trip migration tests

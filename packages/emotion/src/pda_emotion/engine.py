@@ -8,6 +8,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pda_emotion.events import (
+    emit_apply_finished,
+    emit_apply_skipped,
     flush_transition_logging,
     record_state_transition,
     transition_logging,
@@ -248,6 +250,7 @@ class Transition:
     stored: StoredEmotion
     validated_delta: dict[str, float]
     hint: ExpressionHint | None
+    clamped: bool = False
 
 
 def apply_emotion(
@@ -262,17 +265,22 @@ def apply_emotion(
     decayed = decay_emotion(previous.emotion, limits, elapsed)
     delta = proposal.delta
     validated_delta: dict[str, float] = {}
+    clamped = False
 
     short_values: dict[str, float] = {}
     for name in _SHORT_FIELDS:
-        requested = _finite(getattr(delta, name))
+        raw_requested = float(getattr(delta, name))
+        requested = _finite(raw_requested)
         step = limits.max_step[name]
         bounded = clamp(requested, -step, step)
         low, high = _DOMAINS[name]
         before = getattr(decayed, name)
         after = clamp(before + bounded, low, high)
         short_values[name] = after
-        validated_delta[name] = round(after - before, 6)
+        applied_delta = round(after - before, 6)
+        validated_delta[name] = applied_delta
+        if not math.isclose(applied_delta, raw_requested, abs_tol=1e-6):
+            clamped = True
 
     new_emotion = EmotionState(**short_values)
 
@@ -288,7 +296,8 @@ def apply_emotion(
     familiarity_delta = window.familiarity_delta
     long_values: dict[str, float] = {}
     for name in _LONG_FIELDS:
-        requested = _finite(getattr(delta, name))
+        raw_requested = float(getattr(delta, name))
+        requested = _finite(raw_requested)
         step = limits.relationship_max_step[name]
         bounded = clamp(requested, -step, step)
         accumulated = affection_delta if name == "affection" else familiarity_delta
@@ -300,6 +309,8 @@ def apply_emotion(
         applied = after - before
         long_values[name] = after
         validated_delta[name] = round(applied, 6)
+        if not math.isclose(applied, raw_requested, abs_tol=1e-6):
+            clamped = True
         if name == "affection":
             affection_delta += applied
         else:
@@ -321,9 +332,12 @@ def apply_emotion(
         updated_at=now,
     )
     transition = Transition(
-        stored=stored, validated_delta=validated_delta, hint=hint
+        stored=stored,
+        validated_delta=validated_delta,
+        hint=hint,
+        clamped=clamped,
     )
-    record_state_transition(previous, stored)
+    record_state_transition(previous, stored, clamped=clamped)
     return transition
 
 
@@ -359,6 +373,7 @@ class EmotionEngine:
         now: datetime | None = None,
         trace_id: UUID | None = None,
     ) -> ApplyOutcome:
+        boundary = "temporary" if temporary else "turn_commit"
         with transition_logging(trigger=source, temporary=temporary) as collector:
             outcome = await self.store.apply(
                 persona_id,
@@ -373,7 +388,29 @@ class EmotionEngine:
                 trace_id=trace_id,
             )
             if outcome.applied:
-                flush_transition_logging(collector)
+                changed_fields, clamped = flush_transition_logging(collector)
+                if changed_fields == 0:
+                    emit_apply_skipped(
+                        reason="no_change",
+                        trigger=source,
+                        state_version=outcome.snapshot.version,
+                        commit_boundary=boundary,
+                    )
+                elif clamped:
+                    emit_apply_finished(
+                        trigger=source,
+                        state_version=outcome.snapshot.version,
+                        commit_boundary=boundary,
+                        clamped=True,
+                    )
+            else:
+                emit_apply_skipped(
+                    reason=outcome.reason,
+                    trigger=source,
+                    state_version=outcome.snapshot.version,
+                    commit_boundary=boundary,
+                    temporary=temporary,
+                )
             return outcome
 
     async def snapshot(self, persona_id: UUID) -> EmotionSnapshot:
