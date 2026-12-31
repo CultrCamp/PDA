@@ -660,6 +660,11 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .operations-audit-action { font-weight: 700; }
 .operations-audit-meta { margin: 0; }
 .operations-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.operations-follow-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
+  color: var(--color-text); font-size: 12px; cursor: pointer;
+}
+.operations-follow-toggle input { flex: none; min-height: 0; padding: 0; }
 .operations-component-filter { display: flex; flex-direction: column; gap: 8px; }
 .operations-component-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; }
 .operations-component-option {
@@ -1399,6 +1404,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .operations-tabs .operations-tab { min-height: 44px; }
   .operations-settings .ui-button,
   .operations-component-option,
+  .operations-follow-toggle,
   .operations-log-item summary { min-height: 44px; }
   .operations-audit-filter,
   .operations-log-filters,

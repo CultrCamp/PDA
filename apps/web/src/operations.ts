@@ -382,6 +382,34 @@ export function logEventTraceId(item: OperationsLogEvent): string | null {
   return null;
 }
 
+export const DEFAULT_LOG_FOLLOW = true;
+export const LOG_FOLLOW_INTERVAL_MS = 3000;
+
+export function logEventKey(item: OperationsLogEvent): string {
+  return `${item.timestamp}:${item.component}:${item.event}:${logEventTraceId(item) ?? ""}`;
+}
+
+export function mergeFollowLogEvents(
+  existing: readonly OperationsLogEvent[],
+  incoming: readonly OperationsLogEvent[],
+  maxItems = 500,
+): OperationsLogEvent[] {
+  const limit = Math.max(0, Math.floor(maxItems));
+  const seen = new Set<string>();
+  for (const item of existing) seen.add(logEventKey(item));
+  const fresh: OperationsLogEvent[] = [];
+  for (const item of incoming) {
+    const key = logEventKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fresh.push(item);
+  }
+  if (fresh.length === 0) {
+    return existing.length > limit ? existing.slice(0, limit) : (existing as OperationsLogEvent[]);
+  }
+  return [...fresh, ...existing].slice(0, limit);
+}
+
 export function formatLogFields(fields: Record<string, unknown> | null | undefined): string {
   if (fields === null || fields === undefined) return "";
   if (typeof fields !== "object") return String(fields);
