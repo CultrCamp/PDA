@@ -1112,6 +1112,75 @@ test("SpeechPerformance discards a cancelled turn's late events and accepts the 
   assert.equal(published.at(-1)?.cue?.segmentId, "seg-B");
 });
 
+test("VoicePlayer reports AudioContext-clock playback feedback once per generation to the voice session", () => {
+  const context = new FakeAudioContext();
+  const frames: string[] = [];
+  const session = new VoiceSession(frame => frames.push(frame), () => {});
+  const player = new VoicePlayer(() => {}, context as unknown as AudioContext);
+  player.prepare();
+  const generationId = session.start({ sample_rate: 24000 });
+  player.begin();
+  context.currentTime = 0.25;
+  player.play(pcmChunk(2400, 1), 24000, { generationId, segmentId: "seg-1" });
+  // A chunk from a previous generation is dropped and counted as late.
+  player.play(pcmChunk(240, 2), 24000, {
+    generationId: "stale-generation",
+    segmentId: "seg-old",
+  });
+  player.complete();
+  advance(context, 0.35);
+
+  const feedback = frames
+    .map(frame => JSON.parse(frame) as { type: string; payload: Record<string, unknown> })
+    .filter(frame => frame.type === "voice.playback_feedback");
+  assert.equal(feedback.length, 1);
+  assert.deepEqual(feedback[0]!.payload, {
+    generation: 1,
+    played_chunks: 1,
+    playback_completed: true,
+    playback_started_ms: 250,
+    barge_in_stopped_ms: null,
+    late_chunks_dropped: 1,
+  });
+
+  // Duplicate stop/complete calls must not resend feedback for the same generation.
+  player.stop("음성 재생 중지됨");
+  player.complete();
+  const feedbackAfterDuplicates = frames.filter(
+    frame => (JSON.parse(frame) as { type: string }).type === "voice.playback_feedback",
+  );
+  assert.equal(feedbackAfterDuplicates.length, 1);
+  session.cancel();
+});
+
+test("VoicePlayer barge-in stop reports partial playback feedback once with stop progress", () => {
+  const context = new FakeAudioContext();
+  const frames: string[] = [];
+  const session = new VoiceSession(frame => frames.push(frame), () => {});
+  const player = new VoicePlayer(() => {}, context as unknown as AudioContext);
+  player.prepare();
+  const generationId = session.start({ sample_rate: 24000 });
+  player.begin();
+  player.play(pcmChunk(4800, 1), 24000, { generationId, segmentId: "seg-1" });
+  context.currentTime = 0.08;
+  player.stop("음성 재생 중지됨");
+  player.stop("음성 재생 중지됨");
+
+  const feedback = frames
+    .map(frame => JSON.parse(frame) as { type: string; payload: Record<string, unknown> })
+    .filter(frame => frame.type === "voice.playback_feedback");
+  assert.equal(feedback.length, 1);
+  assert.deepEqual(feedback[0]!.payload, {
+    generation: 1,
+    played_chunks: 1,
+    playback_completed: false,
+    playback_started_ms: 0,
+    barge_in_stopped_ms: 80,
+    late_chunks_dropped: 0,
+  });
+  session.cancel();
+});
+
 test("parseSpeechPlan fallback maps every canonical emotion to the server expression", () => {
   const expected: Record<string, string> = {
     neutral: "neutral",

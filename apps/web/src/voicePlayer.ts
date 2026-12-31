@@ -19,6 +19,42 @@ export type VoiceChunkMeta = {
   timingSource?: "native" | "estimated";
 };
 
+/**
+ * Client playback feedback measured on the AudioContext clock.
+ * Field names match the server's allow-listed `voice.playback_feedback`
+ * payload; `generationId` only routes the report to the owning voice session.
+ */
+export type PlaybackFeedback = {
+  generationId: string | null;
+  played_chunks: number;
+  playback_completed: boolean;
+  playback_started_ms: number | null;
+  barge_in_stopped_ms: number | null;
+  late_chunks_dropped: number;
+};
+
+type PlaybackFeedbackListener = (feedback: PlaybackFeedback) => void;
+const playbackFeedbackListeners = new Set<PlaybackFeedbackListener>();
+
+export function subscribePlaybackFeedback(
+  listener: PlaybackFeedbackListener,
+): () => void {
+  playbackFeedbackListeners.add(listener);
+  return () => {
+    playbackFeedbackListeners.delete(listener);
+  };
+}
+
+function publishPlaybackFeedback(feedback: PlaybackFeedback): void {
+  for (const listener of playbackFeedbackListeners) {
+    try {
+      listener(feedback);
+    } catch {
+      // A broken listener must not interrupt audio playback.
+    }
+  }
+}
+
 export type ScheduledChunk = {
   meta: VoiceChunkMeta | null;
   startAt: number;
@@ -61,6 +97,12 @@ export class VoicePlayer {
   private stopped = false;
   private completed = false;
   private finished = false;
+  private generationId: string | null = null;
+  private generationStartedAt = 0;
+  private firstPlaybackAt: number | null = null;
+  private playedChunks = 0;
+  private lateChunksDropped = 0;
+  private feedbackSent = false;
   private analyser: AnalyserNode | null = null;
   private lipSamples: Float32Array<ArrayBuffer> | null = null;
   private lipTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,6 +154,12 @@ export class VoicePlayer {
     this.stopped = false;
     this.completed = false;
     this.finished = false;
+    this.generationId = null;
+    this.generationStartedAt = this.context?.currentTime ?? 0;
+    this.firstPlaybackAt = null;
+    this.playedChunks = 0;
+    this.lateChunksDropped = 0;
+    this.feedbackSent = false;
   }
 
   /** Resets the player for a new turn, clearing scheduled and held audio. */
@@ -175,7 +223,19 @@ export class VoicePlayer {
   }
 
   play(audio: string, sampleRate = VOICE_SAMPLE_RATE, meta?: VoiceChunkMeta): void {
-    if (this.stopped || !this.context) return;
+    const chunkGeneration = meta?.generationId ?? null;
+    if (
+      chunkGeneration !== null &&
+      this.generationId !== null &&
+      chunkGeneration !== this.generationId
+    ) {
+      this.lateChunksDropped += 1;
+      return;
+    }
+    if (this.stopped || !this.context) {
+      if (this.stopped && chunkGeneration !== null) this.lateChunksDropped += 1;
+      return;
+    }
     let raw: string;
     try {
       raw = atob(audio);
@@ -186,6 +246,9 @@ export class VoicePlayer {
     const bytes = new Uint8Array(raw.length);
     for (let index = 0; index < raw.length; index += 1) {
       bytes[index] = raw.charCodeAt(index);
+    }
+    if (this.generationId === null && chunkGeneration !== null) {
+      this.generationId = chunkGeneration;
     }
     this.held.push({
       bytes,
@@ -210,6 +273,7 @@ export class VoicePlayer {
   /** Stops playback immediately and returns whether audio had been queued. */
   stop(status?: string): boolean {
     const hadPlayback = this.played && !this.stopped;
+    const stoppedAt = this.context?.currentTime ?? 0;
     this.stopped = true;
     this.completed = false;
     this.finished = false;
@@ -219,6 +283,11 @@ export class VoicePlayer {
     this.clearHeld();
     this.stopLipSync();
     if (this.context) this.end = this.context.currentTime;
+    const bargeInStoppedMs =
+      this.firstPlaybackAt !== null
+        ? Math.max(0, Math.round((stoppedAt - this.firstPlaybackAt) * 1000))
+        : null;
+    this.emitFeedback(false, bargeInStoppedMs);
     if (status !== undefined) this.onStatus(status);
     return hadPlayback;
   }
@@ -270,6 +339,7 @@ export class VoicePlayer {
         if (!this.finished) {
           this.finished = true;
           this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+          this.emitFeedback(true, null);
         }
       }
     };
@@ -280,6 +350,9 @@ export class VoicePlayer {
     this.hadAudio = true;
     this.finished = false;
     this.end = endAt;
+    this.generationId ??= chunk.meta?.generationId ?? null;
+    this.playedChunks += 1;
+    if (this.firstPlaybackAt === null) this.firstPlaybackAt = at;
     try {
       this.onSchedule?.({
         meta: chunk.meta,
@@ -310,7 +383,32 @@ export class VoicePlayer {
     if (!this.finished) {
       this.finished = true;
       this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+      this.emitFeedback(true, null);
     }
+  }
+
+  /** Emits one AudioContext-clock feedback snapshot per generation. */
+  private emitFeedback(
+    playbackCompleted: boolean,
+    bargeInStoppedMs: number | null,
+  ): void {
+    if (this.feedbackSent) return;
+    this.feedbackSent = true;
+    const playbackStartedMs =
+      this.firstPlaybackAt !== null
+        ? Math.max(
+            0,
+            Math.round((this.firstPlaybackAt - this.generationStartedAt) * 1000),
+          )
+        : null;
+    publishPlaybackFeedback({
+      generationId: this.generationId,
+      played_chunks: this.playedChunks,
+      playback_completed: playbackCompleted,
+      playback_started_ms: playbackStartedMs,
+      barge_in_stopped_ms: playbackCompleted ? null : bargeInStoppedMs,
+      late_chunks_dropped: this.lateChunksDropped,
+    });
   }
 
   private clearHeld(): void {

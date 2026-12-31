@@ -377,6 +377,9 @@ def test_voice_session_counts_late_chunks_and_generation_for_stale_frames(
         # Stale output chunk from the previous generation is also discarded.
         await session.emit(other, "speech.chunk", audio="late")
         assert session.late_chunks_dropped == 3
+        # Stale expression plans from the previous generation are counted separately.
+        await session.emit(other, "voice.plan", segment_id="late-plan")
+        assert session.late_expression_dropped == 1
         session._begin_turn_tracker(generation)
         session._observe_voice_event("speech.chunk", {})
         session._observe_voice_event("speech.completed", {"text_fallback": False})
@@ -389,6 +392,7 @@ def test_voice_session_counts_late_chunks_and_generation_for_stale_frames(
     assert event.outcome == "partial"
     assert event.fields["generation"] == 1
     assert event.fields["late_chunks_dropped"] == 3
+    assert event.fields["late_expression_dropped"] == 1
     assert event.fields["server_chunks_sent"] == 1
 
 
@@ -571,3 +575,71 @@ def test_voice_session_invalid_playback_feedback_frame_is_partial_not_protocol_e
     assert event.outcome == "partial"
     assert event.fields["client_feedback_valid"] is False
     assert event.fields["feedback_mismatch_reason"] == "feedback_invalid"
+
+
+def test_voice_session_ignores_duplicate_playback_feedback_for_same_generation(
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+) -> None:
+    sink, _stream = capture
+    owner_id = uuid4()
+    app = FastAPI()
+    app.state.auth = _Auth(owner_id)
+    app.state.chat = _FakeChat(uuid4(), [])
+    socket = _FakeVoiceSocket(app)
+    session = VoiceSession(cast(WebSocket, socket), owner_id)
+    generation = uuid4()
+
+    async def exercise() -> None:
+        await session.handle(_voice_frame("voice.start", generation, 0))
+        session.input_seq = 2
+        session.stage = "responding"
+        session._begin_turn_tracker(generation)
+        await session.handle(
+            _voice_frame(
+                "voice.playback_feedback",
+                generation,
+                3,
+                {
+                    "generation": 1,
+                    "playback_started_ms": 40,
+                    "playback_completed": True,
+                    "played_chunks": 1,
+                    "expected_chunks": 1,
+                    "barge_in_stopped_ms": None,
+                    "late_chunks_dropped": 0,
+                },
+            )
+        )
+        # A duplicate frame for the same generation must be ignored, not overwrite.
+        await session.handle(
+            _voice_frame(
+                "voice.playback_feedback",
+                generation,
+                4,
+                {
+                    "generation": 1,
+                    "playback_started_ms": 999,
+                    "playback_completed": True,
+                    "played_chunks": 5,
+                    "expected_chunks": 5,
+                    "barge_in_stopped_ms": None,
+                    "late_chunks_dropped": 0,
+                },
+            )
+        )
+        assert session.playback_feedback is not None
+        assert session.playback_feedback.played_chunks == 1
+        assert session.playback_feedback_invalid is False
+        session._observe_voice_event("speech.chunk", {})
+        session._observe_voice_event("speech.completed", {"text_fallback": False})
+
+    asyncio.run(exercise())
+
+    events = sink.find(event=VOICE_TURN_SUMMARY)
+    assert len(events) == 1
+    event = events[0]
+    assert event.outcome == "ok"
+    assert event.fields["client_played_chunks"] == 1
+    assert event.fields["client_playback_completed"] is True
+    assert event.fields["client_feedback_valid"] is True
+    assert event.fields["feedback_mismatch_reason"] is None
