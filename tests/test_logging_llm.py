@@ -252,8 +252,10 @@ def test_llm_request_success_records_monotonic_metrics_matching_ledger(
         records=records,
     )
 
+    request = _request("m-chat")
+
     async def exercise() -> list[LLMEvent]:
-        return [event async for event in router.stream(_request("m-chat"))]
+        return [event async for event in router.stream(request)]
 
     events = asyncio.run(exercise())
     assert [type(event).__name__ for event in events] == [
@@ -273,12 +275,14 @@ def test_llm_request_success_records_monotonic_metrics_matching_ledger(
 
     start_fields = started[0].fields
     assert started[0].component == "provider"
+    assert start_fields["request_id"] == str(request.request_id)
     assert start_fields["provider_key"] == "primary"
     assert start_fields["model"] == "m-chat"
     assert start_fields["attempt"] == 1
     assert start_fields["retry_index"] == 0
     assert start_fields["request_kind"] == "chat"
     assert start_fields["fallback_used"] is False
+    assert start_fields["fallback_reason"] is None
     assert start_fields["duration_ms"] == 0
 
     token_fields = first_token[0].fields
@@ -305,6 +309,8 @@ def test_llm_request_success_records_monotonic_metrics_matching_ledger(
     assert finished_fields["retry_index"] == 0
     assert finished_fields["request_kind"] == "chat"
     assert finished_fields["fallback_used"] is False
+    assert finished_fields["fallback_reason"] is None
+    assert finished_fields["request_id"] == str(request.request_id)
 
     _assert_sensitive_text_absent(sink, stream)
 
@@ -571,17 +577,26 @@ def test_fallback_marks_fallback_used_and_infers_specialist_request_kind(
     assert failed[0].fields["provider_key"] == "primary"
     assert failed[0].fields["model"] == "m-primary"
     assert failed[0].fields["fallback_used"] is False
+    assert failed[0].fields["fallback_reason"] is None
+    assert failed[0].fields["request_id"] == str(request.request_id)
     assert failed[0].fields["request_kind"] == "specialist"
     assert failed[0].fields["attempt"] == 1
 
     assert finished[0].fields["provider_key"] == "fallback"
     assert finished[0].fields["model"] == "m-fallback"
     assert finished[0].fields["fallback_used"] is True
+    assert finished[0].fields["fallback_reason"] == "rate_limited"
+    assert finished[0].fields["request_id"] == str(request.request_id)
     assert finished[0].fields["request_kind"] == "specialist"
     assert finished[0].fields["attempt"] == 2
     assert finished[0].fields["retry_index"] == 0
     assert finished[0].fields["duration_ms"] == 100
     assert finished[0].fields["tps"] == pytest.approx(40.0)
+    # Token/cost metrics stay per-attempt (no double counting across fallback).
+    assert len(records) == 2
+    assert records[1].prompt_tokens == 3
+    assert records[1].completion_tokens == 4
+    assert records[1].total_tokens == 7
 
 
 def test_quota_block_emits_safe_failed_reason_without_raw_provider_text(
@@ -642,6 +657,8 @@ def test_quota_block_emits_safe_failed_reason_without_raw_provider_text(
     assert failed[0].fields["attempt"] == 1
     assert len(finished) == 1
     assert finished[0].fields["fallback_used"] is True
+    assert finished[0].fields["fallback_reason"] == "quota_exceeded"
     assert finished[0].fields["attempt"] == 2
+    assert failed[0].fields["fallback_reason"] is None
 
     _assert_sensitive_text_absent(sink, stream)

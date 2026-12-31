@@ -18,7 +18,7 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.provider_router import UsageRecord
 from pda_api.decision_runtime import DecisionProviderRuntime
 from pda_api.main import create_app
-from pda_api.provider_service import ProviderAPISettings
+from pda_api.provider_service import ProviderAPISettings, ProviderService
 from pda_api.providers import install_providers
 from pda_api.server import ROOT, create_server_app
 from pda_persistence.env_config import ServerEnvConfig
@@ -658,6 +658,191 @@ def test_operator_slot_inspection_release_and_usage_ledger_api(tmp_path: Path) -
             assert u_data["estimated_tokens"] == 12
             assert len(u_data["recent"]) == 1
             assert "sk-slot-key" not in json.dumps(u_data)
+
+    asyncio.run(run())
+
+
+def test_operator_release_audit_failure_uses_durable_receipt_and_reconciles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_logging
+    from pda_logging.testing import MemoryCaptureSink
+
+    sink = MemoryCaptureSink()
+    configure_logging(
+        LoggingRuntimeConfig(
+            level="debug",
+            stream=io.StringIO(),
+            extra_sinks=[sink],
+        )
+    )
+    try:
+
+        async def run() -> None:
+            owner_id = uuid4()
+            app, store, slot_root = _make_app(tmp_path, owner_id=owner_id)
+            headers = {"x-test-auth": "owner", "origin": ORIGIN}
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url=ORIGIN,
+            ) as client:
+                created = (
+                    await client.post(
+                        "/api/v1/providers",
+                        headers=headers,
+                        json={
+                            "provider_key": "slot-audit-failure",
+                            "endpoint": "https://llm.example.test/v1",
+                            "capabilities": ["llm"],
+                            "api_key": "sk-slot-audit-key",
+                        },
+                    )
+                ).json()
+                pid = UUID(created["id"])
+
+                slot_store = LLMSlotStore.initialize(
+                    slot_root / str(pid), subscription_id=pid
+                )
+                gateway = LLMGateway(
+                    MockLLMProvider(model="m", deltas=("hi",), failure=LLMTimeout),
+                    slot_store=slot_store,
+                    timeout_seconds=2,
+                )
+                req = LLMRequest(uuid4(), "m", (LLMMessage("user", "test"),))
+                with pytest.raises(LLMTimeout):
+                    async for _ in gateway.stream(req):
+                        pass
+
+                original_append = store.append_audit
+                attempts = {"count": 0}
+
+                async def flaky_append(owner, event):
+                    attempts["count"] += 1
+                    if attempts["count"] == 1:
+                        raise RuntimeError("synthetic audit storage failure")
+                    await original_append(owner, event)
+
+                monkeypatch.setattr(store, "append_audit", flaky_append)
+
+                released = await client.post(
+                    f"/api/v1/providers/{pid}/slot/release",
+                    headers=headers,
+                    json={
+                        "request_id": str(req.request_id),
+                        "expected_epoch": 1,
+                        "reason": "verified upstream request ended",
+                    },
+                )
+                assert released.status_code == 200, released.text
+                # Current slot state is authoritative even when audit failed.
+                assert released.json()["lifecycle_state"] == "idle"
+                assert released.json()["owner_epoch"] == 2
+                assert attempts["count"] == 1
+
+                audits = await store.list_audit(owner_id)
+                assert [audit.action for audit in audits] == ["provider.created"]
+                assert sink.find(event="audit.write_failed")
+                receipt_path = slot_root / "slot_audit_receipts.jsonl"
+                assert receipt_path.is_file()
+
+                # A fresh service instance sees the durable pending receipt.
+                service = ProviderService(
+                    store, settings=ProviderAPISettings(slot_root=slot_root)
+                )
+                summary = await service.reconcile_slot_audit_receipts()
+                assert summary.reconciled == 1
+                assert summary.failed == 0
+                assert summary.skipped == 0
+                audits = await store.list_audit(owner_id)
+                release_audits = [
+                    audit
+                    for audit in audits
+                    if audit.action == "slot.operator_released"
+                ]
+                assert len(release_audits) == 1
+                assert (
+                    release_audits[0].metadata["reason"]
+                    == "verified upstream request ended"
+                )
+                assert release_audits[0].metadata["previous_epoch"] == 1
+                assert release_audits[0].metadata["new_epoch"] == 2
+
+                # Reconcile is idempotent and never re-runs slot release.
+                again = await service.reconcile_slot_audit_receipts()
+                assert again.reconciled == 0
+                assert again.failed == 0
+                audits = await store.list_audit(owner_id)
+                assert (
+                    len(
+                        [
+                            audit
+                            for audit in audits
+                            if audit.action == "slot.operator_released"
+                        ]
+                    )
+                    == 1
+                )
+                slot_resp = await client.get(
+                    f"/api/v1/providers/{pid}/slot", headers=headers
+                )
+                assert slot_resp.json()["lifecycle_state"] == "idle"
+                assert slot_resp.json()["owner_epoch"] == 2
+                assert slot_resp.json()["request_id"] is None
+
+        asyncio.run(run())
+    finally:
+        shutdown_logging(timeout=2.0)
+
+
+def test_provider_update_audit_records_changed_field_names_and_previous_version(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        owner_id = uuid4()
+        app, store, _ = _make_app(tmp_path, owner_id=owner_id)
+        headers = {"x-test-auth": "owner", "origin": ORIGIN}
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url=ORIGIN,
+        ) as client:
+            created = await client.post(
+                "/api/v1/providers",
+                headers=headers,
+                json={
+                    "provider_key": "audit-fields",
+                    "endpoint": "https://llm.example.test/v1",
+                    "capabilities": ["llm"],
+                    "api_key": "sk-audit-original",
+                },
+            )
+            assert created.status_code == 201
+            provider_id = created.json()["id"]
+            patched = await client.patch(
+                f"/api/v1/providers/{provider_id}",
+                headers=headers,
+                json={
+                    "timeout_seconds": 30,
+                    "enabled": False,
+                    "api_key": "sk-audit-rotated",
+                },
+            )
+            assert patched.status_code == 200, patched.text
+            audits = await store.list_audit(owner_id)
+            updated = next(a for a in audits if a.action == "provider.updated")
+            changed = set(updated.metadata["changed_fields"].split(","))
+            assert changed == {"timeout_seconds", "enabled", "api_key"}
+            assert (
+                updated.metadata["previous_version"]
+                == created.json()["policy_version"]
+            )
+            assert (
+                updated.metadata["policy_version"] == patched.json()["policy_version"]
+            )
+            serialized = updated.model_dump_json()
+            assert "sk-audit-original" not in serialized
+            assert "sk-audit-rotated" not in serialized
 
     asyncio.run(run())
 
