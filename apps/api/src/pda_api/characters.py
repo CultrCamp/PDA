@@ -57,6 +57,7 @@ def _record_character_audit(
     previous_version: int | str | None,
     new_version: int | str | None,
     generation: int,
+    bundle_version: int | str | None = None,
     changed_fields: Sequence[str] | None = None,
     reason: str | None = None,
     denied: bool = False,
@@ -70,6 +71,7 @@ def _record_character_audit(
             previous_version=previous_version,
             new_version=new_version,
             generation=generation,
+            bundle_version=bundle_version,
             outcome=outcome,
             reason=reason,
             changed_fields=changed_fields,
@@ -213,6 +215,7 @@ def install_characters(
                 previous_version=body.expected_version,
                 new_version=None,
                 generation=body.expected_version,
+                bundle_version=body.expected_version,
                 changed_fields=("model_id", "rig_path"),
                 reason=safe_character_audit_reason(exc),
                 denied=denied,
@@ -227,6 +230,7 @@ def install_characters(
             previous_version=body.expected_version,
             new_version=result.version,
             generation=result.version,
+            bundle_version=result.version,
             changed_fields=("model_id", "rig_path"),
         )
         return result
@@ -293,6 +297,7 @@ def install_characters(
                 previous_version=body.expected_version,
                 new_version=None,
                 generation=body.expected_version,
+                bundle_version=body.expected_version,
                 changed_fields=("provider_id", "voice", "style"),
                 reason=safe_character_audit_reason(exc),
                 denied=denied,
@@ -307,6 +312,7 @@ def install_characters(
             previous_version=body.expected_version,
             new_version=result.version,
             generation=result.version,
+            bundle_version=result.version,
             changed_fields=("provider_id", "voice", "style"),
         )
         from pda_api.voice_providers import invalidate_speech_providers

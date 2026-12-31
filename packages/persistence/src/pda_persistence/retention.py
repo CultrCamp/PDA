@@ -14,11 +14,15 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pda_logging import get_trace_dict
 from pda_persistence.db import session_scope
 from pda_persistence.schema import retention_policy
+from pda_security.audit_bridge import ConfigAuditBridge, emit_audit_write_failed
 
 DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 3650
+RETENTION_AUDIT_ACTION = "retention_update"
+RETENTION_AUDIT_OBJECT = "config:retention"
 
 CONTROLLABLE_DELETION_SCOPE: tuple[str, ...] = (
     "conversation_messages",
@@ -265,9 +269,52 @@ class PostgresRetentionStore:
 class RetentionService:
     """Applies retention policy updates and keeps expiry recalculation consistent."""
 
-    def __init__(self, store: RetentionStore, repository: object | None = None) -> None:
+    def __init__(
+        self,
+        store: RetentionStore,
+        repository: object | None = None,
+        *,
+        audit_bridge: ConfigAuditBridge | None = None,
+    ) -> None:
         self._store = store
         self._repository = repository
+        self._audit_bridge = audit_bridge
+
+    def _config_audit_bridge(self) -> ConfigAuditBridge:
+        if self._audit_bridge is None:
+            self._audit_bridge = ConfigAuditBridge()
+        return self._audit_bridge
+
+    def _record_config_audit(
+        self,
+        owner_id: UUID,
+        *,
+        changed_fields: list[str],
+        previous_version: str,
+        new_version: str | None,
+        outcome: str,
+        reason: str | None = None,
+    ) -> None:
+        trace = get_trace_dict() or {}
+        try:
+            self._config_audit_bridge().record_change(
+                action=RETENTION_AUDIT_ACTION,
+                actor_scope=f"owner:{owner_id}",
+                object_ref=RETENTION_AUDIT_OBJECT,
+                changed_fields=changed_fields,
+                previous_version=previous_version,
+                new_version=new_version,
+                outcome=outcome,
+                reason=reason,
+                trace_id=trace.get("trace_id"),
+                request_id=trace.get("request_id"),
+            )
+        except Exception:  # noqa: BLE001 - audit failure must not break policy update
+            emit_audit_write_failed(
+                domain="config",
+                action=RETENTION_AUDIT_ACTION,
+                denied=outcome == "denied",
+            )
 
     async def get_policy(self, owner_id: UUID) -> RetentionPolicy:
         return await self._store.get(owner_id)
@@ -282,34 +329,80 @@ class RetentionService:
         now: datetime | None = None,
     ) -> RetentionPolicy:
         timestamp = now if now is not None else datetime.now(UTC)
+        try:
+            previous = await self._store.get(owner_id)
+        except Exception:  # noqa: BLE001 - audit metadata must not block update
+            previous = None
+        if previous is None:
+            changed_fields = ["archive_days", "retention_days"]
+            previous_version = str(expected_version)
+        else:
+            changed_fields = sorted(
+                name
+                for name, before, after in (
+                    ("retention_days", previous.retention_days, retention_days),
+                    ("archive_days", previous.archive_days, archive_days),
+                )
+                if before != after
+            )
+            previous_version = str(previous.version)
         recalculate = getattr(self._repository, "recalculate_expiry", None)
-        if getattr(self._store, "recalculates_expiry", False) or not callable(
-            recalculate
-        ):
-            return await self._store.set(
+        try:
+            if getattr(self._store, "recalculates_expiry", False) or not callable(
+                recalculate
+            ):
+                policy = await self._store.set(
+                    owner_id,
+                    retention_days=retention_days,
+                    archive_days=archive_days,
+                    expected_version=expected_version,
+                    now=timestamp,
+                )
+            elif isinstance(self._store, RecalculatingRetentionStore):
+                policy = await self._store.set_and_recalculate(
+                    owner_id,
+                    retention_days=retention_days,
+                    archive_days=archive_days,
+                    expected_version=expected_version,
+                    now=timestamp,
+                    recalculate=lambda policy: recalculate(
+                        owner_id, policy.retention_days, timestamp
+                    ),
+                )
+            else:
+                policy = await self._store.set(
+                    owner_id,
+                    retention_days=retention_days,
+                    archive_days=archive_days,
+                    expected_version=expected_version,
+                    now=timestamp,
+                )
+                await recalculate(owner_id, policy.retention_days, timestamp)
+        except RetentionConflict as exc:
+            self._record_config_audit(
                 owner_id,
-                retention_days=retention_days,
-                archive_days=archive_days,
-                expected_version=expected_version,
-                now=timestamp,
+                changed_fields=changed_fields,
+                previous_version=previous_version,
+                new_version=None,
+                outcome="denied",
+                reason=str(exc) or "retention_version_conflict",
             )
-        if isinstance(self._store, RecalculatingRetentionStore):
-            return await self._store.set_and_recalculate(
+            raise
+        except Exception:
+            self._record_config_audit(
                 owner_id,
-                retention_days=retention_days,
-                archive_days=archive_days,
-                expected_version=expected_version,
-                now=timestamp,
-                recalculate=lambda policy: recalculate(
-                    owner_id, policy.retention_days, timestamp
-                ),
+                changed_fields=changed_fields,
+                previous_version=previous_version,
+                new_version=None,
+                outcome="failed",
+                reason="operation_failed",
             )
-        policy = await self._store.set(
+            raise
+        self._record_config_audit(
             owner_id,
-            retention_days=retention_days,
-            archive_days=archive_days,
-            expected_version=expected_version,
-            now=timestamp,
+            changed_fields=changed_fields,
+            previous_version=previous_version,
+            new_version=str(policy.version),
+            outcome="ok",
         )
-        await recalculate(owner_id, policy.retention_days, timestamp)
         return policy

@@ -31,6 +31,7 @@ from fido2.webauthn import (
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_logging.context import get_trace, trace_scope
 from pda_logging.logging_audit import AuditRecord
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.auth_credentials import (
@@ -107,6 +108,43 @@ AUTH_ERROR_MESSAGES = {
     "connection_reproof_required": "연결 재증명이 필요합니다.",
 }
 logger = logging.getLogger(__name__)
+
+
+def _emit_auth_audit_write_failed(
+    *,
+    action: str,
+    denied: bool,
+    request: Request | WebSocket | None = None,
+    trace_id: str | UUID | None = None,
+    stage: str | None = None,
+) -> None:
+    """Emit the safe auth ``audit.write_failed`` event with trace context."""
+    updates: dict[str, str] = {}
+    current = get_trace()
+    if current is None or current.trace_id is None:
+        resolved_trace = normalize_trace_id(trace_id) or normalize_trace_id(
+            getattr(getattr(request, "state", None), "trace_id", None)
+        )
+        if resolved_trace is not None:
+            updates["trace_id"] = resolved_trace
+    if current is None or current.request_id is None:
+        resolved_request = normalize_trace_id(
+            getattr(getattr(request, "state", None), "request_id", None)
+        )
+        if resolved_request is not None:
+            updates["request_id"] = resolved_request
+    try:
+        if updates:
+            with trace_scope(**updates):
+                emit_audit_write_failed(
+                    domain="auth", action=action, denied=denied, stage=stage
+                )
+        else:
+            emit_audit_write_failed(
+                domain="auth", action=action, denied=denied, stage=stage
+            )
+    except Exception:  # noqa: BLE001 - logging must never propagate
+        return
 
 CONNECTION_PURPOSES = frozenset({"events_ws", "events_sse", "voice_ws"})
 CONNECTION_REPROOF_HTM = "POST"
@@ -1493,8 +1531,12 @@ class AuthService:
         try:
             await tx.append_audit(audit)
         except AuthUnavailable:
-            emit_audit_write_failed(
-                domain="auth", action=audit.event, denied=denied
+            _emit_auth_audit_write_failed(
+                action=audit.event,
+                denied=denied,
+                request=request,
+                trace_id=audit.trace_id,
+                stage="append_audit",
             )
             return AuditBridgeResult(record=record, committed=False)
         return result
@@ -1523,7 +1565,12 @@ class AuthService:
             logger.warning(
                 "auth_rejection_audit_unavailable status=%s", failure.status_code
             )
-            emit_audit_write_failed(domain="auth", action=action, denied=True)
+            _emit_auth_audit_write_failed(
+                action=action,
+                denied=True,
+                request=request,
+                stage="transaction",
+            )
             return
         self._emit_committed_audits(committed)
 
@@ -1666,8 +1713,11 @@ class AuthService:
                         raise AuthUnavailable
         except AuthUnavailable:
             if failure is not None:
-                emit_audit_write_failed(
-                    domain="auth", action=action_name, denied=True
+                _emit_auth_audit_write_failed(
+                    action=action_name,
+                    denied=True,
+                    request=request,
+                    stage="transaction",
                 )
                 raise failure from None
             raise
@@ -2061,7 +2111,12 @@ def install_auth(
         except AuthUnavailable:
             service.clear_pending_revocations()
             if failure is not None:
-                emit_audit_write_failed(domain="auth", action=action, denied=True)
+                _emit_auth_audit_write_failed(
+                    action=action,
+                    denied=True,
+                    request=request,
+                    stage="transaction",
+                )
                 raise failure from None
             raise
         except BaseException:

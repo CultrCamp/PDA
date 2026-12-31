@@ -4,6 +4,7 @@ System notification SMTP/Webhook/MQTT channels are independent from mail
 accounts and AI tools. Secrets are write-only and never returned or logged.
 """
 
+import inspect
 import logging
 import traceback
 from collections.abc import Awaitable, Callable
@@ -431,6 +432,23 @@ def _secret_payload(
     return body.password, body.clear_credentials
 
 
+def _audit_context_kwargs(
+    method: Any, request: Request, owner_id: UUID
+) -> dict[str, Any]:
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "actor_scope" not in parameters or "trace_id" not in parameters:
+        return {}
+    raw_trace = getattr(request.state, "trace_id", None)
+    trace_id = str(raw_trace).strip() if raw_trace is not None else None
+    return {
+        "actor_scope": f"owner:{owner_id}",
+        "trace_id": trace_id or None,
+    }
+
+
 def _is_channel_store(value: object) -> bool:
     return value is not None and all(
         hasattr(value, attribute)
@@ -677,6 +695,7 @@ def install_notification_channels(
             secret=secret,
             expected_version=parsed.expected_version,
             clear_secret=clear,
+            **_audit_context_kwargs(store.save_channel, request, owner_id),
         )
         return _channel_view(saved, channel_kind)
 
@@ -700,6 +719,9 @@ def install_notification_channels(
             body.routing,
             expected_version=body.expected_version,
             now=datetime.now(UTC),
+            **_audit_context_kwargs(
+                store.set_routing_with_version, request, owner_id
+            ),
         )
         return NotificationRoutingView(routing=saved, version=version)
 
