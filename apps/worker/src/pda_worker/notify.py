@@ -20,9 +20,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+from pda_logging import LoggingRuntimeConfig, configure_logging
+
 if TYPE_CHECKING:
     from pda_notifications.channels.store import NotificationDeliveryStore
     from pda_notifications.worker import NotifyWorker
+    from pda_persistence.env_config import ServerEnvConfig
     from pda_persistence.install_config import InstallConfig
 
 logger = logging.getLogger(__name__)
@@ -65,12 +68,29 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _configure_logging() -> None:
-    if not logging.getLogger().handlers:
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        )
+def _logging_runtime_config(server: ServerEnvConfig) -> LoggingRuntimeConfig:
+    logging_config = server.resolved_logging
+    level = logging_config.level
+    if server.logging is None and server.debug:
+        level = "debug"
+    return LoggingRuntimeConfig(
+        level=level,
+        debug=server.debug,
+        component_levels=logging_config.component_levels,
+        third_party_levels=logging_config.third_party_levels,
+        format=logging_config.format,
+        timezone=logging_config.timezone or server.timezone,
+        file=logging_config.file,
+        max_bytes=logging_config.max_bytes,
+        backup_count=logging_config.backup_count,
+        max_field_length=logging_config.max_field_length,
+        max_line_bytes=logging_config.max_line_bytes,
+        sampling=logging_config.sampling,
+    )
+
+
+def _configure_worker_logging(server: ServerEnvConfig) -> None:
+    configure_logging(_logging_runtime_config(server))
 
 
 def _safe_error_code(exc: BaseException) -> str:
@@ -302,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         resolve_config_path,
     )
 
-    _configure_logging()
+    configure_logging(LoggingRuntimeConfig(level="info"))
     args = _parser().parse_args(argv)
     resolved = resolve_config_path(args.config)
     try:
@@ -310,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     except InstallConfigError as exc:
         logger.error("notify_worker_config_error code=%s", exc.code)
         return 2
+    _configure_worker_logging(install.server)
     try:
         return asyncio.run(
             _run(

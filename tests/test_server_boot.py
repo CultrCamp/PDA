@@ -21,7 +21,6 @@ from pda_api.server import (
     ROOT,
     create_server_app,
     create_server_app_from_config,
-    load_boot_install_config,
 )
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import Integration, IntegrationUpdate
@@ -32,6 +31,7 @@ from pda_persistence.install_config import (
     InstallConfigError,
     InstallProviderConfig,
     load_install_config,
+    load_install_config_for_boot,
     resolve_config_path,
     write_install_config,
 )
@@ -228,8 +228,10 @@ def _register_owner(client: TestClient, token: str) -> Authenticator:
     return device
 
 
-def test_load_boot_install_config_reports_identifiable_errors(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_create_server_app_from_config_reports_identifiable_errors(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cases = {
         "corrupt.yaml": ("server: [unterminated", "config_corrupt"),
@@ -255,32 +257,27 @@ def test_load_boot_install_config_reports_identifiable_errors(
     for name, (content, expected_code) in cases.items():
         path = tmp_path / name
         path.write_text(content, encoding="utf-8")
+        monkeypatch.setenv("PDA_CONFIG_FILE", str(path))
         caplog.clear()
         with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as error:
-            load_boot_install_config(path)
+            create_server_app_from_config()
         assert error.value.code == 2
         assert f"install_config_error code={expected_code}" in caplog.text
         assert SECRET not in caplog.text
-
-
-def test_load_boot_install_config_returns_none_for_missing_file(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    path = tmp_path / "missing.yaml"
-    with caplog.at_level(logging.WARNING):
-        assert load_boot_install_config(path) is None
-    assert "install_config_missing" in caplog.text
-    assert SECRET not in caplog.text
 
 
 def test_create_server_app_from_config_returns_bootstrap_app_when_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     config_path = tmp_path / "config.yaml"
     monkeypatch.setenv("PDA_CONFIG_FILE", str(config_path))
-    app = create_server_app_from_config()
+    with caplog.at_level(logging.WARNING):
+        app = create_server_app_from_config()
+    assert "install_config_missing" in caplog.text
+    assert SECRET not in caplog.text
     assert len(_read_setup_token(capsys)) >= 40
     assert not list(tmp_path.iterdir())
     with TestClient(app, base_url="https://localhost:9444") as client:
@@ -668,7 +665,7 @@ def test_env_vars_and_dotenv_do_not_affect_config_and_pda_config_file_selects_ya
     monkeypatch.setenv("REDIS_HOST", "evil.example.test")
 
     assert resolve_config_path() == config_path
-    loaded = load_boot_install_config(config_path)
+    loaded = load_install_config_for_boot(config_path)
     assert loaded is not None
     assert loaded.server.postgres_dsn == server.postgres_dsn
     assert loaded.server.origin == server.origin

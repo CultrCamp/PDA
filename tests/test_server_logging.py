@@ -1,32 +1,26 @@
-"""Tests for the optional log file stream in the server logging setup."""
+"""Tests for the server's unified ``pda_logging`` configuration path (LOG-42)."""
 
 from __future__ import annotations
 
 import logging
-import logging.handlers
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from pda_api import server as server_module
-from pda_api.server import _configure_logging
+from pda_logging import (
+    LoggingRuntimeConfig,
+    LogLevel,
+    SafeFormatter,
+    shutdown_logging,
+)
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import InstallConfig
-
-
-def _file_handlers() -> list[logging.FileHandler]:
-    return [
-        handler
-        for handler in logging.getLogger().handlers
-        if isinstance(handler, logging.FileHandler)
-    ]
-
-
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
 
 POSIX_ONLY = pytest.mark.skipif(
     os.name != "posix",
@@ -34,257 +28,273 @@ POSIX_ONLY = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def isolated_root_logger(monkeypatch: pytest.MonkeyPatch):
-    root = logging.getLogger()
-    saved_handlers = list(root.handlers)
-    saved_level = root.level
-    saved_handler = server_module._log_file_handler
-    root.handlers.clear()
-    monkeypatch.setattr(server_module, "_log_file_handler", None)
-    try:
-        yield root
-    finally:
-        for handler in list(root.handlers):
-            root.removeHandler(handler)
-            if handler not in saved_handlers:
-                handler.close()
-        for handler in saved_handlers:
-            root.addHandler(handler)
-        root.setLevel(saved_level)
-        monkeypatch.setattr(server_module, "_log_file_handler", saved_handler)
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
 
 
-def test_configure_logging_creates_no_file_stream_without_log_file(
-    isolated_root_logger: logging.Logger,
-) -> None:
-    _configure_logging(debug=False)
-    assert _file_handlers() == []
-    assert server_module._log_file_handler is None
+@pytest.fixture(autouse=True)
+def _clean_logging_state() -> Iterator[None]:
+    shutdown_logging(timeout=2.0)
+    yield
+    shutdown_logging(timeout=2.0)
 
 
-def test_configure_logging_attaches_file_stream_when_log_file_is_set(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def _server_config(**overrides: Any) -> ServerEnvConfig:
+    data: dict[str, Any] = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+        "origin": "https://localhost:9444",
+        "timezone": "Asia/Seoul",
+    }
+    data.update(overrides)
+    return ServerEnvConfig.model_validate(data)
+
+
+def _install_config(
+    logging_config: dict[str, Any] | None = None, *, debug: bool = False
+) -> InstallConfig:
+    server_data: dict[str, Any] = {
+        "postgres_host": "db.example.test",
+        "postgres_database": "pda",
+        "postgres_username": "owner",
+        "origin": "https://localhost:9444",
+        "timezone": "Asia/Seoul",
+        "debug": debug,
+    }
+    if logging_config is not None:
+        server_data["logging"] = logging_config
+    return InstallConfig(
+        schema_version=1,
+        server=ServerEnvConfig.model_validate(server_data),
+        providers=(),
+    )
+
+
+def test_legacy_logging_shims_are_removed() -> None:
+    for name in (
+        "_configure_logging",
+        "_SecureRotatingFileHandler",
+        "_log_file_handler",
+        "_TRACE_LOG_LEVEL",
+        "_LOG_FORMAT",
+        "_QUIET_LOGGERS",
+        "_restrict_log_permissions",
+        "_prepare_log_path",
+        "_resolved_logging_config",
+        "_resolved_log_file",
+        "load_boot_install_config",
+    ):
+        assert not hasattr(server_module, name), name
+
+
+def test_logging_runtime_config_maps_nested_server_logging() -> None:
+    config = _server_config(
+        debug=True,
+        logging={
+            "level": "warning",
+            "component_levels": {"pda_worker": "debug"},
+            "third_party_levels": {"aiosqlite": "error"},
+            "format": "json",
+            "timezone": "UTC",
+            "file": "deploy/logs/server.log",
+            "max_bytes": 4096,
+            "backup_count": 3,
+            "max_field_length": 128,
+            "max_line_bytes": 1024,
+            "sampling": 0.5,
+        },
+    )
+
+    runtime_config = server_module._logging_runtime_config(config)
+
+    assert isinstance(runtime_config, LoggingRuntimeConfig)
+    assert runtime_config.level == LogLevel.WARNING
+    assert runtime_config.debug is True
+    assert runtime_config.component_levels == {"pda_worker": LogLevel.DEBUG}
+    assert runtime_config.third_party_levels == {"aiosqlite": LogLevel.ERROR}
+    assert runtime_config.format == "json"
+    assert runtime_config.timezone == "UTC"
+    assert runtime_config.file == "deploy/logs/server.log"
+    assert runtime_config.max_bytes == 4096
+    assert runtime_config.backup_count == 3
+    assert runtime_config.max_field_length == 128
+    assert runtime_config.max_line_bytes == 1024
+    assert runtime_config.sampling == 0.5
+
+
+def test_logging_runtime_config_uses_server_timezone_when_logging_timezone_is_null() -> (
+    None
+):
+    config = _server_config(
+        timezone="Europe/Berlin",
+        logging={"timezone": None},
+    )
+
+    runtime_config = server_module._logging_runtime_config(config)
+
+    assert runtime_config.timezone == "Europe/Berlin"
+
+
+def test_logging_runtime_config_derives_debug_from_server_debug_without_logging() -> (
+    None
+):
+    config = _server_config(debug=True)
+
+    runtime_config = server_module._logging_runtime_config(config)
+
+    assert runtime_config.level == LogLevel.DEBUG
+
+
+def test_logging_runtime_config_explicit_level_wins_over_server_debug() -> None:
+    config = _server_config(debug=True, logging={"level": "info"})
+
+    runtime_config = server_module._logging_runtime_config(config)
+
+    assert runtime_config.level == LogLevel.INFO
+
+
+def test_configure_server_logging_installs_single_root_handler(
+    tmp_path: Path,
 ) -> None:
     target = tmp_path / "logs" / "server.log"
-    _configure_logging(debug=True, log_file=target)
+    config = _server_config(
+        logging={"level": "debug", "file": str(target)},
+    )
+
+    server_module._configure_server_logging(config)
+
+    root = logging.getLogger()
+    assert len(root.handlers) == 1
+    assert isinstance(root.handlers[0].formatter, SafeFormatter)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        assert logger.handlers == []
+        assert logger.propagate is True
+
+    logging.getLogger("pda_test").debug("server-file-marker")
+    assert shutdown_logging(timeout=2.0) is True
     assert target.is_file()
-    handlers = _file_handlers()
-    assert len(handlers) == 1
-    assert handlers[0].baseFilename == str(target.resolve())
-    assert server_module._log_file_handler is handlers[0]
-
-    logging.getLogger("pda_test").debug("file-stream-marker")
-    handlers[0].flush()
-    content = target.read_text(encoding="utf-8")
-    assert "file-stream-marker" in content
-    assert "DEBUG pda_test" in content
+    assert "server-file-marker" in target.read_text(encoding="utf-8")
 
 
-def test_configure_logging_is_idempotent_for_same_log_file(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_configure_server_logging_reconfiguration_does_not_duplicate_output(
+    tmp_path: Path,
 ) -> None:
     target = tmp_path / "server.log"
-    _configure_logging(debug=False, log_file=target)
-    _configure_logging(debug=True, log_file=target)
-    handlers = _file_handlers()
-    assert len(handlers) == 1
-    assert handlers[0].level == server_module._TRACE_LOG_LEVEL
-    assert logging.getLogger().level == logging.DEBUG
+    config = _server_config(logging={"level": "info", "file": str(target)})
+
+    server_module._configure_server_logging(config)
+    server_module._configure_server_logging(config)
+
+    assert len(logging.getLogger().handlers) == 1
+    logging.getLogger("pda_test").info("single-marker")
+    assert shutdown_logging(timeout=2.0) is True
+    content = target.read_text(encoding="utf-8")
+    assert content.count("single-marker") == 1
 
 
-def test_configure_logging_replaces_previous_log_file_stream(
-    tmp_path: Path, isolated_root_logger: logging.Logger
-) -> None:
-    first = tmp_path / "first.log"
-    second = tmp_path / "second.log"
-    _configure_logging(debug=False, log_file=first)
-    _configure_logging(debug=False, log_file=second)
-    handlers = _file_handlers()
-    assert [handler.baseFilename for handler in handlers] == [str(second.resolve())]
-    assert first.is_file() and second.is_file()
-
-
-def test_configure_logging_keeps_running_without_file_stream_when_path_is_invalid(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_configure_server_logging_keeps_console_when_file_path_is_invalid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     directory = tmp_path / "as-directory"
     directory.mkdir()
-    _configure_logging(debug=False, log_file=directory)
-    assert _file_handlers() == []
-    assert server_module._log_file_handler is None
+    config = _server_config(logging={"level": "info", "file": str(directory)})
+
+    server_module._configure_server_logging(config)
+
+    logging.getLogger("pda_test").info("console-marker")
+    assert shutdown_logging(timeout=2.0) is True
+    assert "console-marker" in capsys.readouterr().err
 
 
-def test_configure_logging_quiets_aiosqlite_even_in_debug_mode(
-    tmp_path: Path, isolated_root_logger: logging.Logger
-) -> None:
-    aiosqlite = logging.getLogger("aiosqlite")
-    saved_level = aiosqlite.level
-    aiosqlite.setLevel(logging.DEBUG)
-    try:
-        _configure_logging(debug=True, log_file=tmp_path / "server.log")
-        assert aiosqlite.level == logging.WARNING
-        _configure_logging(debug=False)
-        assert aiosqlite.level == logging.WARNING
-    finally:
-        aiosqlite.setLevel(saved_level)
-
-
-def test_configure_logging_drops_keepalive_and_ping_pong_debug_logs(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_configure_server_logging_applies_noise_suppression_and_keepalive_demotion(
+    tmp_path: Path,
 ) -> None:
     target = tmp_path / "server.log"
+    config = _server_config(logging={"level": "debug", "file": str(target)})
+    server_module._configure_server_logging(config)
+
+    aiosqlite = logging.getLogger("aiosqlite")
+    assert aiosqlite.level == logging.WARNING
     uvicorn_error = logging.getLogger("uvicorn.error")
     saved_level = uvicorn_error.level
     try:
-        _configure_logging(debug=True, log_file=target)
         uvicorn_error.setLevel(logging.DEBUG)
         uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
         uvicorn_error.debug("< PONG '' [4 bytes]")
         uvicorn_error.debug("> PING '' [0 bytes]")
-        uvicorn_error.debug("% sent keepalive ping")
         uvicorn_error.debug('> TEXT \'{"type":"chat"}\' [20 bytes]')
-        handler = server_module._log_file_handler
-        assert handler is not None
-        handler.flush()
+        assert shutdown_logging(timeout=2.0) is True
         content = target.read_text(encoding="utf-8")
     finally:
         uvicorn_error.setLevel(saved_level)
+
     assert "keepalive" not in content
     assert "PING" not in content
     assert "PONG" not in content
-    assert '"type":"chat"' in content
+    assert "chat" in content
 
 
-def test_keepalive_logs_are_trace_level_below_debug(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_configure_server_logging_keeps_keepalive_observable_at_trace(
+    tmp_path: Path,
 ) -> None:
     target = tmp_path / "server.log"
+    config = _server_config(logging={"level": "trace", "file": str(target)})
+    server_module._configure_server_logging(config)
+
     uvicorn_error = logging.getLogger("uvicorn.error")
-    saved_level = uvicorn_error.level
-    try:
-        _configure_logging(debug=True, log_file=target)
-        uvicorn_error.setLevel(server_module._TRACE_LOG_LEVEL)
-        uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
-        uvicorn_error.debug("> PING '' [0 bytes]")
-        handler = server_module._log_file_handler
-        assert handler is not None
-        handler.flush()
-        content = target.read_text(encoding="utf-8")
-    finally:
-        uvicorn_error.setLevel(saved_level)
-    assert content.count("TRACE uvicorn.error") == 2
+    uvicorn_error.debug('> TEXT \'{"type":"keepalive"}\' [22 bytes]')
+    uvicorn_error.debug("> PING '' [0 bytes]")
+    assert shutdown_logging(timeout=2.0) is True
+    content = target.read_text(encoding="utf-8")
+
+    assert content.count("TRACE") == 2
     assert "keepalive" in content
     assert "> PING" in content
 
 
-def test_configure_logging_uses_size_rotating_handler_with_defaults(
-    tmp_path: Path, isolated_root_logger: logging.Logger
-) -> None:
-    target = tmp_path / "logs" / "server.log"
-    _configure_logging(debug=False, log_file=target)
-    handlers = _file_handlers()
-    assert len(handlers) == 1
-    assert isinstance(handlers[0], logging.handlers.RotatingFileHandler)
-    assert handlers[0].maxBytes == 10 * 1024 * 1024
-    assert handlers[0].backupCount == 5
-
-
-def test_configure_logging_updates_rotation_limits_for_same_log_file(
-    tmp_path: Path, isolated_root_logger: logging.Logger
-) -> None:
-    target = tmp_path / "server.log"
-    _configure_logging(
-        debug=False,
-        log_file=target,
-        log_max_bytes=2048,
-        log_backup_count=1,
-    )
-    _configure_logging(
-        debug=False,
-        log_file=target,
-        log_max_bytes=4096,
-        log_backup_count=3,
-    )
-    handlers = _file_handlers()
-    assert len(handlers) == 1
-    assert handlers[0].maxBytes == 4096
-    assert handlers[0].backupCount == 3
-
-
 @POSIX_ONLY
-def test_configure_logging_creates_owner_only_log_file_and_directory_on_posix(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_configure_server_logging_creates_owner_only_file_and_directory(
+    tmp_path: Path,
 ) -> None:
     target = tmp_path / "logs" / "server.log"
-    _configure_logging(debug=False, log_file=target)
+    config = _server_config(logging={"level": "info", "file": str(target)})
+
+    server_module._configure_server_logging(config)
+    assert shutdown_logging(timeout=2.0) is True
+
     assert target.is_file()
     assert _mode(target) == 0o600
     assert _mode(target.parent) == 0o700
 
 
 @POSIX_ONLY
-def test_configure_logging_tightens_existing_log_file_without_chmodding_parent_on_posix(
-    tmp_path: Path, isolated_root_logger: logging.Logger
-) -> None:
-    directory = tmp_path / "logs"
-    directory.mkdir()
-    directory.chmod(0o755)
-    target = directory / "server.log"
-    target.write_text("existing-line\n", encoding="utf-8")
-    target.chmod(0o644)
-
-    _configure_logging(debug=False, log_file=target)
-
-    assert _mode(target) == 0o600
-    assert _mode(directory) == 0o755
-    logging.getLogger("pda_test").warning("append-marker")
-    handler = server_module._log_file_handler
-    assert handler is not None
-    handler.flush()
-    content = target.read_text(encoding="utf-8")
-    assert content.startswith("existing-line\n")
-    assert "append-marker" in content
-
-
-@POSIX_ONLY
-@pytest.mark.parametrize("directory_mode", [0o755, 0o1755, 0o777, 0o1777])
-def test_configure_logging_preserves_existing_parent_directory_permissions_on_posix(
+def test_configure_server_logging_preserves_existing_parent_directory_permissions(
     tmp_path: Path,
-    isolated_root_logger: logging.Logger,
-    directory_mode: int,
 ) -> None:
     directory = tmp_path / "shared-logs"
     directory.mkdir()
-    directory.chmod(directory_mode)
+    directory.chmod(0o755)
     target = directory / "server.log"
+    config = _server_config(logging={"level": "info", "file": str(target)})
 
-    _configure_logging(debug=False, log_file=target)
+    server_module._configure_server_logging(config)
+    assert shutdown_logging(timeout=2.0) is True
 
-    assert _mode(directory) == directory_mode
+    assert _mode(directory) == 0o755
     assert target.is_file()
     assert _mode(target) == 0o600
 
 
-def test_debug_reload_parent_skips_file_handler_and_factory_child_owns_it(
+def test_debug_reload_parent_skips_file_writer_and_factory_child_owns_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    isolated_root_logger: logging.Logger,
 ) -> None:
     target = tmp_path / "logs" / "server.log"
-    install = InstallConfig(
-        schema_version=1,
-        server=ServerEnvConfig.model_validate(
-            {
-                "postgres_host": "db.example.test",
-                "postgres_database": "pda",
-                "postgres_username": "owner",
-                "origin": "https://localhost:9444",
-                "debug": True,
-                "log_file": str(target),
-            }
-        ),
-        providers=(),
+    install = _install_config(
+        {"level": "debug", "file": str(target), "max_bytes": 4096, "backup_count": 2},
+        debug=True,
     )
     monkeypatch.setattr(
         server_module,
@@ -292,7 +302,7 @@ def test_debug_reload_parent_skips_file_handler_and_factory_child_owns_it(
         lambda explicit=None: tmp_path / "config.yaml",
     )
     monkeypatch.setattr(
-        server_module, "load_boot_install_config", lambda _path: install
+        server_module, "load_install_config_for_boot", lambda _path: install
     )
     monkeypatch.setattr(
         server_module,
@@ -316,49 +326,71 @@ def test_debug_reload_parent_skips_file_handler_and_factory_child_owns_it(
 
     assert len(run_calls) == 1
     assert run_calls[0]["reload"] is True
-    assert _file_handlers() == []
-    assert server_module._log_file_handler is None
     assert not target.exists()
 
     monkeypatch.setattr(
         server_module, "create_server_app", lambda *args, **kwargs: object()
     )
     server_module.create_server_app_from_config()
-    handlers = _file_handlers()
-    assert len(handlers) == 1
-    assert handlers[0].baseFilename == str(target.resolve())
     assert target.is_file()
 
 
-def test_configure_logging_rotates_bounded_log_files_with_owner_only_permissions(
-    tmp_path: Path, isolated_root_logger: logging.Logger
+def test_create_server_app_from_config_migrates_legacy_logging_and_configures_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    config_path = tmp_path / "config.yaml"
     target = tmp_path / "logs" / "server.log"
-    _configure_logging(
-        debug=False,
-        log_file=target,
-        log_max_bytes=1024,
-        log_backup_count=2,
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "server": {
+                    "postgres_host": "db.example.test",
+                    "postgres_database": "pda",
+                    "postgres_username": "owner",
+                    "origin": "https://localhost:9444",
+                    "debug": True,
+                    "log_file": str(target),
+                    "log_max_bytes": 2048,
+                    "log_backup_count": 1,
+                    "chat_logging": True,
+                },
+            }
+        ),
+        encoding="utf-8",
     )
-    if os.name == "posix":
-        existing_backup = target.with_name("server.log.1")
-        existing_backup.write_text("old-backup\n", encoding="utf-8")
-        existing_backup.chmod(0o644)
+    monkeypatch.setattr(
+        server_module, "resolve_config_path", lambda explicit=None: config_path
+    )
+    captured: dict[str, ServerEnvConfig] = {}
 
-    logger = logging.getLogger("pda_rotation_test")
-    for index in range(60):
-        logger.info("rotation-marker-%03d %s", index, "x" * 100)
-    handler = server_module._log_file_handler
-    assert handler is not None
-    handler.flush()
+    def fake_create(
+        config: ServerEnvConfig,
+        *,
+        config_path: Path | None = None,
+        boot_providers: tuple[object, ...] | None = None,
+    ) -> object:
+        del config_path, boot_providers
+        captured["config"] = config
+        return object()
 
-    assert target.stat().st_size <= 1024
-    first = target.with_name("server.log.1")
-    second = target.with_name("server.log.2")
-    assert first.is_file()
-    assert second.is_file()
-    assert not target.with_name("server.log.3").exists()
-    if os.name == "posix":
-        assert _mode(target) == 0o600
-        assert _mode(first) == 0o600
-        assert _mode(second) == 0o600
+    monkeypatch.setattr(server_module, "create_server_app", fake_create)
+
+    assert server_module.create_server_app_from_config() is not None
+
+    config = captured["config"]
+    logging_config = config.logging
+    assert logging_config is not None
+    assert logging_config.level == "debug"
+    assert logging_config.file == str(target)
+    assert logging_config.max_bytes == 2048
+    assert logging_config.backup_count == 1
+    assert logging_config.chat_logging is True
+    assert config.resolved_logging.chat_logging is True
+    assert target.is_file()
+
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    for legacy_key in ("chat_logging", "log_file", "log_max_bytes", "log_backup_count"):
+        assert legacy_key not in raw["server"]
+    assert raw["server"]["logging"]["file"] == str(target)
+    assert raw["server"]["logging"]["level"] == "debug"

@@ -26,6 +26,7 @@ from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_loggin
 from pda_logging.context import clear_trace
 from pda_logging.testing import MemoryCaptureSink
 from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.install_config import InstallConfig, InstallConfigError
 
 SECRET_MARKERS = (
     "SYNTH_SECRET_SEGMENT",
@@ -420,7 +421,7 @@ def test_configure_logging_enables_api_http_request_events(
             "postgres_username": "owner",
         }
     )
-    server_module._configure_logging(debug=True)
+    configure_logging(LoggingRuntimeConfig(level="debug"))
     app = create_server_app(config, config_path=Path("config.yaml"))
 
     async def request() -> int:
@@ -448,7 +449,12 @@ def test_create_server_app_from_config_bootstrap_installs_request_logging(
         "resolve_config_path",
         lambda explicit=None: tmp_path / "config.yaml",
     )
-    monkeypatch.setattr(server_module, "load_boot_install_config", lambda _path: None)
+    def missing_config(_path: Path) -> InstallConfig:
+        raise InstallConfigError("config_missing", "missing")
+
+    monkeypatch.setattr(
+        server_module, "load_install_config_for_boot", missing_config
+    )
     monkeypatch.setattr(
         server_module,
         "create_bootstrap_setup_app",

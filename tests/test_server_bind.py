@@ -9,7 +9,7 @@ import pytest
 
 from pda_api import server as server_module
 from pda_persistence.env_config import ServerEnvConfig
-from pda_persistence.install_config import InstallConfig
+from pda_persistence.install_config import InstallConfig, InstallConfigError
 
 
 @pytest.mark.parametrize(
@@ -60,7 +60,9 @@ def _patch_main_dependencies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "_ensure_localhost_cert",
         lambda _directory: (tmp_path / "key.pem", tmp_path / "cert.pem"),
     )
-    monkeypatch.setattr(server_module, "_configure_logging", lambda **kwargs: None)
+    monkeypatch.setattr(
+        server_module, "configure_logging", lambda *args, **kwargs: None
+    )
 
 
 def test_main_uses_explicit_host_for_configured_server(
@@ -69,7 +71,7 @@ def test_main_uses_explicit_host_for_configured_server(
     install = _install_config("https://localhost:9444")
     _patch_main_dependencies(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        server_module, "load_boot_install_config", lambda _path: install
+        server_module, "load_install_config_for_boot", lambda _path: install
     )
     monkeypatch.setattr(
         server_module, "create_server_app", lambda *args, **kwargs: object()
@@ -92,7 +94,10 @@ def test_main_uses_explicit_host_for_bootstrap_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_main_dependencies(tmp_path, monkeypatch)
-    monkeypatch.setattr(server_module, "load_boot_install_config", lambda _path: None)
+    def missing_config(_path: Path) -> InstallConfig:
+        raise InstallConfigError("config_missing", "missing")
+
+    monkeypatch.setattr(server_module, "load_install_config_for_boot", missing_config)
     bind_hosts: list[str | None] = []
 
     def fake_bootstrap(

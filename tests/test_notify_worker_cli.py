@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import subprocess
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import cast
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import insert, select
 
+from pda_logging import shutdown_logging
 from pda_notifications.channels.base import NotificationProvider
 from pda_notifications.channels.config import (
     ChannelKind,
@@ -47,6 +48,12 @@ from pda_persistence.server_timezone import PostgresServerTimezoneStore
 from pda_worker import notify
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _clean_logging_state() -> Iterator[None]:
+    yield
+    shutdown_logging(timeout=2.0)
 
 
 def _install_config() -> InstallConfig:
@@ -159,18 +166,18 @@ def test_cli_parser_rejects_invalid_poll_interval(value: str) -> None:
 
 
 def test_main_returns_2_for_missing_config_without_logging_path(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     missing = tmp_path / "missing-secret-name.yaml"
-    with caplog.at_level(logging.ERROR, logger="pda_worker.notify"):
-        code = notify.main(["--config", str(missing)])
+    code = notify.main(["--config", str(missing)])
     assert code == 2
-    assert "notify_worker_config_error code=config_missing" in caplog.text
-    assert str(missing) not in caplog.text
+    err = capsys.readouterr().err
+    assert "notify_worker_config_error code=config_missing" in err
+    assert str(missing) not in err
 
 
 def test_main_returns_2_for_invalid_config_without_logging_secrets(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     secret = "sk-config-secret-must-not-leak"
     config_path = tmp_path / "config.yaml"
@@ -191,12 +198,12 @@ def test_main_returns_2_for_invalid_config_without_logging_secrets(
         ),
         encoding="utf-8",
     )
-    with caplog.at_level(logging.ERROR, logger="pda_worker.notify"):
-        code = notify.main(["--config", str(config_path)])
+    code = notify.main(["--config", str(config_path)])
     assert code == 2
-    assert "notify_worker_config_error code=invalid_config" in caplog.text
-    assert secret not in caplog.text
-    assert str(config_path) not in caplog.text
+    err = capsys.readouterr().err
+    assert "notify_worker_config_error code=invalid_config" in err
+    assert secret not in err
+    assert str(config_path) not in err
 
 
 def test_main_once_runs_tick_and_records_heartbeat_then_closes(

@@ -14,7 +14,6 @@ import yaml
 from pydantic import ValidationError
 
 import pda_persistence.install_config as install_config_module
-from pda_api.server import load_boot_install_config
 from pda_persistence.env_config import (
     ServerEnvConfig,
     ServerLoggingConfig,
@@ -1291,7 +1290,7 @@ def test_boot_loader_lock_open_failure_degrades_without_failing_boot(
     assert "synthetic-secret" not in caplog.text
 
 
-def test_load_boot_install_config_legacy_log_file_populates_resolved_logging(
+def test_load_install_config_for_boot_legacy_log_file_populates_resolved_logging(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "config.yaml"
@@ -1303,7 +1302,7 @@ def test_load_boot_install_config_legacy_log_file_populates_resolved_logging(
         chat_logging=True,
     )
 
-    install = load_boot_install_config(path)
+    install = load_install_config_for_boot(path)
 
     assert install is not None
     resolved = install.server.resolved_logging
