@@ -1393,6 +1393,213 @@ test("reissueExpiredSession recovers a stored device key when no in-memory bindi
   }
 });
 
+test("device management helpers list, rename and revoke while clearing only the current binding", async () => {
+  const deviceKey = await load("/src/deviceKey.ts");
+  const authApi = await load("/src/authApi.ts");
+  const { storage } = memoryStorage();
+  deviceKey.configureDeviceKeyEnvironment({
+    storage,
+    origin: "https://assistant.example.test",
+  });
+  deviceKey.setActiveDeviceBinding(null);
+  const fetchStub = installFetchStub((call) => {
+    if (call.url === "/api/v1/auth/devices" && call.method === "GET") {
+      return jsonResponse({
+        items: [
+          {
+            id: "device-1",
+            name: "노트북",
+            client_type: "web",
+            trust_state: "trusted",
+            assurance_level: 1,
+            last_seen_at: "2026-12-31T09:00:00Z",
+            created_at: "2026-12-01T09:00:00Z",
+            key_state: "active",
+            current: true,
+            token: "device-secret-token",
+          },
+        ],
+      });
+    }
+    if (call.url === "/api/v1/auth/device-rename") {
+      return jsonResponse({ ok: true });
+    }
+    if (call.url === "/api/v1/auth/revoke-device") {
+      return jsonResponse({ ok: true });
+    }
+    throw new Error(`unexpected url ${call.url}`);
+  });
+  try {
+    const devices = await authApi.listDevices();
+    assert.equal(devices.length, 1);
+    assert.deepEqual(devices[0], {
+      id: "device-1",
+      name: "노트북",
+      client_type: "web",
+      trust_state: "trusted",
+      assurance_level: 1,
+      last_seen_at: "2026-12-31T09:00:00Z",
+      created_at: "2026-12-01T09:00:00Z",
+      key_state: "active",
+      current: true,
+    });
+    assert.equal("token" in devices[0], false, "secret tokens must not be kept");
+    assert.deepEqual(
+      fetchStub.calls.map((call) => `${call.method} ${call.url}`),
+      ["GET /api/v1/auth/devices"],
+    );
+
+    await authApi.renameDevice("device-1", "새 이름");
+    assert.equal(fetchStub.calls[1].method, "POST");
+    assert.equal(fetchStub.calls[1].url, "/api/v1/auth/device-rename");
+    assert.deepEqual(fetchStub.calls[1].body, {
+      id: "device-1",
+      name: "새 이름",
+    });
+
+    deviceKey.setActiveDeviceBinding({
+      deviceId: "device-2",
+      sessionId: "session-2",
+    });
+    await authApi.revokeDevice("device-1");
+    assert.deepEqual(deviceKey.getActiveDeviceBinding(), {
+      deviceId: "device-2",
+      sessionId: "session-2",
+    });
+    await authApi.revokeDevice("device-2");
+    assert.equal(deviceKey.getActiveDeviceBinding(), null);
+    assert.deepEqual(fetchStub.calls[2].body, { id: "device-1" });
+    assert.deepEqual(fetchStub.calls[3].body, { id: "device-2" });
+  } finally {
+    deviceKey.setActiveDeviceBinding(null);
+    deviceKey.configureDeviceKeyEnvironment(null);
+    fetchStub.restore();
+  }
+});
+
+test("SecuritySettings lists devices and Passkey metadata without raw credential ids or secrets", async () => {
+  const { SecuritySettings, formatSecurityTimestamp } = await load(
+    "/src/SecuritySettings.tsx",
+  );
+  const markup = renderToStaticMarkup(
+    React.createElement(SecuritySettings, {
+      onChanged: async () => {},
+      deviceKeySupported: true,
+      deviceStatus: {
+        deviceTrusted: true,
+        assuranceLevel: 1,
+        stepUpRequired: false,
+        deviceKeyState: "active",
+        deviceId: "device-1",
+        sessionId: "session-1",
+      },
+      initialDevices: [
+        {
+          id: "device-1",
+          name: "노트북",
+          client_type: "web",
+          trust_state: "trusted",
+          assurance_level: 1,
+          last_seen_at: "2026-12-31T09:00:00Z",
+          key_state: "active",
+          token: "device-secret-token",
+        },
+        {
+          id: "device-2",
+          name: "휴대폰",
+          client_type: "pwa",
+          trust_state: "expired",
+          assurance_level: 0,
+          last_seen_at: "2026-12-30T09:00:00Z",
+          key_state: "revoked",
+        },
+        {
+          id: "device-3",
+          name: "태블릿",
+          client_type: "web",
+          trust_state: "pending",
+          assurance_level: 0,
+          key_state: "none",
+        },
+        {
+          id: "device-4",
+          name: "분실 기기",
+          client_type: "web",
+          trust_state: "revoked",
+          assurance_level: 0,
+          key_state: "revoked",
+        },
+      ],
+      initialPasskeys: [
+        {
+          id: "raw-credential-id-secret-123",
+          label: "아이폰",
+          sync_kind: "synced",
+          created_at: "2026-12-01T00:00:00Z",
+          last_used_at: "2026-12-31T08:00:00Z",
+          secret: "passkey-secret-token",
+        },
+        {
+          id: "raw-credential-id-secret-456",
+          label: "노트북 키",
+          sync_kind: "device_bound",
+          created_at: "2026-12-02T00:00:00Z",
+          last_used_at: null,
+        },
+        {
+          id: "raw-credential-id-secret-789",
+          label: "알 수 없는 키",
+          sync_kind: "unknown",
+          created_at: "2026-12-03T00:00:00Z",
+          last_used_at: null,
+        },
+      ],
+    }),
+  );
+  assertNoForbiddenTerms(markup, "SecuritySettings(devices)");
+  assert.match(markup, /등록된 기기/);
+  assert.match(markup, /노트북/);
+  assert.match(markup, /휴대폰/);
+  assert.match(markup, /신뢰됨/);
+  assert.match(markup, /만료됨/);
+  assert.match(markup, /대기/);
+  assert.match(markup, /폐기됨/);
+  assert.match(markup, /보안 수준: 높음/);
+  assert.match(markup, /보안 수준: 기본/);
+  assert.match(markup, /키 상태: 활성/);
+  assert.match(markup, /키 상태: 폐기됨/);
+  assert.match(markup, /키 상태: 없음/);
+  assert.ok(markup.includes(formatSecurityTimestamp("2026-12-31T09:00:00Z")));
+  assert.match(markup, /이름 변경/);
+  assert.match(markup, /기기 폐기/);
+
+  assert.match(markup, /아이폰/);
+  assert.match(markup, /동기화 패스키/);
+  assert.match(markup, /기기 귀속 패스키/);
+  assert.match(markup, /종류 확인 불가/);
+  assert.ok(markup.includes(formatSecurityTimestamp("2026-12-01T00:00:00Z")));
+  assert.ok(markup.includes(formatSecurityTimestamp("2026-12-31T08:00:00Z")));
+  assert.ok(!markup.includes("raw-credential-id-secret-123"));
+  assert.ok(!markup.includes("raw-credential-id-secret-456"));
+  assert.ok(!markup.includes("raw-credential-id-secret-789"));
+  assert.ok(!markup.includes("device-secret-token"));
+  assert.ok(!markup.includes("passkey-secret-token"));
+});
+
+test("RecoveryPasskeyCard states that all existing Passkeys were revoked", async () => {
+  const { RecoveryPasskeyCard } = await load("/src/AuthScreens.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(RecoveryPasskeyCard, {
+      busy: false,
+      passkeyName: "",
+      onPasskeyNameChange: () => {},
+      onSubmit: () => {},
+    }),
+  );
+  assert.match(markup, /기존 Passkey가 모두 폐기됨/);
+  assert.match(markup, /복구 Passkey 등록 계속/);
+});
+
 test("Level 0 session_expired does not call device-proof-options", async () => {
   const deviceKey = await load("/src/deviceKey.ts");
   const authApi = await load("/src/authApi.ts");

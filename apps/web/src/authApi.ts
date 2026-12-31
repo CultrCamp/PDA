@@ -763,19 +763,24 @@ const BINDING_CLEARING_ACTIONS = new Set([
   "revoke-all",
   "revoke-session",
   "revoke-credential",
+  "revoke-device",
   "recover",
 ]);
 
 function clearBindingAfterCommand(action: string, body: unknown): void {
   if (!BINDING_CLEARING_ACTIONS.has(action)) return;
-  if (action === "revoke-session") {
+  if (action === "revoke-session" || action === "revoke-device") {
     const id =
       body !== null && typeof body === "object"
         ? (body as { id?: unknown }).id
         : undefined;
     const binding = getActiveDeviceBinding();
-    // Revoking a different session must keep the active device binding.
-    if (binding && typeof id === "string" && id !== binding.sessionId) return;
+    // Revoking a different session/device must keep the active device binding.
+    if (action === "revoke-session") {
+      if (binding && typeof id === "string" && id !== binding.sessionId) return;
+    } else if (binding && typeof id === "string" && id !== binding.deviceId) {
+      return;
+    }
   }
   setActiveDeviceBinding(null);
 }
@@ -817,6 +822,116 @@ export async function command<T>(action: string, body: unknown = {}): Promise<T>
   const result = (await response.json()) as T;
   clearBindingAfterCommand(action, body);
   return result;
+}
+
+export type AuthDevice = {
+  id: string;
+  name: string;
+  client_type: string;
+  trust_state: string;
+  assurance_level?: number;
+  last_seen_at?: string | number | null;
+  created_at?: string | number | null;
+  key_state?: unknown;
+  current?: boolean;
+};
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function optionalTimestamp(
+  value: unknown,
+): string | number | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string" && value !== "") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return undefined;
+}
+
+function parseDeviceList(payload: unknown): AuthDevice[] {
+  const record =
+    payload !== null && typeof payload === "object"
+      ? (payload as Record<string, unknown>)
+      : null;
+  const raw = Array.isArray(payload)
+    ? payload
+    : (record?.items ?? record?.devices);
+  if (!Array.isArray(raw)) return [];
+  const devices: AuthDevice[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    const id =
+      typeof item.id === "string" && item.id !== ""
+        ? item.id
+        : typeof item.device_id === "string" && item.device_id !== ""
+          ? item.device_id
+          : "";
+    if (id === "") continue;
+    const device: AuthDevice = {
+      id,
+      name:
+        typeof item.name === "string" && item.name.trim() !== ""
+          ? item.name
+          : "이름 없음",
+      client_type:
+        typeof item.client_type === "string" ? item.client_type : "",
+      trust_state:
+        typeof item.trust_state === "string" ? item.trust_state : "pending",
+    };
+    const assurance = optionalNumber(item.assurance_level);
+    if (assurance !== undefined) device.assurance_level = assurance;
+    const lastSeen = optionalTimestamp(item.last_seen_at);
+    if (lastSeen !== undefined) device.last_seen_at = lastSeen;
+    const created = optionalTimestamp(item.created_at);
+    if (created !== undefined) device.created_at = created;
+    const keyState =
+      item.key_state ?? item.device_key_state ?? item.key;
+    if (keyState !== undefined) device.key_state = keyState;
+    if (typeof item.current === "boolean") device.current = item.current;
+    devices.push(device);
+  }
+  return devices;
+}
+
+/**
+ * List registered devices. Secrets such as tokens or key material are never
+ * requested or rendered; only display metadata is normalized.
+ */
+export async function listDevices(): Promise<AuthDevice[]> {
+  const response = await authenticatedFetch("/api/v1/auth/devices", {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const payload = await readErrorPayload(response);
+    const code =
+      typeof payload?.code === "string" && payload.code !== ""
+        ? payload.code
+        : undefined;
+    const message =
+      typeof payload?.message === "string" && payload.message.trim() !== ""
+        ? payload.message
+        : fallbackCommandMessage(response.status);
+    clearBindingOnAuthError(code);
+    throw new RequestError(message, response.status, code);
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  return parseDeviceList(payload);
+}
+
+export async function renameDevice(id: string, name: string): Promise<void> {
+  await command<{ ok?: boolean }>("device-rename", { id, name });
+}
+
+export async function revokeDevice(id: string): Promise<void> {
+  await command<{ ok?: boolean }>("revoke-device", { id });
 }
 
 let inFlightRotation: Promise<void> | null = null;
