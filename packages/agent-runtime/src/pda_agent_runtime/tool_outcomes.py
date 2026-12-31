@@ -21,6 +21,13 @@ Invariants enforced by this module:
 
 Operational events never include tool input arguments, tool output content,
 external exception strings, or result hashes such as ``result_sha256``.
+
+The terminal ``tool.call.summary`` event is emitted once via ``emit_once``
+with the approved structured fields: ``tool_id``, ``effect_class``,
+``outcome``, ``reason``, ``duration_ms``, ``policy_version``, ``attempt``,
+``retry_index``, ``has_structured_content`` and ``is_error``. Missing
+execution identifiers are omitted rather than fabricated, and raw tool I/O is
+never part of any operational event.
 """
 
 from __future__ import annotations
@@ -572,7 +579,14 @@ def emit_tool_call_summary(
     has_structured_content: bool = False,
     is_error: bool = False,
 ) -> None:
-    """Emit the terminal ``tool.call.summary`` event exactly once."""
+    """Emit the terminal ``tool.call.summary`` event exactly once.
+
+    Approved fields are ``tool_id``, ``effect_class``, ``outcome``, ``reason``,
+    ``duration_ms``, ``policy_version``, ``attempt``, ``retry_index``,
+    ``has_structured_content`` and ``is_error``. Raw tool arguments, raw tool
+    results, ``result_sha256`` and external exception text are never included.
+    Missing identifiers are omitted rather than fabricated.
+    """
 
     normalized = _normalize_outcome(outcome)
     safe_reason = _safe_reason(reason)

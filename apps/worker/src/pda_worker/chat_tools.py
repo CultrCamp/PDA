@@ -40,6 +40,7 @@ from pda_agent_runtime.tool_outcomes import (
     tool_unknown_reason_for_code,
 )
 from pda_agents import AgentManifest, AgentRole
+from pda_logging.content import ContentCapturePolicy, ContentCategory
 from pda_logging.context import child_span, get_trace
 from pda_logging.timing import elapsed_ms
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
@@ -89,6 +90,22 @@ def _attempt_from_trace() -> int | None:
     attempt = current.attempt
     if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 0:
         return attempt
+    return None
+
+
+def _retry_index_from_trace() -> int | None:
+    """Return the active trace retry index only when it is present."""
+
+    current = get_trace()
+    if current is None:
+        return None
+    retry_index = current.retry_index
+    if (
+        isinstance(retry_index, int)
+        and not isinstance(retry_index, bool)
+        and retry_index >= 0
+    ):
+        return retry_index
     return None
 
 
@@ -199,6 +216,18 @@ class ChatToolDenial:
 
 @dataclass(frozen=True, slots=True)
 class ChatToolSession:
+    """Per-turn policy-wrapped tool session.
+
+    ``content_policy`` routes raw tool I/O only to the isolated content sink.
+    Capture is controlled by ``log_tool_io`` and ``tool_io_scope``: ``args``
+    captures only tool arguments, ``result`` only tool results, and ``both``
+    captures both. When ``log_tool_io`` is ``False`` (regardless of
+    ``tool_io_scope``), when ``tool_io_scope`` is ``off``, or when
+    ``ephemeral`` is ``True``, nothing is captured. Raw tool I/O is never
+    duplicated to operational logs, console, JSON operational output, audit,
+    or metrics.
+    """
+
     service: ToolService
     principal: Principal
     correlation_id: UUID
@@ -212,11 +241,51 @@ class ChatToolSession:
     temporary: bool = False
     widget_engine: WidgetEngine | None = None
     owner_id: UUID | None = None
+    content_policy: ContentCapturePolicy | None = None
+    ephemeral: bool = False
 
     async def _reader(self, *, revalidate: bool = False) -> Principal:
         if revalidate and self.revalidate_principal is not None:
             return await self.revalidate_principal()
         return self.principal
+
+    def _policy_version(self) -> int | None:
+        version = getattr(self.service.policy, "version", None)
+        if isinstance(version, int) and not isinstance(version, bool):
+            return version
+        return None
+
+    def _capture_tool_io(
+        self,
+        category: ContentCategory,
+        *,
+        trace: Trace,
+        call: LLMToolCall,
+        tool_id: str,
+        key: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        policy = self.content_policy
+        if policy is None:
+            return
+        try:
+            policy.capture(
+                category,
+                {
+                    "tool_call_id": call.id,
+                    "tool_id": tool_id,
+                    key: dict(payload),
+                },
+                ephemeral=self.ephemeral,
+                trace={
+                    "trace_id": str(trace.correlation_id),
+                    "job_id": str(trace.job_id),
+                    "request_id": str(trace.request_id),
+                },
+                dedup_key=f"{category.value}:{trace.correlation_id}:{call.id}",
+            )
+        except Exception:  # noqa: BLE001 - capture must not affect tool execution
+            return
 
     def _trace(self, request_id: UUID) -> Trace:
         return Trace(
@@ -329,6 +398,8 @@ class ChatToolSession:
             reason=reason or outcome.value,
             duration_ms=safe_duration,
             effect_class=tool_effect_class(effect),
+            policy_version=self._policy_version(),
+            retry_index=_retry_index_from_trace(),
             has_structured_content=has_structured_content,
             is_error=is_error,
         )
@@ -549,6 +620,14 @@ class ChatToolSession:
             "resource_id": entry.resource_id,
             **raw_arguments,
         }
+        self._capture_tool_io(
+            ContentCategory.TOOL_ARGS,
+            trace=trace,
+            call=call,
+            tool_id=entry.tool_id,
+            key="arguments",
+            payload=raw_arguments,
+        )
         key = uuid5(NAMESPACE_URL, f"pda:chat-tool:{self.job_id}:{call.id}")
         try:
             record = await self.service.prepare(
@@ -706,6 +785,14 @@ class ChatToolSession:
 
         if receipt.status == "succeeded":
             raw_result = receipt.result if isinstance(receipt.result, dict) else {}
+            self._capture_tool_io(
+                ContentCategory.TOOL_RESULT,
+                trace=trace,
+                call=call,
+                tool_id=entry.tool_id,
+                key="result",
+                payload=raw_result,
+            )
             is_error = raw_result.get("isError") is True
             outcome = ToolOutcome.FAILED if is_error else ToolOutcome.SUCCEEDED
             reason = "tool_result_error" if is_error else "succeeded"
@@ -822,6 +909,8 @@ async def build_chat_tool_session(
     manifest: AgentManifest | None = None,
     tool_classes: ToolClassSource | None = None,
     temporary: bool = False,
+    content_policy: ContentCapturePolicy | None = None,
+    ephemeral: bool = False,
 ) -> ChatToolSession | None:
     """Build the owner/turn model tool catalog from the server tool registry.
 
@@ -979,4 +1068,6 @@ async def build_chat_tool_session(
         temporary=temporary,
         widget_engine=widget_engine,
         owner_id=owner_id,
+        content_policy=content_policy,
+        ephemeral=ephemeral,
     )
