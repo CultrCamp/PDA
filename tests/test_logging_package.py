@@ -133,7 +133,7 @@ def test_logging_package_manifest_has_no_dependencies() -> None:
     project = data["project"]
     assert isinstance(project, dict)
     assert project["name"] == "pda-logging"
-    assert project["version"] == "1.0.0"
+    assert project["version"] == "1.0.28"
     assert project["requires-python"] == ">=3.15,<3.16"
     assert project["dependencies"] == []
     build_system = data["build-system"]
