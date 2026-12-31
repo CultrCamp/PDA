@@ -41,6 +41,7 @@ from pda_notifications.observability import (
     emit_delivery_failed,
     emit_delivery_finished,
     emit_dnd_suppressed,
+    emit_renotify_scheduled,
 )
 from pda_notifications.policy import NotificationPolicy, TimezoneSource, resolve_tz
 from pda_notifications.proactive import (
@@ -129,6 +130,26 @@ class NotifyWorker:
         )
         self._random_fn = random_fn
         self._quiet_signature: tuple[NotificationPolicy, str | None] | None = None
+        self._fallback_task_ids: set[UUID] = set()
+
+    async def _take_delivery_mode(self, task: DeliveryTask) -> str | None:
+        """Return ``fallback`` for a fallback-enqueued first attempt."""
+
+        if task.id in self._fallback_task_ids:
+            self._fallback_task_ids.discard(task.id)
+            if task.attempt_count <= 1:
+                return "fallback"
+            return None
+        if task.channel == "push" or task.attempt_count > 1:
+            return None
+        # Fallback tasks are enqueued after a failed push; infer across worker
+        # restarts from the persisted push task state.
+        tasks = await self._store.list_tasks(
+            task.owner_id, notification_id=task.notification_id
+        )
+        if any(item.channel == "push" and item.state == "failed" for item in tasks):
+            return "fallback"
+        return None
 
     @property
     def worker_id(self) -> str:
@@ -268,6 +289,9 @@ class NotifyWorker:
         notification: Notification,
         now: datetime,
     ) -> tuple[str, int]:
+        routing, policy_version = await self._store.get_routing_with_version(
+            task.owner_id
+        )
         # Revalidate inbox state and quiet-hours policy right before delivery:
         # a delayed or recovered push task may have been read/acked or deferred.
         if notification.status == "acked" or notification.ack_at is not None:
@@ -286,6 +310,7 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="skipped",
                 reason="notification_acked",
+                policy_version=policy_version,
             )
             return "skipped", 0
         if notification.status == "read" or notification.read_at is not None:
@@ -304,10 +329,10 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="skipped",
                 reason="notification_read",
+                policy_version=policy_version,
             )
             return "skipped", 0
         new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
-        routing = await self._store.get_routing(task.owner_id)
         if new_end is not None:
             new_expires_at = max(
                 task.expires_at,
@@ -327,6 +352,7 @@ class NotifyWorker:
                 notification_id=notification.id,
                 channel="push",
                 reason="quiet_hours",
+                policy_version=policy_version,
             )
             return "deferred", 0
         await self._renew_task_lease(task, routing)
@@ -395,6 +421,7 @@ class NotifyWorker:
                 status="failed",
                 attempt=task.attempt_count,
                 reason=error_code,
+                policy_version=policy_version,
             )
             return "retry_wait", 0
 
@@ -403,6 +430,7 @@ class NotifyWorker:
             notification,
             push_sent=push_sent,
             routing=routing,
+            policy_version=policy_version,
             now=now,
         )
         if push_sent > 0:
@@ -442,12 +470,17 @@ class NotifyWorker:
             enqueue_specs=specs,
             delivery=delivery,
         )
+        if push_sent <= 0:
+            # These dispatches replace a failed push: mark them as fallback so
+            # the delivery event distinguishes them from a new notification.
+            self._fallback_task_ids.update(item.id for item in created)
         if push_sent > 0:
             emit_delivery_finished(
                 notification_id=notification.id,
                 channel="push",
                 status="sent",
                 attempt=task.attempt_count,
+                policy_version=policy_version,
             )
         else:
             emit_delivery_failed(
@@ -457,6 +490,7 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="unknown" if delivery_status == "unknown" else "failed",
                 reason=error_code,
+                policy_version=policy_version,
             )
         return state, len(created)
 
@@ -482,6 +516,9 @@ class NotifyWorker:
         if task.channel == "push":
             raise ValueError("push task routed to channel handler")
         kind: ChannelKind = task.channel
+        routing, policy_version = await self._store.get_routing_with_version(
+            task.owner_id
+        )
         # Revalidate inbox state and quiet-hours policy right before delivery:
         # a delayed task may have been read/acked or become deferred again.
         if notification.status == "acked" or notification.ack_at is not None:
@@ -500,6 +537,8 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="skipped",
                 reason="notification_acked",
+                delivery_mode=await self._take_delivery_mode(task),
+                policy_version=policy_version,
             )
             return "skipped", 0
         if notification.status == "read" or notification.read_at is not None:
@@ -518,11 +557,12 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="skipped",
                 reason="notification_read",
+                delivery_mode=await self._take_delivery_mode(task),
+                policy_version=policy_version,
             )
             return "skipped", 0
         new_end = self._orchestrator.quiet_deferral_until(notification.severity, now)
         if new_end is not None:
-            routing = await self._store.get_routing(task.owner_id)
             new_expires_at = max(
                 task.expires_at,
                 new_end + timedelta(seconds=routing.expires_after_seconds),
@@ -541,9 +581,9 @@ class NotifyWorker:
                 notification_id=notification.id,
                 channel=kind,
                 reason="quiet_hours",
+                policy_version=policy_version,
             )
             return "deferred", 0
-        routing = await self._store.get_routing(task.owner_id)
         await self._renew_task_lease(task, routing)
         try:
             record = await self._store.get_channel(task.owner_id, kind)
@@ -554,7 +594,12 @@ class NotifyWorker:
                 provider_id=kind,
             )
             return await self._complete_channel_result(
-                task, notification, routing, result, now
+                task,
+                notification,
+                routing,
+                result,
+                now,
+                policy_version=policy_version,
             )
         if not record.enabled:
             result = DeliveryResult(
@@ -563,7 +608,12 @@ class NotifyWorker:
                 provider_id=kind,
             )
             return await self._complete_channel_result(
-                task, notification, routing, result, now
+                task,
+                notification,
+                routing,
+                result,
+                now,
+                policy_version=policy_version,
             )
         if not record.configured:
             result = DeliveryResult(
@@ -572,7 +622,12 @@ class NotifyWorker:
                 provider_id=kind,
             )
             return await self._complete_channel_result(
-                task, notification, routing, result, now
+                task,
+                notification,
+                routing,
+                result,
+                now,
+                policy_version=policy_version,
             )
 
         recipient: str | None = None
@@ -585,7 +640,12 @@ class NotifyWorker:
                     provider_id="smtp",
                 )
                 return await self._complete_channel_result(
-                    task, notification, routing, result, now
+                    task,
+                    notification,
+                    routing,
+                    result,
+                    now,
+                    policy_version=policy_version,
                 )
         elif task.destination_ref != f"{kind}:{record.id}":
             result = DeliveryResult(
@@ -594,7 +654,12 @@ class NotifyWorker:
                 provider_id=kind,
             )
             return await self._complete_channel_result(
-                task, notification, routing, result, now
+                task,
+                notification,
+                routing,
+                result,
+                now,
+                policy_version=policy_version,
             )
 
         provider = await self._orchestrator.resolve_provider(
@@ -621,7 +686,12 @@ class NotifyWorker:
                 provider_id=kind,
             )
         return await self._complete_channel_result(
-            task, notification, routing, result, now
+            task,
+            notification,
+            routing,
+            result,
+            now,
+            policy_version=policy_version,
         )
 
     async def _complete_channel_result(
@@ -631,6 +701,8 @@ class NotifyWorker:
         routing: NotificationRouting,
         result: DeliveryResult,
         now: datetime,
+        *,
+        policy_version: int | None = None,
     ) -> tuple[str, int]:
         kind = task.channel
         state: str
@@ -680,12 +752,15 @@ class NotifyWorker:
             next_attempt_at=next_attempt_at,
             delivery=delivery,
         )
+        delivery_mode = await self._take_delivery_mode(task)
         if result.outcome == "sent":
             emit_delivery_finished(
                 notification_id=notification.id,
                 channel=kind,
                 status="sent",
                 attempt=task.attempt_count,
+                delivery_mode=delivery_mode,
+                policy_version=policy_version,
             )
         else:
             emit_delivery_failed(
@@ -695,6 +770,8 @@ class NotifyWorker:
                 attempt=task.attempt_count,
                 outcome="unknown" if result.outcome == "unknown" else "failed",
                 reason=result.error_code,
+                delivery_mode=delivery_mode,
+                policy_version=policy_version,
             )
         return state, 0
 
@@ -762,11 +839,41 @@ class ProactiveNotificationWorker:
         if not due:
             return False
         notification = due[0]
-        await self._notifications.bump_renotify(owner_id, notification.id)
+        updated = await self._notifications.bump_renotify(owner_id, notification.id)
+        _policy, policy_version = await self._notification_policies.get(owner_id)
+        emit_renotify_scheduled(
+            notification_id=updated.id,
+            severity=updated.severity,
+            renotify_count=updated.renotify_count,
+            reason="renotify_due",
+            policy_version=policy_version,
+        )
         if self._dispatcher is not None:
-            await self._dispatcher.deliver(
+            outcome = await self._dispatcher.deliver(
                 owner_id, notification.id, routing=EMERGENCY_ROUTING
             )
+            attempt = max(1, updated.renotify_count)
+            if outcome.sent > 0:
+                emit_delivery_finished(
+                    notification_id=updated.id,
+                    channel="push",
+                    status="sent",
+                    attempt=attempt,
+                    delivery_mode="renotify",
+                    policy_version=policy_version,
+                    renotify_count=updated.renotify_count,
+                )
+            else:
+                emit_delivery_failed(
+                    notification_id=updated.id,
+                    channel="push",
+                    status="timeout" if outcome.timeout > 0 else "failed",
+                    attempt=attempt,
+                    reason="push_timeout" if outcome.timeout > 0 else "push_not_sent",
+                    delivery_mode="renotify",
+                    policy_version=policy_version,
+                    renotify_count=updated.renotify_count,
+                )
         return True
 
     async def _process_claim(
@@ -823,6 +930,7 @@ class ProactiveNotificationWorker:
                 emit_dnd_suppressed(
                     severity=claim.proposal.severity or "NORMAL",
                     reason="quiet_hours",
+                    policy_version=notification_policy_version,
                 )
             await self._delivery_store.defer(
                 claim, due_at=resolution.next_review_at, now=now
@@ -863,6 +971,7 @@ class ProactiveNotificationWorker:
                         channel="push",
                         status="sent",
                         attempt=1,
+                        policy_version=resolution.notification_policy_version,
                     )
                 else:
                     emit_delivery_failed(
@@ -873,6 +982,7 @@ class ProactiveNotificationWorker:
                         reason="push_timeout"
                         if outcome.timeout > 0
                         else "push_not_sent",
+                        policy_version=resolution.notification_policy_version,
                     )
             else:
                 await self._notifications.record_delivery(
@@ -887,6 +997,7 @@ class ProactiveNotificationWorker:
                     channel="inbox",
                     status="sent",
                     attempt=1,
+                    policy_version=resolution.notification_policy_version,
                 )
         await self._delivery_store.finish(
             claim,
