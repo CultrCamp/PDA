@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -23,8 +25,23 @@ from pda_agent_runtime.specialist.tools import (
     resolve_tool_class,
     strip_sensitive_keys,
 )
+from pda_agent_runtime.tool_outcomes import (
+    ToolOutcome,
+    ToolUnknownReason,
+    emit_tool_call_cancelled,
+    emit_tool_call_claimed,
+    emit_tool_call_denied,
+    emit_tool_call_expired,
+    emit_tool_call_finished,
+    emit_tool_call_proposed,
+    emit_tool_call_skipped,
+    emit_tool_call_summary,
+    tool_effect_class,
+    tool_unknown_reason_for_code,
+)
 from pda_agents import AgentManifest, AgentRole
 from pda_logging.context import child_span, get_trace
+from pda_logging.timing import elapsed_ms
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
@@ -61,6 +78,18 @@ def _tool_call_span(**updates: Any) -> AbstractContextManager[Any]:
     if get_trace() is None:
         return nullcontext()
     return child_span(**updates)
+
+
+def _attempt_from_trace() -> int | None:
+    """Return the active trace attempt counter only when it is present."""
+
+    current = get_trace()
+    if current is None:
+        return None
+    attempt = current.attempt
+    if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 0:
+        return attempt
+    return None
 
 
 MAX_TOOL_DESCRIPTION_CHARS = 1024
@@ -156,6 +185,7 @@ class ChatToolEntry:
     resource_id: str
     audit_namespace: Literal["tool", "widget"]
     tool_class: str | None = None
+    effect: str = ""
     result_allowlist: frozenset[str] = frozenset()
     matched_widget_id: str | None = None
 
@@ -202,6 +232,106 @@ class ChatToolSession:
         # then strip sensitive keys even if an allowlist mistakenly named them.
         redacted = redact_allowlisted(result, entry.result_allowlist)
         return cast(dict[str, JsonValue], strip_sensitive_keys(redacted))
+
+    def _emit_lifecycle(
+        self,
+        trace: Trace,
+        call: LLMToolCall,
+        tool_id: str,
+        outcome: ToolOutcome,
+        *,
+        reason: str | None = None,
+        duration_ms: int | None = None,
+        unknown_reason: ToolUnknownReason | None = None,
+        effect: str | None = None,
+        has_structured_content: bool = False,
+        is_error: bool = False,
+    ) -> None:
+        tool_call_id = call.id
+        request_id = str(trace.request_id)
+        trace_id = str(trace.correlation_id)
+        attempt = _attempt_from_trace()
+        safe_duration = 0 if duration_ms is None else max(0, duration_ms)
+        if outcome is ToolOutcome.PROPOSED:
+            emit_tool_call_proposed(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+            )
+            return
+        if outcome is ToolOutcome.CLAIMED:
+            emit_tool_call_claimed(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                reason=reason or "execution_claimed",
+            )
+            return
+        if outcome is ToolOutcome.DENIED:
+            emit_tool_call_denied(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                reason=reason or "denied",
+            )
+        elif outcome is ToolOutcome.EXPIRED:
+            emit_tool_call_expired(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                reason=reason or "tool_call_expired",
+            )
+        elif outcome is ToolOutcome.CANCELLED:
+            emit_tool_call_cancelled(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                reason=reason or "cancelled",
+            )
+        elif outcome is ToolOutcome.SKIPPED:
+            emit_tool_call_skipped(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                reason=reason or "skipped",
+            )
+        else:
+            emit_tool_call_finished(
+                tool_call_id=tool_call_id,
+                tool_id=tool_id,
+                request_id=request_id,
+                trace_id=trace_id,
+                attempt=attempt,
+                outcome=outcome,
+                reason=reason or outcome.value,
+                duration_ms=safe_duration,
+                unknown_reason=unknown_reason,
+            )
+        emit_tool_call_summary(
+            tool_call_id=tool_call_id,
+            tool_id=tool_id,
+            request_id=request_id,
+            trace_id=trace_id,
+            attempt=attempt,
+            outcome=outcome,
+            reason=reason or outcome.value,
+            duration_ms=safe_duration,
+            effect_class=tool_effect_class(effect),
+            has_structured_content=has_structured_content,
+            is_error=is_error,
+        )
 
     async def _render_matched_widget(
         self,
@@ -281,6 +411,9 @@ class ChatToolSession:
         namespace: Literal["tool", "widget"] = "tool",
         outcome_unknown: bool = False,
         call_record: ToolCall | None = None,
+        lifecycle_outcome: ToolOutcome = ToolOutcome.DENIED,
+        started: float | None = None,
+        effect: str | None = None,
     ) -> str:
         await self._record_denied(
             trace,
@@ -296,6 +429,15 @@ class ChatToolSession:
             outcome="denied",
             code=code,
         )
+        self._emit_lifecycle(
+            trace,
+            call,
+            tool_id,
+            lifecycle_outcome,
+            reason=code,
+            duration_ms=elapsed_ms(started) if started is not None else 0,
+            effect=effect,
+        )
         return _error_content(call.name, code, outcome_unknown=outcome_unknown)
 
     def _log(
@@ -306,11 +448,13 @@ class ChatToolSession:
         tool_id: str,
         outcome: str,
         code: str,
-        result_sha256: str = "-",
     ) -> None:
+        # Operational logs never include tool arguments, tool results, external
+        # exception text, or result hashes. result_sha256 is emitted only as a
+        # fixed "-" placeholder for the existing log contract.
         logger.info(
             "chat_tool_call trace_id=%s job_id=%s request_id=%s call_id=%s "
-            "tool_id=%s outcome=%s code=%s result_sha256=%s",
+            "tool_id=%s outcome=%s code=%s result_sha256=-",
             trace.correlation_id,
             trace.job_id,
             trace.request_id,
@@ -318,7 +462,6 @@ class ChatToolSession:
             tool_id,
             outcome,
             code,
-            result_sha256,
         )
 
     async def execute(self, call: LLMToolCall, *, request_id: UUID) -> str:
@@ -330,9 +473,23 @@ class ChatToolSession:
 
     async def _execute(self, call: LLMToolCall, *, request_id: UUID) -> str:
         trace = self._trace(request_id)
+        started = time.monotonic()
         entry = self.entries.get(call.name)
+        denial = self.denied.get(call.name)
+        proposed_tool_id = (
+            entry.tool_id
+            if entry is not None
+            else denial.tool_id
+            if denial is not None
+            else call.name
+        )
+        self._emit_lifecycle(
+            trace,
+            call,
+            proposed_tool_id,
+            ToolOutcome.PROPOSED,
+        )
         if entry is None:
-            denial = self.denied.get(call.name)
             if denial is not None:
                 return await self._deny(
                     trace,
@@ -340,8 +497,15 @@ class ChatToolSession:
                     denial.tool_id,
                     denial.code,
                     namespace=denial.audit_namespace,
+                    started=started,
                 )
-            return await self._deny(trace, call, call.name, "unknown_tool")
+            return await self._deny(
+                trace,
+                call,
+                call.name,
+                "unknown_tool",
+                started=started,
+            )
 
         if len(call.arguments.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
             return await self._deny(
@@ -350,6 +514,8 @@ class ChatToolSession:
                 entry.tool_id,
                 "invalid_arguments",
                 namespace=entry.audit_namespace,
+                started=started,
+                effect=entry.effect,
             )
 
         try:
@@ -363,6 +529,8 @@ class ChatToolSession:
                 entry.tool_id,
                 "invalid_arguments",
                 namespace=entry.audit_namespace,
+                started=started,
+                effect=entry.effect,
             )
         raw_arguments = cast(dict[str, JsonValue], decoded)
 
@@ -373,6 +541,8 @@ class ChatToolSession:
                 entry.tool_id,
                 "resource_scope_denied",
                 namespace=entry.audit_namespace,
+                started=started,
+                effect=entry.effect,
             )
 
         server_arguments: dict[str, JsonValue] = {
@@ -388,7 +558,19 @@ class ChatToolSession:
                 server_arguments,
                 key,
             )
+        except asyncio.CancelledError:
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                ToolOutcome.CANCELLED,
+                reason="cancelled",
+                duration_ms=elapsed_ms(started),
+                effect=entry.effect,
+            )
+            raise
         except ToolUnavailable:
+            duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
                 call=call,
@@ -396,14 +578,38 @@ class ChatToolSession:
                 outcome="failed",
                 code="tool_storage_unavailable",
             )
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                ToolOutcome.FAILED,
+                reason="tool_storage_unavailable",
+                duration_ms=duration_ms,
+                effect=entry.effect,
+            )
             return _error_content(call.name, "tool_storage_unavailable")
         except ToolError as exc:
+            duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
                 call=call,
                 tool_id=entry.tool_id,
                 outcome="denied",
                 code=exc.code,
+            )
+            outcome = (
+                ToolOutcome.EXPIRED
+                if exc.code == "tool_call_expired"
+                else ToolOutcome.DENIED
+            )
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                outcome,
+                reason=exc.code,
+                duration_ms=duration_ms,
+                effect=entry.effect,
             )
             return _error_content(call.name, exc.code)
 
@@ -421,6 +627,9 @@ class ChatToolSession:
                 namespace=entry.audit_namespace,
                 outcome_unknown=record.status == "unknown",
                 call_record=record,
+                lifecycle_outcome=ToolOutcome.SKIPPED,
+                started=started,
+                effect=entry.effect,
             )
 
         try:
@@ -430,7 +639,21 @@ class ChatToolSession:
                 entry.tool_id,
                 server_arguments,
             )
+        except asyncio.CancelledError:
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                ToolOutcome.UNKNOWN,
+                reason="execution_cancelled",
+                duration_ms=elapsed_ms(started),
+                unknown_reason=ToolUnknownReason.AMBIGUOUS_RESPONSE,
+                effect=entry.effect,
+                is_error=True,
+            )
+            raise
         except ToolUnavailable:
+            duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
                 call=call,
@@ -438,8 +661,18 @@ class ChatToolSession:
                 outcome="failed",
                 code="tool_storage_unavailable",
             )
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                ToolOutcome.FAILED,
+                reason="tool_storage_unavailable",
+                duration_ms=duration_ms,
+                effect=entry.effect,
+            )
             return _error_content(call.name, "tool_storage_unavailable")
         except ToolError as exc:
+            duration_ms = elapsed_ms(started)
             self._log(
                 trace=trace,
                 call=call,
@@ -447,30 +680,82 @@ class ChatToolSession:
                 outcome="denied",
                 code=exc.code,
             )
+            outcome = (
+                ToolOutcome.EXPIRED
+                if exc.code == "tool_call_expired"
+                else ToolOutcome.DENIED
+            )
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                outcome,
+                reason=exc.code,
+                duration_ms=duration_ms,
+                effect=entry.effect,
+            )
             return _error_content(call.name, exc.code)
+
+        self._emit_lifecycle(
+            trace,
+            call,
+            entry.tool_id,
+            ToolOutcome.CLAIMED,
+            reason="execution_claimed",
+        )
 
         if receipt.status == "succeeded":
             raw_result = receipt.result if isinstance(receipt.result, dict) else {}
+            is_error = raw_result.get("isError") is True
+            outcome = ToolOutcome.FAILED if is_error else ToolOutcome.SUCCEEDED
+            reason = "tool_result_error" if is_error else "succeeded"
             await self._render_matched_widget(entry, raw_result, trace)
             result = self._redact_result(entry, raw_result)
-            digest = content_hash(result)
             self._log(
                 trace=trace,
                 call=call,
                 tool_id=entry.tool_id,
                 outcome="succeeded",
                 code="succeeded",
-                result_sha256=digest,
+            )
+            self._emit_lifecycle(
+                trace,
+                call,
+                entry.tool_id,
+                outcome,
+                reason=reason,
+                duration_ms=elapsed_ms(started),
+                effect=entry.effect,
+                has_structured_content=bool(raw_result),
+                is_error=is_error,
             )
             return _success_content(call.name, result)
 
         code = receipt.error_code or "tool_adapter_failed"
+        if code == "tool_timeout":
+            outcome = ToolOutcome.TIMEOUT
+            unknown_reason = None
+        else:
+            outcome = ToolOutcome.UNKNOWN
+            unknown_reason = tool_unknown_reason_for_code(code)
         self._log(
             trace=trace,
             call=call,
             tool_id=entry.tool_id,
             outcome="unknown",
             code=code,
+        )
+        self._emit_lifecycle(
+            trace,
+            call,
+            entry.tool_id,
+            outcome,
+            reason=code,
+            duration_ms=elapsed_ms(started),
+            unknown_reason=unknown_reason,
+            effect=entry.effect,
+            has_structured_content=False,
+            is_error=True,
         )
         return _error_content(call.name, code, outcome_unknown=True)
 
@@ -648,6 +933,7 @@ async def build_chat_tool_session(
             resource_id=resource_id,
             audit_namespace=definition.audit_namespace,
             tool_class=tool_class,
+            effect=str(definition.effect),
             result_allowlist=resolve_result_allowlist(
                 definition,
                 tool_class=tool_class,
