@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import JsonValue
 
+from pda_agent_runtime.specialist.tools import strip_sensitive_keys
 from pda_api.integrations import install_integrations
 from pda_api.mail_mcp import MAIL_MCP_TOOL_EFFECTS
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
+from pda_api.server import server_result_allowlist
 from pda_mail.service import MailAccountService
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
@@ -23,10 +26,13 @@ from pda_mcp.registry import MCPToolArguments
 from pda_mcp.sources.config import Target
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
+from pda_security import redact_allowlisted
 from pda_security.tools import (
     Effect,
     Policy,
     Principal,
+    ToolArguments,
+    ToolDefinition,
     ToolError,
     Trace,
 )
@@ -955,3 +961,134 @@ def test_mail_mcp_requires_authentication_and_origin(
             ).status_code
             == 403
         )
+
+
+def _mail_result_allowlist(effect: Effect) -> frozenset[str]:
+    definition = ToolDefinition(
+        tool_id=(
+            "mail-a.mail_send"
+            if effect is Effect.EMAIL_WRITE
+            else "mail-a.mail_search"
+        ),
+        effect=effect,
+        argument_type=ToolArguments,
+        transport="mcp",
+    )
+    allowed = server_result_allowlist(definition, "secretary_read")
+    assert allowed is not None
+    return allowed
+
+
+def _redact_mail_result(
+    effect: Effect, payload: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    redacted = redact_allowlisted(payload, _mail_result_allowlist(effect))
+    return cast(dict[str, JsonValue], strip_sensitive_keys(redacted))
+
+
+def test_mail_result_allowlist_keeps_account_summary_fields() -> None:
+    payload: dict[str, JsonValue] = {
+        "accounts": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "label": "work",
+                "mode": "smtp_imap",
+                "enabled": True,
+                "access": {"read": True, "write": False},
+            }
+        ]
+    }
+    assert _redact_mail_result(Effect.EMAIL_READ, payload) == payload
+
+
+def test_mail_result_allowlist_keeps_search_fields() -> None:
+    payload: dict[str, JsonValue] = {
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "folder": "INBOX",
+        "messages": [
+            {
+                "uid": 42,
+                "subject": "Synthetic subject",
+                "sender": "sender@example.test",
+                "to": ["owner@example.test"],
+                "date": "Mon, 01 Jan 2027 00:00:00 +0000",
+                "snippet": "Synthetic snippet",
+            }
+        ],
+        "truncated": True,
+        "omitted": 3,
+    }
+    assert _redact_mail_result(Effect.EMAIL_READ, payload) == payload
+
+
+def test_mail_result_allowlist_keeps_message_fields() -> None:
+    payload: dict[str, JsonValue] = {
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "folder": "INBOX",
+        "message": {
+            "uid": 7,
+            "subject": "Synthetic subject",
+            "sender": "sender@example.test",
+            "to": ["owner@example.test"],
+            "cc": ["cc@example.test"],
+            "date": "Mon, 01 Jan 2027 00:00:00 +0000",
+            "body_text": "Synthetic body",
+            "attachments": [
+                {
+                    "filename": "report.pdf",
+                    "content_type": "application/pdf",
+                    "size": 123,
+                }
+            ],
+        },
+        "truncated": False,
+        "untrusted_data": True,
+    }
+    assert _redact_mail_result(Effect.EMAIL_READ, payload) == payload
+
+
+def test_mail_result_allowlist_keeps_mark_read_and_send_fields() -> None:
+    mark_read: dict[str, JsonValue] = {
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "folder": "INBOX",
+        "uid": 7,
+        "marked_read": True,
+    }
+    assert _redact_mail_result(Effect.EMAIL_READ, mark_read) == mark_read
+    send: dict[str, JsonValue] = {
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "message_id": "<synthetic@example.test>",
+        "recipients": ["ops@example.test"],
+        "truncated": False,
+    }
+    assert _redact_mail_result(Effect.EMAIL_WRITE, send) == send
+
+
+def test_mail_result_allowlist_still_strips_sensitive_keys() -> None:
+    payload: dict[str, JsonValue] = {
+        "accounts": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "label": "work",
+                "password": "synthetic-password",
+                "access_token": "synthetic-access-token",
+                "secret": "synthetic-secret",
+            }
+        ],
+        "message": {
+            "uid": 1,
+            "body_text": "Synthetic body",
+            "password": "synthetic-password",
+            "access_token": "synthetic-access-token",
+            "secret": "synthetic-secret",
+        },
+    }
+    assert _redact_mail_result(Effect.EMAIL_READ, payload) == {
+        "accounts": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "label": "work",
+            }
+        ],
+        "message": {"uid": 1, "body_text": "Synthetic body"},
+    }
