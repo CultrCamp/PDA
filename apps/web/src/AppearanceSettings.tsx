@@ -419,7 +419,7 @@ export function AppearanceSettings() {
                   </div>
                   {warnings.length > 0 && (
                     <p className="appearance-contrast-warning" role="note">
-                      {warnings[0]}
+                      <span aria-hidden="true">⚠</span> {warnings[0]}
                       {warnings.length > 1 ? ` (외 ${warnings.length - 1}건)` : ""}
                     </p>
                   )}
@@ -712,7 +712,12 @@ export function AppearanceSettings() {
               </section>
 
               {previewWarnings.length > 0 && (
-                <div className="appearance-contrast-warning" role="note">
+                <div
+                  className="appearance-contrast-warning"
+                  role="note"
+                  aria-label="대비 경고"
+                >
+                  <p className="appearance-contrast-warning-head"><span aria-hidden="true">⚠</span> 대비 기준 미달 {previewWarnings.length}건</p>
                   {previewWarnings.map((warning) => (
                     <p key={warning}>{warning}</p>
                   ))}

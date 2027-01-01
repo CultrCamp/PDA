@@ -927,6 +927,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   padding: 8px 12px; border-radius: 10px; background: var(--color-warning-bg);
   border: 1px solid var(--color-warning-border); color: var(--color-text); font-size: 12px;
 }
+.appearance-contrast-warning-head { font-weight: 700; }
 .appearance-field-error { color: var(--color-danger); font-size: 11px; }
 .appearance-custom-form { display: flex; flex-direction: column; gap: 12px; }
 .appearance-form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }

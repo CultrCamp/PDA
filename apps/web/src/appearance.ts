@@ -2732,33 +2732,315 @@ export function withoutCustomTheme(state: AppearanceStateV2, themeId: string): A
   return { ...state, customSkins, skinId };
 }
 
-// Contrast warnings for a resolved v2 theme: the 7 opaque pairs from
-// docs/COLOR_SCHEME.md checked against WCAG contrast minimums.
-export function themeContrastWarnings(theme: ResolvedTheme): string[] {
-  const checks: Array<{
-    label: string;
-    foreground: SemanticTokenKey;
-    background: SemanticTokenKey;
-    minimum: number;
-  }> = [
-    { label: "본문/배경", foreground: "text", background: "base", minimum: 4.5 },
-    { label: "보조 텍스트/배경", foreground: "text-muted", background: "base", minimum: 4.5 },
-    { label: "본문/표면", foreground: "text", background: "surface", minimum: 4.5 },
-    { label: "본문/입력 표면", foreground: "text", background: "surface-2", minimum: 4.5 },
-    { label: "주요 강조/배경", foreground: "primary", background: "base", minimum: 4.5 },
-    { label: "주요 버튼 텍스트/강조", foreground: "on-primary", background: "primary", minimum: 4.5 },
-    { label: "포커스/배경", foreground: "focus", background: "base", minimum: 3 },
-  ];
-  const warnings: string[] = [];
-  for (const check of checks) {
-    const ratio = contrastRatio(theme[check.foreground], theme[check.background]);
-    if (ratio < check.minimum) {
-      warnings.push(
-        `${check.label} 대비가 낮습니다 (${ratio.toFixed(2)}:1, 최소 ${check.minimum}:1).`,
-      );
-    }
+// ---------------------------------------------------------------------------
+// Theme schema v2: accessibility and contrast verification (#137). The v1
+// `contrastWarnings`, `contrastRatio`, and `pickContrast` helpers above stay
+// unchanged. This section adds alpha-aware contrast checks over the resolved
+// v2 semantic token set (docs/COLOR_SCHEME.md §7).
+// ---------------------------------------------------------------------------
+
+export interface ContrastCheckDefinition {
+  readonly id: string;
+  readonly label: string;
+  readonly foregroundToken: SemanticTokenKey;
+  readonly backgroundToken: SemanticTokenKey;
+  readonly effectiveBaseToken: SemanticTokenKey;
+  readonly minimum: number;
+  readonly required: boolean;
+}
+
+export interface ContrastCheckResult {
+  readonly id: string;
+  readonly label: string;
+  readonly foregroundToken: SemanticTokenKey;
+  readonly backgroundToken: SemanticTokenKey;
+  readonly effectiveBaseToken: SemanticTokenKey;
+  readonly foreground: string;
+  readonly background: string;
+  readonly effectiveBackground: string;
+  readonly ratio: number;
+  readonly minimum: number;
+  readonly required: boolean;
+  readonly passed: boolean;
+  readonly message: string;
+}
+
+const COMPOSITE_HEX_PATTERN = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/;
+const COMPOSITE_RGBA_PATTERN =
+  /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9]*\.?[0-9]+)\s*\)$/i;
+
+interface ParsedColorChannels {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  readonly a: number;
+}
+
+function parseColorChannels(color: string): ParsedColorChannels {
+  if (typeof color !== "string") {
+    throw new Error(`색 값을 해석할 수 없습니다: ${String(color)}`);
   }
-  return warnings;
+  const trimmed = color.trim();
+  const hexMatch = COMPOSITE_HEX_PATTERN.exec(trimmed);
+  if (hexMatch) {
+    const rgb = hexMatch[1];
+    const alphaHex = hexMatch[2];
+    return {
+      r: Number.parseInt(rgb.slice(0, 2), 16),
+      g: Number.parseInt(rgb.slice(2, 4), 16),
+      b: Number.parseInt(rgb.slice(4, 6), 16),
+      a: alphaHex === undefined ? 1 : Number.parseInt(alphaHex, 16) / 255,
+    };
+  }
+  const rgbaMatch = COMPOSITE_RGBA_PATTERN.exec(trimmed);
+  if (rgbaMatch) {
+    const r = Number.parseInt(rgbaMatch[1], 10);
+    const g = Number.parseInt(rgbaMatch[2], 10);
+    const b = Number.parseInt(rgbaMatch[3], 10);
+    if (r > 255 || g > 255 || b > 255) {
+      throw new Error(`색 값의 RGB 채널이 범위를 벗어났습니다: ${color}`);
+    }
+    const alpha = Number.parseFloat(rgbaMatch[4]);
+    return { r, g, b, a: Math.max(0, Math.min(1, alpha)) };
+  }
+  throw new Error(`색 값을 해석할 수 없습니다: ${color}`);
+}
+
+// sRGB alpha composite of `color` over an opaque `background`, returned as a
+// lowercase `#rrggbb` value. A non-opaque background is rejected because the
+// composited result would be ambiguous.
+export function compositeColorOver(color: string, background: string): string {
+  const foreground = parseColorChannels(color);
+  const base = parseColorChannels(background);
+  if (base.a !== 1) {
+    throw new Error(`배경 색은 불투명해야 합니다: ${background}`);
+  }
+  const r = Math.round(foreground.r * foreground.a + base.r * (1 - foreground.a));
+  const g = Math.round(foreground.g * foreground.a + base.g * (1 - foreground.a));
+  const b = Math.round(foreground.b * foreground.a + base.b * (1 - foreground.a));
+  return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+}
+
+function contrastCheck(
+  id: string,
+  label: string,
+  foregroundToken: SemanticTokenKey,
+  backgroundToken: SemanticTokenKey,
+  effectiveBaseToken: SemanticTokenKey,
+  minimum: number,
+  required = true,
+): ContrastCheckDefinition {
+  return Object.freeze({
+    id,
+    label,
+    foregroundToken,
+    backgroundToken,
+    effectiveBaseToken,
+    minimum,
+    required,
+  });
+}
+
+// The full v2 contrast matrix: 39 checks from docs/COLOR_SCHEME.md §7.1 plus
+// primary/base (4.5:1, v1 parity) = 40 required checks, plus one advisory check
+// (`text-disabled/base`) that is reported but never treated as a failure. Every
+// pair composites translucent foreground and background tokens over an opaque
+// base surface first.
+export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Object.freeze([
+  contrastCheck("text/base", "본문/배경", "text", "base", "base", 4.5),
+  contrastCheck("text/surface", "본문/표면", "text", "surface", "base", 4.5),
+  contrastCheck("text/surface-2", "본문/입력 표면", "text", "surface-2", "base", 4.5),
+  contrastCheck(
+    "text/overlay-bg@base",
+    "본문/오버레이(배경)",
+    "text",
+    "overlay-bg",
+    "base",
+    4.5,
+  ),
+  contrastCheck(
+    "text/overlay-bg@surface",
+    "본문/오버레이(표면)",
+    "text",
+    "overlay-bg",
+    "surface",
+    4.5,
+  ),
+  contrastCheck(
+    "text/scrim@surface-2",
+    "본문/스크림(입력 표면)",
+    "text",
+    "scrim",
+    "surface-2",
+    4.5,
+  ),
+  contrastCheck("text/scrim@base", "본문/스크림(배경)", "text", "scrim", "base", 4.5),
+  contrastCheck("text-muted/base", "보조 텍스트/배경", "text-muted", "base", "base", 4.5),
+  contrastCheck(
+    "text-muted/surface",
+    "보조 텍스트/표면",
+    "text-muted",
+    "surface",
+    "base",
+    4.5,
+  ),
+  contrastCheck(
+    "text-muted/surface-2",
+    "보조 텍스트/입력 표면",
+    "text-muted",
+    "surface-2",
+    "base",
+    4.5,
+  ),
+  contrastCheck("text-subtle/base", "약한 텍스트/배경", "text-subtle", "base", "base", 4.5),
+  contrastCheck(
+    "text-subtle/surface",
+    "약한 텍스트/표면",
+    "text-subtle",
+    "surface",
+    "base",
+    4.5,
+  ),
+  contrastCheck("primary/base", "주요 강조/배경", "primary", "base", "base", 4.5),
+  contrastCheck(
+    "on-primary/primary",
+    "주요 버튼 텍스트/강조",
+    "on-primary",
+    "primary",
+    "base",
+    4.5,
+  ),
+  contrastCheck(
+    "on-primary/primary-hover",
+    "주요 버튼 텍스트/강조 호버",
+    "on-primary",
+    "primary-hover",
+    "base",
+    4.5,
+  ),
+  contrastCheck(
+    "on-primary/primary-active",
+    "주요 버튼 텍스트/강조 활성",
+    "on-primary",
+    "primary-active",
+    "base",
+    4.5,
+  ),
+  contrastCheck("danger/danger-bg", "오류/오류 배경", "danger", "danger-bg", "base", 4.5),
+  contrastCheck("warning/warning-bg", "경고/경고 배경", "warning", "warning-bg", "base", 4.5),
+  contrastCheck("success/success-bg", "성공/성공 배경", "success", "success-bg", "base", 4.5),
+  contrastCheck("info/info-bg", "정보/정보 배경", "info", "info-bg", "base", 4.5),
+  contrastCheck("on-danger/danger", "오류 배경 위 텍스트/오류", "on-danger", "danger", "base", 4.5),
+  contrastCheck(
+    "on-warning/warning",
+    "경고 배경 위 텍스트/경고",
+    "on-warning",
+    "warning",
+    "base",
+    4.5,
+  ),
+  contrastCheck(
+    "on-success/success",
+    "성공 배경 위 텍스트/성공",
+    "on-success",
+    "success",
+    "base",
+    4.5,
+  ),
+  contrastCheck("on-info/info", "정보 배경 위 텍스트/정보", "on-info", "info", "base", 4.5),
+  contrastCheck("focus/base", "포커스/배경", "focus", "base", "base", 3),
+  contrastCheck("focus/surface", "포커스/표면", "focus", "surface", "base", 3),
+  contrastCheck("focus/surface-2", "포커스/입력 표면", "focus", "surface-2", "base", 3),
+  contrastCheck("focus/primary-soft", "포커스/강조 연한 배경", "focus", "primary-soft", "base", 3),
+  contrastCheck("border/base", "테두리/배경", "border", "base", "base", 3),
+  contrastCheck("border/surface", "테두리/표면", "border", "surface", "base", 3),
+  contrastCheck("border-strong/base", "강한 테두리/배경", "border-strong", "base", "base", 3),
+  contrastCheck(
+    "input-border/input-bg@base",
+    "입력 테두리/입력 배경",
+    "input-border",
+    "input-bg",
+    "base",
+    3,
+  ),
+  contrastCheck("danger-border/base", "오류 테두리/배경", "danger-border", "base", "base", 3),
+  contrastCheck(
+    "danger-border/danger-bg",
+    "오류 테두리/오류 배경",
+    "danger-border",
+    "danger-bg",
+    "base",
+    3,
+  ),
+  contrastCheck("warning-border/base", "경고 테두리/배경", "warning-border", "base", "base", 3),
+  contrastCheck(
+    "warning-border/warning-bg",
+    "경고 테두리/경고 배경",
+    "warning-border",
+    "warning-bg",
+    "base",
+    3,
+  ),
+  contrastCheck("success-border/base", "성공 테두리/배경", "success-border", "base", "base", 3),
+  contrastCheck(
+    "success-border/success-bg",
+    "성공 테두리/성공 배경",
+    "success-border",
+    "success-bg",
+    "base",
+    3,
+  ),
+  contrastCheck("info-border/base", "정보 테두리/배경", "info-border", "base", "base", 3),
+  contrastCheck("info-border/info-bg", "정보 테두리/정보 배경", "info-border", "info-bg", "base", 3),
+  contrastCheck(
+    "text-disabled/base",
+    "비활성 텍스트/기본 표면(참고)",
+    "text-disabled",
+    "base",
+    "base",
+    4.5,
+    false,
+  ),
+]);
+
+export function themeContrastChecks(theme: ResolvedTheme): readonly ContrastCheckResult[] {
+  return CONTRAST_CHECK_DEFINITIONS.map((definition) => {
+    const foreground = theme[definition.foregroundToken];
+    const background = theme[definition.backgroundToken];
+    const effectiveBackground = compositeColorOver(
+      background,
+      theme[definition.effectiveBaseToken],
+    );
+    const effectiveForeground = compositeColorOver(foreground, effectiveBackground);
+    const ratio = contrastRatio(effectiveForeground, effectiveBackground);
+    const passed = ratio >= definition.minimum;
+    return {
+      id: definition.id,
+      label: definition.label,
+      foregroundToken: definition.foregroundToken,
+      backgroundToken: definition.backgroundToken,
+      effectiveBaseToken: definition.effectiveBaseToken,
+      foreground,
+      background,
+      effectiveBackground,
+      ratio,
+      minimum: definition.minimum,
+      required: definition.required,
+      passed,
+      message: passed
+        ? ""
+        : `${definition.label} 대비가 낮습니다 (${ratio.toFixed(2)}:1, 최소 ${definition.minimum}:1).`,
+    };
+  });
+}
+
+// Contrast warnings for a resolved v2 theme: every required check that fails.
+// Advisory checks (`text-disabled`) are excluded, and warnings never block
+// saving or selecting a theme.
+export function themeContrastWarnings(theme: ResolvedTheme): string[] {
+  return themeContrastChecks(theme)
+    .filter((check) => check.required && !check.passed)
+    .map((check) => check.message);
 }
 
 // ---------------------------------------------------------------------------

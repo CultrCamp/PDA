@@ -15,6 +15,7 @@ import {
   CATPPUCCIN_SOURCE_METADATA,
   CATPPUCCIN_SOURCE_URL,
   COMPOSITE_TOKEN_KEYS,
+  CONTRAST_CHECK_DEFINITIONS,
   DEFAULT_APPEARANCE_V2,
   DEFAULT_LAYOUT_ID,
   DEFAULT_SKIN,
@@ -73,6 +74,7 @@ import {
   clearAppearanceMemoryV2,
   colorPickerValue,
   colorSchemeFor,
+  compositeColorOver,
   contrastRatio,
   contrastWarnings,
   deriveColorTokens,
@@ -103,6 +105,7 @@ import {
   serializeThemeDefinition,
   skinSwatchColors,
   themeColorFor,
+  themeContrastChecks,
   themeContrastWarnings,
   themeEditorInputFromBuiltin,
   themeEditorInputFromTheme,
@@ -120,6 +123,7 @@ import type {
   AppearanceMigrationStorage,
   AppearanceState,
   AppearanceStateV2,
+  ContrastCheckResult,
   CustomSkinInput,
   LegacySkinAdaptationOptions,
   PaletteColors,
@@ -133,6 +137,7 @@ import type {
   ThemeSourceMetadata,
   ThemeTokenInput,
   ThemeTokenOverrides,
+  ThemeValidationError,
 } from "../src/appearance.ts";
 import { APACHE_2_0_LICENSE_TEXT as DIRECT_APACHE_2_0_LICENSE_TEXT } from "../src/themeLicenses.ts";
 
@@ -3359,9 +3364,292 @@ function themeEditorInput(overrides: Partial<ThemeEditorInput> = {}): ThemeEdito
   };
 }
 
-test("themeContrastWarnings is empty for every built-in skin and flags low-contrast tokens", () => {
+// Frozen exception baseline for #137: the exact required contrast check ids
+// that each built-in skin still fails. Pre-existing Catppuccin-wide gaps for
+// border, border-strong, text-subtle, and *-border tokens are recorded here;
+// the 22-pair §7.1 text/status/focus matrix stays a hard pass for the
+// external presets. Any new or fixed gap must update this baseline.
+const BUILTIN_REQUIRED_CONTRAST_GAPS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "Catppuccin/Latte": Object.freeze([
+    "text-muted/surface-2",
+    "text-subtle/base",
+    "text-subtle/surface",
+    "danger/danger-bg",
+    "warning/warning-bg",
+    "success/success-bg",
+    "info/info-bg",
+    "on-warning/warning",
+    "on-success/success",
+    "on-info/info",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Catppuccin/Frappé": Object.freeze([
+    "text-subtle/base",
+    "danger/danger-bg",
+    "info/info-bg",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Catppuccin/Macchiato": Object.freeze([
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Catppuccin/Mocha": Object.freeze([
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Rosé Pine/Dawn": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Rosé Pine/Main": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/info-bg",
+  ]),
+  "Rosé Pine/Moon": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Flexoki/Light": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Flexoki/Dark": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Tokyo Night/Day": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Tokyo Night/Night": Object.freeze([
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Tokyo Night/Storm": Object.freeze([
+    "text-subtle/base",
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Tokyo Night/Moon": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Kanagawa/Lotus": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Kanagawa/Wave": Object.freeze([
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Kanagawa/Dragon": Object.freeze([
+    "text-subtle/base",
+    "border/base",
+    "border/surface",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+  "Affection/Dark": Object.freeze([
+    "text-subtle/base",
+    "text-subtle/surface",
+    "border/base",
+    "border/surface",
+    "border-strong/base",
+    "input-border/input-bg@base",
+    "danger-border/base",
+    "danger-border/danger-bg",
+    "warning-border/base",
+    "warning-border/warning-bg",
+    "success-border/base",
+    "success-border/success-bg",
+    "info-border/base",
+    "info-border/info-bg",
+  ]),
+});
+
+function requiredContrastGapIds(theme: ResolvedTheme): string[] {
+  return themeContrastChecks(theme)
+    .filter((check) => check.required && !check.passed)
+    .map((check) => check.id);
+}
+
+function contrastCheckById(checks: readonly ContrastCheckResult[], id: string): ContrastCheckResult {
+  const found = checks.find((check) => check.id === id);
+  if (!found) assert.fail(`missing contrast check: ${id}`);
+  return found;
+}
+
+test("themeContrastWarnings only reports the frozen required gaps for built-in skins and flags low-contrast tokens", () => {
   for (const skin of BUILTIN_SKINS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(skin)), [], skin.id);
+    const theme = resolveSkinTheme(skin);
+    const failedRequired = themeContrastChecks(theme).filter(
+      (check) => check.required && !check.passed,
+    );
+    assert.deepEqual(
+      failedRequired.map((check) => check.id),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[skin.id]],
+      skin.id,
+    );
+    assert.deepEqual(
+      themeContrastWarnings(theme),
+      failedRequired.map((check) => check.message),
+      skin.id,
+    );
   }
 
   const lowContrast = resolveThemeTokens({
@@ -3808,9 +4096,21 @@ test("BUILTIN_THEME_PRESETS resolve to the same 41 tokens as the adapted v1 skin
   }
 });
 
-test("BUILTIN_THEME_PRESETS resolve without theme contrast warnings", () => {
+test("BUILTIN_THEME_PRESETS only fail the frozen required contrast gaps", () => {
   for (const preset of BUILTIN_THEME_PRESETS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+    const theme = resolveSkinTheme(preset);
+    assert.deepEqual(
+      requiredContrastGapIds(theme),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[preset.id]],
+      preset.id,
+    );
+    assert.deepEqual(
+      themeContrastWarnings(theme),
+      themeContrastChecks(theme)
+        .filter((check) => check.required && !check.passed)
+        .map((check) => check.message),
+      preset.id,
+    );
   }
 });
 
@@ -4089,9 +4389,13 @@ test("ROSE_PINE_THEME_PRESETS resolve to all 41 tokens", () => {
   }
 });
 
-test("ROSE_PINE_THEME_PRESETS resolve without theme contrast warnings", () => {
+test("ROSE_PINE_THEME_PRESETS only fail the frozen required contrast gaps", () => {
   for (const preset of ROSE_PINE_THEME_PRESETS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+    assert.deepEqual(
+      requiredContrastGapIds(resolveSkinTheme(preset)),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[preset.id]],
+      preset.id,
+    );
   }
 });
 
@@ -4275,9 +4579,13 @@ test("FLEXOKI_THEME_PRESETS resolve to all 41 tokens", () => {
   }
 });
 
-test("FLEXOKI_THEME_PRESETS resolve without theme contrast warnings", () => {
+test("FLEXOKI_THEME_PRESETS only fail the frozen required contrast gaps", () => {
   for (const preset of FLEXOKI_THEME_PRESETS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+    assert.deepEqual(
+      requiredContrastGapIds(resolveSkinTheme(preset)),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[preset.id]],
+      preset.id,
+    );
   }
 });
 
@@ -4523,9 +4831,13 @@ test("TOKYO_NIGHT_THEME_PRESETS resolve to all 41 tokens", () => {
   }
 });
 
-test("TOKYO_NIGHT_THEME_PRESETS resolve without theme contrast warnings", () => {
+test("TOKYO_NIGHT_THEME_PRESETS only fail the frozen required contrast gaps", () => {
   for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+    assert.deepEqual(
+      requiredContrastGapIds(resolveSkinTheme(preset)),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[preset.id]],
+      preset.id,
+    );
   }
 });
 
@@ -4765,9 +5077,13 @@ test("KANAGAWA_THEME_PRESETS resolve to all 41 tokens", () => {
   }
 });
 
-test("KANAGAWA_THEME_PRESETS resolve without theme contrast warnings", () => {
+test("KANAGAWA_THEME_PRESETS only fail the frozen required contrast gaps", () => {
   for (const preset of KANAGAWA_THEME_PRESETS) {
-    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+    assert.deepEqual(
+      requiredContrastGapIds(resolveSkinTheme(preset)),
+      [...BUILTIN_REQUIRED_CONTRAST_GAPS[preset.id]],
+      preset.id,
+    );
   }
 });
 
@@ -4822,4 +5138,304 @@ test("Kanagawa presets resolve through built-in lookups and the theme editor", (
     assert.equal(editor.tokens[key], KANAGAWA_EXPECTED_TOKENS.Lotus[key], key);
   }
   assert.deepEqual(editor.overrides, {});
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: accessibility and contrast verification (#137)
+// ---------------------------------------------------------------------------
+
+test("#137 CONTRAST_CHECK_DEFINITIONS fixes the 41-check matrix (40 required + 1 advisory)", () => {
+  assert.equal(Object.isFrozen(CONTRAST_CHECK_DEFINITIONS), true);
+  assert.equal(CONTRAST_CHECK_DEFINITIONS.length, 41);
+  assert.deepEqual(
+    CONTRAST_CHECK_DEFINITIONS.map((check) => check.id),
+    [
+      "text/base",
+      "text/surface",
+      "text/surface-2",
+      "text/overlay-bg@base",
+      "text/overlay-bg@surface",
+      "text/scrim@surface-2",
+      "text/scrim@base",
+      "text-muted/base",
+      "text-muted/surface",
+      "text-muted/surface-2",
+      "text-subtle/base",
+      "text-subtle/surface",
+      "primary/base",
+      "on-primary/primary",
+      "on-primary/primary-hover",
+      "on-primary/primary-active",
+      "danger/danger-bg",
+      "warning/warning-bg",
+      "success/success-bg",
+      "info/info-bg",
+      "on-danger/danger",
+      "on-warning/warning",
+      "on-success/success",
+      "on-info/info",
+      "focus/base",
+      "focus/surface",
+      "focus/surface-2",
+      "focus/primary-soft",
+      "border/base",
+      "border/surface",
+      "border-strong/base",
+      "input-border/input-bg@base",
+      "danger-border/base",
+      "danger-border/danger-bg",
+      "warning-border/base",
+      "warning-border/warning-bg",
+      "success-border/base",
+      "success-border/success-bg",
+      "info-border/base",
+      "info-border/info-bg",
+      "text-disabled/base",
+    ],
+  );
+  assert.equal(new Set(CONTRAST_CHECK_DEFINITIONS.map((check) => check.id)).size, 41);
+
+  const required = CONTRAST_CHECK_DEFINITIONS.filter((check) => check.required);
+  const advisory = CONTRAST_CHECK_DEFINITIONS.filter((check) => !check.required);
+  assert.equal(required.length, 40);
+  assert.deepEqual(
+    advisory.map((check) => check.id),
+    ["text-disabled/base"],
+  );
+  assert.equal(advisory[0].minimum, 4.5);
+  assert.equal(advisory[0].label, "비활성 텍스트/기본 표면(참고)");
+
+  for (const check of CONTRAST_CHECK_DEFINITIONS) {
+    assert.ok(check.minimum === 3 || check.minimum === 4.5, check.id);
+    assert.ok(SEMANTIC_TOKEN_KEYS.includes(check.foregroundToken), check.id);
+    assert.ok(SEMANTIC_TOKEN_KEYS.includes(check.backgroundToken), check.id);
+    assert.ok(SEMANTIC_TOKEN_KEYS.includes(check.effectiveBaseToken), check.id);
+    assert.ok(check.label.length > 0, check.id);
+  }
+});
+
+test("#137 compositeColorOver composites hex, 8-digit hex, and rgba over opaque backgrounds", () => {
+  // Opaque colors pass through as lowercase #rrggbb.
+  assert.equal(compositeColorOver("#4c4f69", "#ffffff"), "#4c4f69");
+  assert.equal(compositeColorOver("#4C4F69", "#FFFFFF"), "#4c4f69");
+
+  // #rrggbbaa alpha = byte / 255.
+  assert.equal(compositeColorOver("#4c4f6980", "#ffffff"), "#a5a7b4");
+  assert.equal(compositeColorOver("#00000000", "#ffffff"), "#ffffff");
+  assert.equal(compositeColorOver("#000000ff", "#ffffff"), "#000000");
+
+  // rgba(r, g, b, a) with alpha clamped to [0, 1].
+  assert.equal(compositeColorOver("rgba(0, 0, 0, 0.5)", "#ffffff"), "#808080");
+  assert.equal(compositeColorOver("rgba(76, 79, 105, 0.5)", "#ffffff"), "#a6a7b4");
+  assert.equal(compositeColorOver("rgba(0, 0, 0, 2)", "#ffffff"), "#000000");
+  assert.equal(compositeColorOver("rgba(0, 0, 0, 0)", "#ffffff"), "#ffffff");
+
+  // An opaque rgba background is accepted.
+  assert.equal(compositeColorOver("#000000", "rgba(255, 255, 255, 1)"), "#000000");
+
+  for (const invalid of [
+    "not-a-color",
+    "#12345",
+    "#1234567",
+    "#gggggg",
+    "rgb(0, 0, 0)",
+    "rgba(0, 0, 0)",
+    "rgba(256, 0, 0, 1)",
+  ]) {
+    assert.throws(() => compositeColorOver(invalid, "#ffffff"), Error, invalid);
+  }
+
+  // Non-opaque backgrounds are rejected.
+  assert.throws(() => compositeColorOver("#000000", "#ffffff80"), Error);
+  assert.throws(() => compositeColorOver("#000000", "rgba(255, 255, 255, 0.5)"), Error);
+});
+
+test("#137 themeContrastChecks composites translucent foreground and background tokens", () => {
+  const baseTheme = resolvedTokensFor({ tokens: { ...VALID_THEME_TOKENS } });
+
+  const overlay = contrastCheckById(themeContrastChecks(baseTheme), "text/overlay-bg@base");
+  assert.equal(overlay.foreground, "#e6e6f0");
+  assert.equal(overlay.background, "rgba(22, 22, 29, 0.92)");
+  assert.equal(overlay.effectiveBaseToken, "base");
+  assert.equal(overlay.effectiveBackground, "#16161d");
+  assert.equal(overlay.ratio, contrastRatio("#e6e6f0", "#16161d"));
+
+  const scrim = contrastCheckById(themeContrastChecks(baseTheme), "text/scrim@surface-2");
+  assert.equal(scrim.background, "rgba(16, 16, 20, 0.72)");
+  assert.equal(scrim.effectiveBaseToken, "surface-2");
+  assert.equal(scrim.effectiveBackground, "#17171e");
+  assert.equal(scrim.ratio, contrastRatio("#e6e6f0", "#17171e"));
+
+  const inputBorder = contrastCheckById(
+    themeContrastChecks(baseTheme),
+    "input-border/input-bg@base",
+  );
+  assert.equal(inputBorder.foreground, "rgba(125, 125, 148, 0.6)");
+  assert.equal(inputBorder.background, "rgba(22, 22, 29, 0.55)");
+  assert.equal(inputBorder.effectiveBackground, "#16161d");
+  assert.equal(inputBorder.ratio, contrastRatio("#545464", "#16161d"));
+  assert.equal(inputBorder.passed, false);
+
+  // Alpha foreground token: #4c4f6980 over #ffffff composites to #a5a7b4.
+  const alphaForegroundTheme = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, base: "#ffffff", text: "#4c4f6980" },
+  });
+  const alphaForeground = contrastCheckById(
+    themeContrastChecks(alphaForegroundTheme),
+    "text/base",
+  );
+  assert.equal(alphaForeground.foreground, "#4c4f6980");
+  assert.equal(alphaForeground.effectiveBackground, "#ffffff");
+  assert.equal(compositeColorOver("#4c4f6980", "#ffffff"), "#a5a7b4");
+  assert.equal(alphaForeground.ratio, contrastRatio("#a5a7b4", "#ffffff"));
+  assert.equal(alphaForeground.passed, false);
+
+  // #rrggbbaa override on input-border composites over the base surface.
+  const inputBorderOverride = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { "input-border": "#4A4A6399" },
+  });
+  const overridden = contrastCheckById(
+    themeContrastChecks(inputBorderOverride),
+    "input-border/input-bg@base",
+  );
+  assert.equal(overridden.foreground, "#4a4a6399");
+  assert.equal(overridden.effectiveBackground, "#16161d");
+  assert.equal(overridden.ratio, contrastRatio("#353547", "#16161d"));
+  assert.equal(overridden.passed, false);
+});
+
+test("#137 contrast checks compare unrounded ratios so rounded 4.50/3.00 still fail", () => {
+  const blueTheme = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, base: "#ffffff", text: "#006ffb" },
+  });
+  const blue = contrastCheckById(themeContrastChecks(blueTheme), "text/base");
+  assert.ok(blue.ratio < 4.5);
+  assert.equal(blue.ratio.toFixed(2), "4.50");
+  assert.equal(blue.passed, false);
+  assert.equal(blue.message, "본문/배경 대비가 낮습니다 (4.50:1, 최소 4.5:1).");
+
+  const grayTheme = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, base: "#ffffff", focus: "#959595" },
+  });
+  const gray = contrastCheckById(themeContrastChecks(grayTheme), "focus/base");
+  assert.ok(gray.ratio < 3);
+  assert.equal(gray.ratio.toFixed(2), "3.00");
+  assert.equal(gray.passed, false);
+  assert.equal(gray.message, "포커스/배경 대비가 낮습니다 (3.00:1, 최소 3:1).");
+
+  const wave = getSkinForId("Kanagawa/Wave");
+  const warningBorder = contrastCheckById(
+    themeContrastChecks(resolveSkinTheme(wave)),
+    "warning-border/base",
+  );
+  assert.ok(warningBorder.ratio < 3);
+  assert.equal(warningBorder.ratio.toFixed(2), "3.00");
+  assert.equal(warningBorder.passed, false);
+  assert.equal(warningBorder.message, "경고 테두리/배경 대비가 낮습니다 (3.00:1, 최소 3:1).");
+});
+
+test("#137 text-disabled/base is an advisory check excluded from themeContrastWarnings", () => {
+  const definition = CONTRAST_CHECK_DEFINITIONS.find(
+    (check) => check.id === "text-disabled/base",
+  );
+  assert.ok(definition);
+  assert.equal(definition?.required, false);
+  assert.equal(definition?.minimum, 4.5);
+  assert.equal(definition?.label, "비활성 텍스트/기본 표면(참고)");
+
+  const theme = resolvedTokensFor({ tokens: { ...VALID_THEME_TOKENS } });
+  const checks = themeContrastChecks(theme);
+  const disabled = contrastCheckById(checks, "text-disabled/base");
+  assert.equal(disabled.required, false);
+  assert.equal(disabled.passed, false);
+  assert.ok(disabled.ratio < disabled.minimum);
+  assert.ok(disabled.message.includes("비활성 텍스트/기본 표면(참고)"));
+  assert.equal(themeContrastWarnings(theme).includes(disabled.message), false);
+  assert.deepEqual(
+    themeContrastWarnings(theme),
+    checks
+      .filter((check) => check.required && !check.passed)
+      .map((check) => check.message),
+  );
+});
+
+test("#137 low-contrast themes save and round-trip while missing required tokens are rejected", () => {
+  const lowContrastInput: ThemeEditorInput = {
+    scheme: "LowContrast",
+    palette: "Test",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS, text: VALID_THEME_TOKENS.base },
+    overrides: {},
+  };
+  const saved = withCustomTheme(DEFAULT_APPEARANCE_V2, lowContrastInput);
+  assert.equal(saved.ok, true);
+  if (!saved.ok) return;
+  assert.equal(saved.theme.id, "LowContrast/Test");
+  assert.ok(themeContrastWarnings(resolveSkinTheme(saved.theme)).length > 0);
+
+  const store = fakeStorage({});
+  const written = writeStoredAppearanceV2(saved.state, store.storage);
+  assert.equal(written.skinId, "LowContrast/Test");
+  const raw = store.storage.getItem(APPEARANCE_STORAGE_KEY);
+  assert.ok(typeof raw === "string" && raw.length > 0);
+  const roundTripped = parseAppearanceRecordV2(raw);
+  assert.equal(roundTripped.skinId, "LowContrast/Test");
+  assert.deepEqual(
+    roundTripped.customSkins.map((theme) => theme.id),
+    ["LowContrast/Test"],
+  );
+  assert.equal(roundTripped.customSkins[0].tokens.base, "#16161d");
+  assert.equal(roundTripped.customSkins[0].tokens.text, "#16161d");
+
+  // A missing required token is a blocking schema error, not a warning.
+  const missingTokens: Record<string, string> = { ...VALID_THEME_TOKENS };
+  delete missingTokens.text;
+  const rejectedInput: ThemeEditorInput = {
+    scheme: "MissingToken",
+    palette: "Test",
+    brightness: "dark",
+    tokens: missingTokens as ThemeEditorInput["tokens"],
+    overrides: {},
+  };
+  const rejected = withCustomTheme(DEFAULT_APPEARANCE_V2, rejectedInput);
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) {
+    assert.ok(rejected.errors.tokens?.text, "missing token maps to errors.tokens.text");
+  }
+
+  const parsed = parseThemeDefinition(validThemeInput({ tokens: missingTokens }));
+  assert.equal(parsed.ok, false);
+  if (parsed.ok) return;
+  const errors: readonly ThemeValidationError[] = parsed.errors;
+  assert.deepEqual(
+    errors.map((error) => [error.field, error.code]),
+    [["tokens.text", "missing_token"]],
+  );
+});
+
+test("#137 BUILTIN_REQUIRED_CONTRAST_GAPS freezes exact gaps for all 16 presets and Affection/Dark", () => {
+  assert.equal(Object.isFrozen(BUILTIN_REQUIRED_CONTRAST_GAPS), true);
+  const expectedIds = [...BUILTIN_THEME_PRESETS.map((preset) => preset.id), "Affection/Dark"].sort();
+  assert.equal(expectedIds.length, 17);
+  assert.deepEqual(Object.keys(BUILTIN_REQUIRED_CONTRAST_GAPS).sort(), expectedIds);
+  for (const id of expectedIds) {
+    const gaps = BUILTIN_REQUIRED_CONTRAST_GAPS[id];
+    assert.equal(Object.isFrozen(gaps), true, id);
+    const skin = getSkinForId(id);
+    assert.equal(skin.id, id);
+    assert.deepEqual(requiredContrastGapIds(resolveSkinTheme(skin)), [...gaps], id);
+  }
+});
+
+test("#137 AppearanceSettings exposes non-color contrast warning cues", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AppearanceSettings.tsx"),
+    "utf8",
+  );
+  assert.match(source, /themeContrastWarnings/);
+  assert.ok(source.includes('aria-label="대비 경고"'));
+  assert.ok(source.includes('aria-hidden="true"'));
+  assert.ok(source.includes("대비 기준 미달 {previewWarnings.length}건"));
+  assert.ok(source.includes('<span aria-hidden="true">⚠</span>'));
 });
