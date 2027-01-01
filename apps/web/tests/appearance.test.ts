@@ -27,6 +27,11 @@ import {
   FLEXOKI_SOURCE_METADATA,
   FLEXOKI_SOURCE_URL,
   FLEXOKI_THEME_PRESETS,
+  KANAGAWA_LICENSE_NOTICE,
+  KANAGAWA_SCHEME,
+  KANAGAWA_SOURCE_METADATA,
+  KANAGAWA_SOURCE_URL,
+  KANAGAWA_THEME_PRESETS,
   LAYOUT_IDS,
   LEGACY_INPUT_BORDER_ALPHA_HEX,
   LEGACY_PALETTE_TOKEN_MAP,
@@ -3844,10 +3849,13 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
       "Tokyo Night/Night",
       "Tokyo Night/Storm",
       "Tokyo Night/Moon",
+      "Kanagawa/Lotus",
+      "Kanagawa/Wave",
+      "Kanagawa/Dragon",
       "Affection/Dark",
     ],
   );
-  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 14);
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 17);
   for (const id of [
     "Catppuccin/Latte",
     "Catppuccin/Frappé",
@@ -3862,6 +3870,9 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
     "Tokyo Night/Night",
     "Tokyo Night/Storm",
     "Tokyo Night/Moon",
+    "Kanagawa/Lotus",
+    "Kanagawa/Wave",
+    "Kanagawa/Dragon",
   ]) {
     const entry = ALL_BUILTIN_SKINS.find((skin) => skin.id === id);
     assert.ok(entry, id);
@@ -3877,6 +3888,7 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
   assert.equal(RESERVED_SCHEME_NAMES.includes("Affection"), true);
   assert.equal(RESERVED_SCHEME_NAMES.includes("Rosé Pine"), true);
   assert.equal(RESERVED_SCHEME_NAMES.includes("Tokyo Night"), true);
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Kanagawa"), true);
   assert.equal(new Set(RESERVED_SCHEME_NAMES).size, RESERVED_SCHEME_NAMES.length);
 
   const editor = themeEditorInputFromBuiltin("Catppuccin/Mocha");
@@ -4562,6 +4574,252 @@ test("Tokyo Night presets resolve through built-in lookups and the theme editor"
   assert.equal(editor.brightness, "light");
   for (const key of REQUIRED_TOKEN_KEYS) {
     assert.equal(editor.tokens[key], TOKYO_NIGHT_EXPECTED_TOKENS.Day[key], key);
+  }
+  assert.deepEqual(editor.overrides, {});
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Kanagawa built-in Theme Definition presets (#136)
+// ---------------------------------------------------------------------------
+
+const KANAGAWA_EXPECTED_TOKENS: Readonly<
+  Record<"Lotus" | "Wave" | "Dragon", Readonly<Record<RequiredTokenKey, string>>>
+> = {
+  Lotus: {
+    bg: "#d5cea3",
+    base: "#f2ecbc",
+    surface: "#dcd5ac",
+    "surface-2": "#e7dba0",
+    text: "#545464",
+    "text-muted": "#43436c",
+    "on-primary": "#f2ecbc",
+    primary: "#624c83",
+    focus: "#5d57a3",
+    danger: "#9e2940",
+    warning: "#7e4200",
+    success: "#466030",
+    info: "#3a5a69",
+    border: "#766b90",
+    "border-strong": "#716e61",
+  },
+  Wave: {
+    bg: "#16161d",
+    base: "#1f1f28",
+    surface: "#181820",
+    "surface-2": "#2a2a37",
+    text: "#dcd7ba",
+    "text-muted": "#c8c093",
+    "on-primary": "#1f1f28",
+    primary: "#957fb8",
+    focus: "#7e9cd8",
+    danger: "#f47c86",
+    warning: "#ff9e3b",
+    success: "#98bb6c",
+    info: "#7fb4ca",
+    border: "#54546d",
+    "border-strong": "#727169",
+  },
+  Dragon: {
+    bg: "#0d0c0c",
+    base: "#181616",
+    surface: "#12120f",
+    "surface-2": "#282727",
+    text: "#c5c9c5",
+    "text-muted": "#a6a69c",
+    "on-primary": "#181616",
+    primary: "#8992a7",
+    focus: "#949fb5",
+    danger: "#d0857f",
+    warning: "#c4b28a",
+    success: "#87a987",
+    info: "#8ea4a2",
+    border: "#625e5a",
+    "border-strong": "#7a8382",
+  },
+};
+
+test("KANAGAWA_THEME_PRESETS exposes the three frozen Kanagawa v2 presets with provenance", () => {
+  assert.equal(KANAGAWA_SCHEME, "Kanagawa");
+  assert.equal(KANAGAWA_SOURCE_URL, "https://github.com/rebelot/kanagawa.nvim");
+  assert.ok(KANAGAWA_LICENSE_NOTICE.includes(KANAGAWA_SOURCE_URL));
+  assert.ok(KANAGAWA_LICENSE_NOTICE.includes("MIT License"));
+  assert.ok(KANAGAWA_LICENSE_NOTICE.includes("Copyright (c) 2021 Tommaso Laurenzi"));
+  assert.deepEqual(KANAGAWA_SOURCE_METADATA, {
+    scheme: "Kanagawa",
+    reference: "rebelot/kanagawa.nvim",
+    license: "MIT",
+    attribution: "Copyright (c) 2021 Tommaso Laurenzi",
+  });
+  assert.equal(Object.isFrozen(KANAGAWA_SOURCE_METADATA), true);
+
+  assert.equal(Object.isFrozen(KANAGAWA_THEME_PRESETS), true);
+  assert.deepEqual(
+    KANAGAWA_THEME_PRESETS.map((preset) => preset.id),
+    ["Kanagawa/Lotus", "Kanagawa/Wave", "Kanagawa/Dragon"],
+  );
+  assert.deepEqual(
+    KANAGAWA_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    [
+      ["Lotus", "light"],
+      ["Wave", "dark"],
+      ["Dragon", "dark"],
+    ],
+  );
+
+  for (const preset of KANAGAWA_THEME_PRESETS) {
+    assert.equal(Object.isFrozen(preset), true, preset.id);
+    assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
+    assert.equal(preset.scheme, KANAGAWA_SCHEME, preset.id);
+    assert.equal(preset.id, `${preset.scheme}/${preset.palette}`, preset.id);
+    assert.equal(Object.isFrozen(preset.tokens), true, preset.id);
+    assert.deepEqual(Object.keys(preset.tokens), [...REQUIRED_TOKEN_KEYS], preset.id);
+    assert.deepEqual(
+      preset.tokens,
+      KANAGAWA_EXPECTED_TOKENS[preset.palette as keyof typeof KANAGAWA_EXPECTED_TOKENS],
+      preset.id,
+    );
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(preset.tokens[key], preset.tokens[key].toLowerCase(), `${preset.id}: ${key}`);
+    }
+    assert.deepEqual(preset.source, KANAGAWA_SOURCE_METADATA, preset.id);
+    // Direct 15-token mapping, so no Catppuccin legacy input-border override.
+    assert.equal(preset.overrides, undefined, preset.id);
+    assert.equal(Object.hasOwn(preset, "overrides"), false, preset.id);
+  }
+
+  // Appended after the Catppuccin, Rosé Pine, Flexoki and Tokyo Night presets.
+  const kanagawaStart = BUILTIN_THEME_PRESETS.findIndex(
+    (preset) => preset.scheme === KANAGAWA_SCHEME,
+  );
+  assert.equal(kanagawaStart, 13);
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.slice(kanagawaStart, kanagawaStart + KANAGAWA_THEME_PRESETS.length),
+    KANAGAWA_THEME_PRESETS,
+  );
+});
+
+test("BUILTIN_THEME_PRESETS lists all 16 external presets across 5 schemes", () => {
+  assert.equal(BUILTIN_THEME_PRESETS.length, 16);
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.map((preset) => preset.scheme),
+    [
+      "Catppuccin",
+      "Catppuccin",
+      "Catppuccin",
+      "Catppuccin",
+      "Rosé Pine",
+      "Rosé Pine",
+      "Rosé Pine",
+      "Flexoki",
+      "Flexoki",
+      "Tokyo Night",
+      "Tokyo Night",
+      "Tokyo Night",
+      "Tokyo Night",
+      "Kanagawa",
+      "Kanagawa",
+      "Kanagawa",
+    ],
+  );
+  assert.deepEqual([...new Set(BUILTIN_THEME_PRESETS.map((preset) => preset.scheme))], [
+    "Catppuccin",
+    "Rosé Pine",
+    "Flexoki",
+    "Tokyo Night",
+    "Kanagawa",
+  ]);
+  assert.equal(ALL_BUILTIN_SKINS.length, 17);
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 17);
+});
+
+test("every KANAGAWA_THEME_PRESET passes parseThemeDefinition round-trip", () => {
+  for (const preset of KANAGAWA_THEME_PRESETS) {
+    const result = parseThemeDefinition(preset, { allowReservedScheme: true });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    assert.deepEqual(result.theme, preset, preset.id);
+    assert.equal(
+      serializeThemeDefinition(result.theme),
+      serializeThemeDefinition(preset),
+      preset.id,
+    );
+  }
+});
+
+test("KANAGAWA_THEME_PRESETS resolve to all 41 tokens", () => {
+  for (const preset of KANAGAWA_THEME_PRESETS) {
+    const resolution = resolveThemeTokens(preset);
+    assert.equal(resolution.ok, true, preset.id);
+    if (!resolution.ok) continue;
+    const resolved = resolution.theme;
+    assert.equal(Object.keys(resolved).length, 41, preset.id);
+    assert.deepEqual(Object.keys(resolved), [...SEMANTIC_TOKEN_KEYS], preset.id);
+    assert.deepEqual(resolveSkinTheme(preset), resolved, preset.id);
+    for (const token of SEMANTIC_TOKEN_KEYS) {
+      assert.equal(typeof resolved[token], "string", `${preset.id}: ${token}`);
+      assert.ok(resolved[token].length > 0, `${preset.id}: ${token}`);
+    }
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(resolved[key], preset.tokens[key], `${preset.id}: ${key}`);
+    }
+  }
+});
+
+test("KANAGAWA_THEME_PRESETS resolve without theme contrast warnings", () => {
+  for (const preset of KANAGAWA_THEME_PRESETS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+  }
+});
+
+test("KANAGAWA_THEME_PRESETS satisfy every §7.1 text, status, and focus contrast pair", () => {
+  assert.equal(BUILTIN_REQUIRED_CONTRAST_PAIRS.length, 22);
+  for (const preset of KANAGAWA_THEME_PRESETS) {
+    const resolved = resolveSkinTheme(preset);
+    for (const pair of BUILTIN_REQUIRED_CONTRAST_PAIRS) {
+      const ratio = contrastRatio(resolved[pair.foreground], resolved[pair.background]);
+      assert.ok(
+        ratio >= pair.minimum,
+        `${preset.id}: ${pair.foreground}/${pair.background} contrast ${ratio.toFixed(2)}:1 is below ${pair.minimum}:1`,
+      );
+    }
+  }
+});
+
+test("Kanagawa is reserved for built-in presets and rejected for custom themes", () => {
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Kanagawa"), true);
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "Kanagawa", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "kanagawa", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  const result = validateCustomSkin(customInput({ scheme: "Kanagawa" }), BUILTIN_SKINS);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.errors.scheme ?? "", /내장 스킴 이름/);
+});
+
+test("Kanagawa presets resolve through built-in lookups and the theme editor", () => {
+  const wave = getSkinForId("Kanagawa/Wave");
+  assert.equal(wave.id, "Kanagawa/Wave");
+  assert.equal(isLegacyColorSkin(wave), false);
+  assert.equal((wave as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(Object.isFrozen(wave), true);
+  assert.equal(wave.brightness, "dark");
+
+  const dragon = getSkinForId("Kanagawa/Dragon");
+  assert.equal(dragon.id, "Kanagawa/Dragon");
+  assert.equal(dragon.brightness, "dark");
+
+  const editor = themeEditorInputFromBuiltin("Kanagawa/Lotus");
+  assert.ok(editor);
+  if (!editor) return;
+  assert.equal(editor.scheme, "");
+  assert.equal(editor.palette, "");
+  assert.equal(editor.brightness, "light");
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(editor.tokens[key], KANAGAWA_EXPECTED_TOKENS.Lotus[key], key);
   }
   assert.deepEqual(editor.overrides, {});
 });

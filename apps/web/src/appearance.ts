@@ -3129,6 +3129,128 @@ export const TOKYO_NIGHT_THEME_PRESETS: readonly ThemeDefinition[] = Object.free
 ]);
 
 // ---------------------------------------------------------------------------
+// Theme schema v2: Kanagawa built-in Theme Definition presets (#136).
+// Palette checked 2027-01-01 against https://github.com/rebelot/kanagawa.nvim
+// (master @ bb85e4b, MIT License, Copyright (c) 2021 Tommaso Laurenzi).
+// Tokens map directly to the Kanagawa palette (no Catppuccin hop).
+//
+// Official Kanagawa colors that already pass docs/COLOR_SCHEME.md §7.1 are
+// kept untouched: bg, base, surface, surface-2, text, text-muted, on-primary,
+// primary, focus, border, border-strong, and every status token not listed
+// below. Only the 6 failing tokens are adjusted, staying in the original hue
+// family with the smallest change that passes. The ratios are WCAG 2.2
+// contrast measured through resolveThemeTokens, and the full §7.1
+// text/status/focus pair matrix is asserted in appearance.test.ts.
+//
+// Adjusted tokens against upstream rebelot/kanagawa.nvim @ bb85e4b
+// (official hex -> adjusted hex, before -> after ratio):
+//   Lotus (4):
+//     danger   lotusRed #c84053 -> #9e2940
+//              danger/danger-bg 3.28 -> 4.79; on-danger/danger 4.06 -> 6.15
+//              (min 4.5)
+//     warning  lotusOrange #cc6d00 -> #7e4200
+//              warning/warning-bg 2.42 -> 4.69; on-warning/warning 3.04 -> 6.56
+//              (min 4.5)
+//     success  lotusGreen #6f894e -> #466030
+//              success/success-bg 2.72 -> 4.58; on-success/success 3.26 -> 5.88
+//              (min 4.5)
+//     info     lotusTeal1 #4e8ca2 -> #3a5a69
+//              info/info-bg 2.67 -> 4.91; on-info/info 3.13 -> 6.15 (min 4.5)
+//   Wave (1):
+//     danger   waveRed #e46876 -> #f47c86
+//              danger/danger-bg 4.07 -> 4.83; on-danger/danger 5.61 -> 6.92
+//              (min 4.5)
+//   Dragon (1):
+//     danger   dragonRed #c4746e -> #d0857f
+//              danger/danger-bg 4.23 -> 4.95; on-danger/danger 5.65 -> 6.83
+//              (min 4.5)
+//
+// The §7.1 checks on border, border-strong, text-subtle, and *-border remain
+// tracked alongside Catppuccin in #137.
+// ---------------------------------------------------------------------------
+
+export const KANAGAWA_SCHEME = "Kanagawa";
+export const KANAGAWA_SOURCE_URL = "https://github.com/rebelot/kanagawa.nvim";
+export const KANAGAWA_LICENSE_NOTICE =
+  "Palette source: https://github.com/rebelot/kanagawa.nvim · MIT License · Copyright (c) 2021 Tommaso Laurenzi";
+export const KANAGAWA_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: KANAGAWA_SCHEME,
+  reference: "rebelot/kanagawa.nvim",
+  license: "MIT",
+  attribution: "Copyright (c) 2021 Tommaso Laurenzi",
+});
+
+function kanagawaThemePreset(
+  palette: string,
+  brightness: Brightness,
+  tokens: Readonly<Record<RequiredTokenKey, string>>,
+): ThemeDefinition {
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(KANAGAWA_SCHEME, palette),
+    scheme: KANAGAWA_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze({ ...tokens }),
+    source: KANAGAWA_SOURCE_METADATA,
+  });
+}
+
+export const KANAGAWA_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  kanagawaThemePreset("Lotus", "light", {
+    bg: "#d5cea3",
+    base: "#f2ecbc",
+    surface: "#dcd5ac",
+    "surface-2": "#e7dba0",
+    text: "#545464",
+    "text-muted": "#43436c",
+    "on-primary": "#f2ecbc",
+    primary: "#624c83",
+    focus: "#5d57a3",
+    danger: "#9e2940",
+    warning: "#7e4200",
+    success: "#466030",
+    info: "#3a5a69",
+    border: "#766b90",
+    "border-strong": "#716e61",
+  }),
+  kanagawaThemePreset("Wave", "dark", {
+    bg: "#16161d",
+    base: "#1f1f28",
+    surface: "#181820",
+    "surface-2": "#2a2a37",
+    text: "#dcd7ba",
+    "text-muted": "#c8c093",
+    "on-primary": "#1f1f28",
+    primary: "#957fb8",
+    focus: "#7e9cd8",
+    danger: "#f47c86",
+    warning: "#ff9e3b",
+    success: "#98bb6c",
+    info: "#7fb4ca",
+    border: "#54546d",
+    "border-strong": "#727169",
+  }),
+  kanagawaThemePreset("Dragon", "dark", {
+    bg: "#0d0c0c",
+    base: "#181616",
+    surface: "#12120f",
+    "surface-2": "#282727",
+    text: "#c5c9c5",
+    "text-muted": "#a6a69c",
+    "on-primary": "#181616",
+    primary: "#8992a7",
+    focus: "#949fb5",
+    danger: "#d0857f",
+    warning: "#c4b28a",
+    success: "#87a987",
+    info: "#8ea4a2",
+    border: "#625e5a",
+    "border-strong": "#7a8382",
+  }),
+]);
+
+// ---------------------------------------------------------------------------
 // Theme schema v2: Catppuccin built-in Theme Definition presets (#132).
 // Purely additive: the v1 `BUILTIN_SKINS` palette contract above stays
 // unchanged, and the v2 presets resolve to the same tokens as the adapted v1
@@ -3167,6 +3289,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
   ...ROSE_PINE_THEME_PRESETS,
   ...FLEXOKI_THEME_PRESETS,
   ...TOKYO_NIGHT_THEME_PRESETS,
+  ...KANAGAWA_THEME_PRESETS,
 ]);
 
 // Deduplicated union of the built-in skins, preferring the v2 presets over the
