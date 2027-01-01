@@ -223,10 +223,6 @@
    "agent_run"
   ],
   [
-   "attachment_blob_content_cipher_not_null",
-   "attachment_blob"
-  ],
-  [
    "attachment_blob_created_at_not_null",
    "attachment_blob"
   ],
@@ -248,6 +244,26 @@
   ],
   [
    "attachment_blob_ref_not_null",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_storage_pair",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_storage_required",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_storage_source",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_storage_state_check",
+   "attachment_blob"
+  ],
+  [
+   "attachment_blob_storage_state_not_null",
    "attachment_blob"
   ],
   [
@@ -6802,7 +6818,7 @@
    "attachment_blob",
    "content_cipher",
    "bytea",
-   "NO"
+   "YES"
   ],
   [
    "attachment_blob",
@@ -6826,6 +6842,30 @@
    "attachment_blob",
    "ref",
    "uuid",
+   "NO"
+  ],
+  [
+   "attachment_blob",
+   "storage_adapter",
+   "text",
+   "YES"
+  ],
+  [
+   "attachment_blob",
+   "storage_fingerprint",
+   "text",
+   "YES"
+  ],
+  [
+   "attachment_blob",
+   "storage_key",
+   "text",
+   "YES"
+  ],
+  [
+   "attachment_blob",
+   "storage_state",
+   "text",
    "NO"
   ],
   [
@@ -12643,5 +12683,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "fe04d36b3e93d28597fbb51b1fb3157ad2621330e25b552597a28d18925f36f3"
+ "definitions_digest": "bdaa219a57b8e8492a030bf2d6d64721752e97ee62b80cdd6a90bfdf35127565"
 }

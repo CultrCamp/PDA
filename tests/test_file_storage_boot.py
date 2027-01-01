@@ -129,6 +129,9 @@ def test_lifespan_closes_file_storage_on_shutdown(
     with TestClient(app, base_url=ORIGIN):
         assert app.state.file_storage is provider
         assert not root.exists()
+        chat = app.state.chat
+        assert chat is not None
+        assert chat._attachments._file_storage is provider
 
     assert app.state.file_storage is None
 

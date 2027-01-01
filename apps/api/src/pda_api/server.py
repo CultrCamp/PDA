@@ -600,7 +600,10 @@ def create_server_app(
                 ttl_seconds=config.ephemeral_ttl_seconds
             )
             chat_store = _AutoProvisionRoutingChat(
-                sessions, chat_cipher, ephemeral_store
+                sessions,
+                chat_cipher,
+                ephemeral_store,
+                file_storage=app.state.file_storage,
             )
             context_capture_store = PostgresContextCapture(
                 sessions,

@@ -3,6 +3,7 @@
 import asyncio
 import struct
 import zlib
+from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -11,7 +12,12 @@ from fastapi.testclient import TestClient
 
 from pda_api.main import create_app
 from pda_attachments import AttachmentLimits
-from pda_persistence.chat import ActiveSnapshot, ChatMissing
+from pda_persistence.chat import (
+    ActiveSnapshot,
+    AttachmentGone,
+    AttachmentStorageUnavailable,
+    ChatMissing,
+)
 from pda_persistence.ephemeral import EphemeralConversationStore
 from pda_persistence.routing import RoutingChat
 
@@ -446,3 +452,47 @@ def test_temporary_conversation_attachments_never_touch_durable_store() -> None:
         # The upload, listing and deletion never reached the durable store.
         assert not {"create", "list", "delete"} & set(routing.durable_calls)
     assert asyncio.run(ephemeral.session(owner_id)) is None
+
+
+class _AttachmentErrorChat:
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+        self.conversation_id = uuid4()
+
+    async def active(self, owner_id: UUID):
+        del owner_id
+        return SimpleNamespace(id=self.conversation_id)
+
+    async def create_attachment(self, *args: Any, **kwargs: Any):
+        del args, kwargs
+        raise self._error
+
+    async def attachment_content(self, owner_id: UUID, attachment_id: UUID):
+        del owner_id, attachment_id
+        raise self._error
+
+
+def test_attachment_storage_unavailable_and_gone_responses() -> None:
+    unavailable_chat = _AttachmentErrorChat(
+        AttachmentStorageUnavailable("file_storage_unavailable")
+    )
+    client = _client(unavailable_chat, uuid4())
+    with client:
+        upload = _upload(client)
+        assert upload.status_code == 503
+        assert upload.json()["code"] == "storage_unavailable"
+        assert upload.json()["message"] == "파일 저장소에 연결할 수 없습니다."
+        download = client.get(f"/api/v1/attachments/{uuid4()}/content")
+        assert download.status_code == 503
+        assert download.json()["code"] == "storage_unavailable"
+
+    gone_chat = _AttachmentErrorChat(AttachmentGone())
+    client = _client(gone_chat, uuid4())
+    with client:
+        upload = _upload(client)
+        assert upload.status_code == 410
+        assert upload.json()["code"] == "attachment_unavailable"
+        assert upload.json()["message"] == "사용할 수 없거나 만료된 첨부 파일입니다."
+        download = client.get(f"/api/v1/attachments/{uuid4()}/content")
+        assert download.status_code == 410
+        assert download.json()["code"] == "attachment_unavailable"

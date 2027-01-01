@@ -6,8 +6,10 @@ Expiry or deletion clears the original blob and derived text together.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -18,8 +20,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pda_attachments import DEFAULT_LIMITS, ParsedAttachment
+from pda_file_storage import FileStorageError, FileStorageProvider
 from pda_persistence.chat import (
     AttachmentGone,
+    AttachmentStorageUnavailable,
     AttachmentView,
     ChatConflict,
     ChatMissing,
@@ -35,7 +39,16 @@ from pda_persistence.schema import (
 )
 from pda_persistence.settings import ChatCipher
 
+logger = logging.getLogger(__name__)
 RETENTION_BATCH_SIZE = 1000
+_DB_FALLBACK_CODES = frozenset(
+    {"not_found", "unavailable", "timeout", "access_denied", "root_unwritable"}
+)
+_GONE_CODES = frozenset({"not_found", "invalid_key", "too_large"})
+
+
+def attachment_storage_key(owner_id: UUID, ref: UUID) -> str:
+    return f"attachments/{owner_id}/{ref}"
 
 
 def blob_binding(ref: UUID) -> bytes:
@@ -86,7 +99,10 @@ def _decrypt_name(cipher: ChatCipher, row: dict) -> str | None:
     version = row.get("filename_key_version")
     if content is None or version is None:
         return None
-    return cipher.decrypt(content, version, name_binding(row["id"]))
+    try:
+        return cipher.decrypt(content, version, name_binding(row["id"]))
+    except (InvalidTag, InvalidUnwrap, KeyError):
+        raise ChatUnavailable from None
 
 
 def _decrypt_derived(cipher: ChatCipher, row: dict) -> str | None:
@@ -94,7 +110,10 @@ def _decrypt_derived(cipher: ChatCipher, row: dict) -> str | None:
     version = row.get("derived_key_version")
     if content is None or version is None:
         return None
-    return cipher.decrypt(content, version, derived_binding(row["id"]))
+    try:
+        return cipher.decrypt(content, version, derived_binding(row["id"]))
+    except (InvalidTag, InvalidUnwrap, KeyError):
+        raise ChatUnavailable from None
 
 
 def _attachment_columns() -> tuple:
@@ -353,9 +372,15 @@ async def recalculate_attachment_expiry(
 class PostgresAttachmentStore:
     """Encrypted attachment storage shared by the API and chat worker."""
 
-    def __init__(self, session_factory, cipher: ChatCipher) -> None:
+    def __init__(
+        self,
+        session_factory,
+        cipher: ChatCipher,
+        file_storage: FileStorageProvider | None = None,
+    ) -> None:
         self._sessions = session_factory
         self._cipher = cipher
+        self._file_storage = file_storage
 
     @asynccontextmanager
     async def _connection(self) -> AsyncGenerator[AsyncSession]:
@@ -388,9 +413,13 @@ class PostgresAttachmentStore:
     ) -> AttachmentView:
         if not consent:
             raise ValueError("consent_required")
+        provider = self._file_storage
+        if provider is None:
+            raise AttachmentStorageUnavailable("file_storage_unconfigured")
         current = now or datetime.now(UTC)
         attachment_id = uuid4()
         ref = uuid4()
+        storage_key = attachment_storage_key(owner_id, ref)
         content_cipher, key_version = self._cipher.encrypt_bytes(
             data, blob_binding(ref)
         )
@@ -417,8 +446,12 @@ class PostgresAttachmentStore:
                 attachment_blob.insert().values(
                     ref=ref,
                     owner_id=owner_id,
-                    content_cipher=content_cipher,
+                    content_cipher=None,
                     key_version=key_version,
+                    storage_adapter=provider.adapter_type,
+                    storage_key=storage_key,
+                    storage_fingerprint=provider.fingerprint,
+                    storage_state="pending",
                 )
             )
             await session.execute(
@@ -442,6 +475,50 @@ class PostgresAttachmentStore:
                     expires_at=expires_at,
                 )
             )
+        try:
+            await provider.write(storage_key, content_cipher)
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    update(attachment_blob)
+                    .where(attachment_blob.c.ref == ref)
+                    .values(storage_state="stored")
+                )
+        except FileStorageError as exc:
+            await self._discard_failed_attachment(
+                provider, storage_key, ref, attachment_id, owner_id
+            )
+            logger.warning(
+                "attachment_storage_write_failed adapter=%s key=%s ref=%s code=%s",
+                provider.adapter_type,
+                storage_key,
+                ref,
+                exc.code,
+            )
+            raise AttachmentStorageUnavailable("file_storage_write_failed") from None
+        except asyncio.CancelledError:
+            await self._discard_failed_attachment(
+                provider, storage_key, ref, attachment_id, owner_id
+            )
+            logger.warning(
+                "attachment_storage_write_failed adapter=%s key=%s ref=%s code=%s",
+                provider.adapter_type,
+                storage_key,
+                ref,
+                "cancelled",
+            )
+            raise
+        except Exception:
+            await self._discard_failed_attachment(
+                provider, storage_key, ref, attachment_id, owner_id
+            )
+            logger.warning(
+                "attachment_storage_write_failed adapter=%s key=%s ref=%s code=%s",
+                provider.adapter_type,
+                storage_key,
+                ref,
+                "write_failed",
+            )
+            raise
         return AttachmentView(
             id=attachment_id,
             conversation_id=conversation_id,
@@ -459,6 +536,31 @@ class PostgresAttachmentStore:
             created_at=current,
             has_derived=parsed.extracted_text is not None,
         )
+
+    async def _discard_failed_attachment(
+        self,
+        provider: FileStorageProvider,
+        storage_key: str,
+        ref: UUID,
+        attachment_id: UUID,
+        owner_id: UUID,
+    ) -> None:
+        with suppress(Exception, asyncio.CancelledError):
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    delete(message_attachment).where(
+                        message_attachment.c.id == attachment_id,
+                        message_attachment.c.owner_id == owner_id,
+                    )
+                )
+                await session.execute(
+                    delete(attachment_blob).where(
+                        attachment_blob.c.ref == ref,
+                        attachment_blob.c.owner_id == owner_id,
+                    )
+                )
+        with suppress(Exception, asyncio.CancelledError):
+            await provider.delete(storage_key)
 
     async def list_attachments(
         self, owner_id: UUID, conversation_id: UUID
@@ -510,6 +612,50 @@ class PostgresAttachmentStore:
                 raise ChatMissing
             return self._view(dict(row))
 
+    async def _read_blob_bytes(self, ref: UUID, blob: dict) -> bytes | None:
+        """Read and decrypt one blob; ``None`` means the original is gone."""
+        if blob.get("storage_state") != "stored":
+            return None
+        content_cipher = blob.get("content_cipher")
+        key_version = blob.get("key_version")
+        storage_adapter = blob.get("storage_adapter")
+        if storage_adapter is not None:
+            provider = self._file_storage
+            if provider is None:
+                raise AttachmentStorageUnavailable("file_storage_unconfigured")
+            storage_key = blob.get("storage_key")
+            if (
+                storage_adapter != provider.adapter_type
+                or blob.get("storage_fingerprint") != provider.fingerprint
+                or storage_key is None
+            ):
+                return None
+            try:
+                ciphertext = await provider.read_bytes(
+                    storage_key, max_bytes=DEFAULT_LIMITS.max_bytes + 4096
+                )
+            except FileStorageError as exc:
+                if content_cipher is not None and exc.code in _DB_FALLBACK_CODES:
+                    ciphertext = content_cipher
+                elif exc.code in _GONE_CODES:
+                    return None
+                else:
+                    raise AttachmentStorageUnavailable(
+                        "file_storage_read_failed"
+                    ) from None
+        else:
+            if content_cipher is None:
+                return None
+            ciphertext = content_cipher
+        if key_version is None:
+            return None
+        try:
+            return self._cipher.decrypt_bytes(
+                ciphertext, key_version, blob_binding(ref)
+            )
+        except (InvalidTag, InvalidUnwrap, KeyError):
+            raise ChatUnavailable from None
+
     async def attachment_content(
         self, owner_id: UUID, attachment_id: UUID
     ) -> tuple[bytes, AttachmentView]:
@@ -531,24 +677,32 @@ class PostgresAttachmentStore:
             view = self._view(dict(row))
             if view.status in ("expired", "deleted") or view.expired:
                 raise AttachmentGone
+            ref = row["ref"]
+            if ref is None:
+                raise AttachmentGone
             blob = (
                 (
                     await session.execute(
                         select(
                             attachment_blob.c.content_cipher,
                             attachment_blob.c.key_version,
-                        ).where(attachment_blob.c.ref == row["ref"])
+                            attachment_blob.c.storage_adapter,
+                            attachment_blob.c.storage_key,
+                            attachment_blob.c.storage_fingerprint,
+                            attachment_blob.c.storage_state,
+                        ).where(attachment_blob.c.ref == ref)
                     )
                 )
                 .mappings()
                 .first()
             )
-            if blob is None or row["ref"] is None:
+            if blob is None:
                 raise AttachmentGone
-            data = self._cipher.decrypt_bytes(
-                blob["content_cipher"], blob["key_version"], blob_binding(row["ref"])
-            )
-            return data, view
+            blob_row = dict(blob)
+        data = await self._read_blob_bytes(ref, blob_row)
+        if data is None:
+            raise AttachmentGone
+        return data, view
 
     async def delete_attachment(
         self, owner_id: UUID, attachment_id: UUID, now: datetime | None = None
@@ -615,6 +769,10 @@ class PostgresAttachmentStore:
                             *_attachment_columns(),
                             attachment_blob.c.content_cipher,
                             attachment_blob.c.key_version,
+                            attachment_blob.c.storage_adapter,
+                            attachment_blob.c.storage_key,
+                            attachment_blob.c.storage_fingerprint,
+                            attachment_blob.c.storage_state,
                         )
                         .join(message, message.c.id == message_attachment.c.message_id)
                         .outerjoin(
@@ -637,30 +795,26 @@ class PostgresAttachmentStore:
                 .mappings()
                 .all()
             )
-            items: list[TurnAttachment] = []
-            for row in rows:
-                data = dict(row)
-                expires_at = data.get("expires_at")
-                if expires_at is not None and expires_at <= current:
-                    continue
-                derived = _decrypt_derived(self._cipher, data)
-                image_bytes: bytes | None = None
-                if data["kind"] == "image" and data.get("content_cipher") is not None:
-                    image_bytes = self._cipher.decrypt_bytes(
-                        data["content_cipher"],
-                        data["key_version"],
-                        blob_binding(data["ref"]),
-                    )
-                items.append(
-                    TurnAttachment(
-                        id=data["id"],
-                        filename=_decrypt_name(self._cipher, data),
-                        kind=data["kind"],
-                        mime=data["mime"],
-                        size=int(data["size"]),
-                        consent=bool(data["consent"]),
-                        derived_text=derived,
-                        image_bytes=image_bytes,
-                    )
+            data_rows = [dict(row) for row in rows]
+        items: list[TurnAttachment] = []
+        for data in data_rows:
+            expires_at = data.get("expires_at")
+            if expires_at is not None and expires_at <= current:
+                continue
+            derived = _decrypt_derived(self._cipher, data)
+            image_bytes: bytes | None = None
+            if data["kind"] == "image" and data.get("ref") is not None:
+                image_bytes = await self._read_blob_bytes(data["ref"], data)
+            items.append(
+                TurnAttachment(
+                    id=data["id"],
+                    filename=_decrypt_name(self._cipher, data),
+                    kind=data["kind"],
+                    mime=data["mime"],
+                    size=int(data["size"]),
+                    consent=bool(data["consent"]),
+                    derived_text=derived,
+                    image_bytes=image_bytes,
                 )
-            return items
+            )
+        return items
