@@ -50,6 +50,14 @@ import { InboxView } from "./InboxView.tsx";
 import { MemoryView } from "./MemoryView";
 import { KnowledgeView, useKnowledgeCharacter } from "./KnowledgeView";
 import { AgenticTasksView } from "./AgenticTasksView";
+import { AvailabilityList } from "./AvailabilityList";
+import {
+  availabilityRows,
+  hasExternalLimit,
+  offlineAvailabilityRows,
+  readAvailability,
+} from "./availability";
+import type { Availability } from "./availability";
 import { InfraView } from "./InfraView";
 import { emotionMatchesPersona, idleMotionFromPlan, mergeEmotionSnapshot } from "./emotion.ts";
 import { readEmotionState } from "./emotionApi.ts";
@@ -200,6 +208,7 @@ export function App() {
   const [loadError, setLoadError] = useState(false);
   const [authDenied, setAuthDenied] = useState(false);
   const [backendMode, setBackendMode] = useState<"normal" | "degraded" | "unknown">("unknown");
+  const [availability, setAvailability] = useState<Availability | null>(null);
   const [slotBlocked, setSlotBlocked] = useState<BlockedSlotNotice | null>(null);
   const [emotion, setEmotion] = useState<EmotionSnapshot | null>(null);
   const [activeCharacterBundle, setActiveCharacterBundle] =
@@ -357,6 +366,28 @@ export function App() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  // External service availability is polled while online; failures keep the last view.
+  useEffect(() => {
+    if (!online) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      void readAvailability(controller.signal).then(
+        (value) => {
+          if (!controller.signal.aborted) setAvailability(value);
+        },
+        () => {
+          // Availability is optional; polling must not interrupt existing flows.
+        },
+      );
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [online]);
 
   // Vision capability is re-queried non-blockingly whenever the chat screen is entered.
   useEffect(() => {
@@ -1530,6 +1561,12 @@ export function App() {
   const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = isSpeechEnabledMode(chatMode) && speechOutput;
   const composerBusy = sending || awaitingTurnId !== null;
+  const availabilityNoticeRows = !online
+    ? offlineAvailabilityRows(availability)
+    : availability
+      ? availabilityRows(availability)
+      : [];
+  const showAvailabilityNotice = !online || hasExternalLimit(availability);
 
   function scrollNearEndHandler(currentTarget: HTMLElement) {
     scrollNearEnd.current =
@@ -1588,6 +1625,7 @@ export function App() {
             targetId={route.kind === "infra-target" ? route.targetId : undefined}
             online={online}
             backendMode={backendMode}
+            availability={availability}
           />
         ) : route.kind === "knowledge" ? (
           knowledgeCharacter?.error ? (
@@ -1657,6 +1695,12 @@ export function App() {
                     AI 설정
                   </Button>
                 )}
+              </div>
+            )}
+            {showAvailabilityNotice && availabilityNoticeRows.length > 0 && (
+              <div className="state-banner availability-banner">
+                <span>제한</span>
+                <AvailabilityList rows={availabilityNoticeRows} />
               </div>
             )}
             {companionAsyncState === "stale" && (

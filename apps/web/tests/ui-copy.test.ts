@@ -33,6 +33,28 @@ function assertNoTerms(markup: string, terms: readonly string[], label: string) 
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function assertAvailabilityMarkup(
+  markup: string,
+  rows: readonly { label: string; status: string }[],
+  label: string,
+) {
+  assert.equal(rows.length, 9, `${label} must render all nine availability rows`);
+  assert.match(markup, /aria-label="제한"/);
+  for (const row of rows) {
+    assert.match(
+      markup,
+      new RegExp(
+        `<dt>${escapeRegExp(row.label)}</dt><dd><span[^>]*>${escapeRegExp(row.status)}</span></dd>`,
+      ),
+      `${label} must render ${row.label} as ${row.status}`,
+    );
+  }
+}
+
 test("WidgetScreen labels the widget rail without legacy screen wording", async () => {
   const { WidgetScreen } = await load("/src/MessageContent.tsx");
   const markup = renderToStaticMarkup(
@@ -652,4 +674,82 @@ test("integration error labels, transport fallbacks and settings navigation avoi
     }
   }
   assert.equal(SETTINGS_LICENSE_ITEM.meta, undefined);
+});
+
+test("InfraView and AvailabilityList render the nine availability rows without cause copy", async () => {
+  const { InfraView } = await load("/src/InfraView.tsx");
+  const { AvailabilityList } = await load("/src/AvailabilityList.tsx");
+  const { availabilityRows, offlineAvailabilityRows } = await load("/src/availability.ts");
+
+  const limited = {
+    external: {
+      ai: "unavailable",
+      push: "available",
+      idp: "unknown",
+      mcp: "unconfigured",
+      remote_access: "available",
+    },
+    local: {
+      checks: "available",
+      alert: "unavailable",
+      journal: "available",
+    },
+    auth: "valid",
+  };
+  const onlineRows = availabilityRows(limited);
+  const offlineRows = offlineAvailabilityRows(limited);
+  assert.deepEqual(
+    onlineRows.map((row: { label: string; status: string }) => [row.label, row.status]),
+    [
+      ["외부 AI", "사용 불가"],
+      ["Push", "사용 가능"],
+      ["IdP", "확인 불가"],
+      ["MCP", "미설정"],
+      ["원격 접속", "사용 가능"],
+      ["로컬 검사", "사용 가능"],
+      ["로컬 알림", "사용 불가"],
+      ["저널", "사용 가능"],
+      ["기존 인증", "유지"],
+    ],
+  );
+  assert.deepEqual(
+    offlineRows.map((row: { label: string; status: string }) => [row.label, row.status]),
+    [
+      ["외부 AI", "사용 불가"],
+      ["Push", "사용 불가"],
+      ["IdP", "사용 불가"],
+      ["MCP", "사용 불가"],
+      ["원격 접속", "확인 불가"],
+      ["로컬 검사", "사용 가능"],
+      ["로컬 알림", "사용 불가"],
+      ["저널", "사용 가능"],
+      ["기존 인증", "유지"],
+    ],
+  );
+
+  const forbidden = ["인터넷", "ISP", "호스트", "서버 장애", "네트워크 단절", "원인"] as const;
+
+  const infraOnline = renderToStaticMarkup(
+    React.createElement(InfraView, { online: true, availability: limited }),
+  );
+  assertAvailabilityMarkup(infraOnline, onlineRows, "InfraView online");
+  assertNoTerms(infraOnline, forbidden, "InfraView online");
+
+  const infraOffline = renderToStaticMarkup(
+    React.createElement(InfraView, { online: false, availability: limited }),
+  );
+  assertAvailabilityMarkup(infraOffline, offlineRows, "InfraView offline");
+  assertNoTerms(infraOffline, forbidden, "InfraView offline");
+
+  const listOnline = renderToStaticMarkup(
+    React.createElement(AvailabilityList, { rows: onlineRows }),
+  );
+  assertAvailabilityMarkup(listOnline, onlineRows, "AvailabilityList online");
+  assertNoTerms(listOnline, forbidden, "AvailabilityList online");
+
+  const listOffline = renderToStaticMarkup(
+    React.createElement(AvailabilityList, { rows: offlineRows }),
+  );
+  assertAvailabilityMarkup(listOffline, offlineRows, "AvailabilityList offline");
+  assertNoTerms(listOffline, forbidden, "AvailabilityList offline");
 });

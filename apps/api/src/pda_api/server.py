@@ -9,7 +9,7 @@ import os
 import secrets
 import time
 import traceback
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -137,6 +137,11 @@ from pda_persistence.notifications import (
     PostgresNotificationPolicyStore,
     PostgresNotificationStore,
 )
+from pda_persistence.outbox import (
+    OutboxEvent,
+    OutboxPoller,
+    PostgresOutboxRepository,
+)
 from pda_persistence.personality import PostgresPersonalityStore
 from pda_persistence.postgres import Claim
 from pda_persistence.proactive import (
@@ -196,6 +201,7 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
 _OPERATIONAL_LOG_RING_BUFFER = OperationalLogRingBuffer(maxlen=2000)
+POLL_INTERVAL_SECONDS = 1.0
 
 
 def build_content_capture(
@@ -233,6 +239,7 @@ def build_content_capture(
         )
     policy = ContentCapturePolicy(capture_config, sink, operational_emit=emit)
     return policy, sink
+
 
 # Server-owned specialist tool classes and result allowlists (FR-11/FR-16).
 _SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
@@ -478,15 +485,15 @@ class _DynamicWakeup:
             return
         await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).signal()
 
-    async def wait(self) -> None:
+    async def wait(self, timeout: float = POLL_INTERVAL_SECONDS) -> None:
         if self._redis is None:
-            await asyncio.sleep(1)
+            await asyncio.sleep(timeout)
             return
         owner_id = await self._resolve_owner()
         if owner_id is None:
-            await asyncio.sleep(1)
+            await asyncio.sleep(timeout)
             return
-        await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).wait()
+        await Wakeup(self._redis, owner_id, key_prefix=self._key_prefix).wait(timeout)
 
 
 def create_server_app(
@@ -1170,7 +1177,42 @@ def create_server_app(
                                 "".join(traceback.format_exception(exc))
                             ),
                         )
-                    await wakeup.wait()
+                    await wakeup.wait(POLL_INTERVAL_SECONDS)
+
+            outbox_repository = PostgresOutboxRepository(sessions)
+
+            async def outbox_loop() -> None:
+                owner_id: UUID | None = None
+                while True:
+                    try:
+                        if owner_id is None:
+                            async with sessions() as session:
+                                owner_id = (
+                                    await session.execute(select(owner.c.id).limit(1))
+                                ).scalar_one_or_none()
+                        if owner_id is not None:
+                            handlers = getattr(app.state, "outbox_handlers", None)
+                            if not isinstance(handlers, dict):
+                                handlers = {}
+                            poller = OutboxPoller(outbox_repository, owner_id, handlers)
+                            await poller.tick()
+                    except asyncio.CancelledError:
+                        raise
+                    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+                        exception_class, reason = classify_exception(exc)
+                        logger.warning(
+                            "outbox_poll_error exception_class=%s reason=%s",
+                            exception_class,
+                            reason,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - outbox loop stays alive.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "outbox_poll_error exception_class=%s reason=%s",
+                            exception_class,
+                            reason,
+                        )
+                    await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
             async def source_loop(schedule: SourceSchedule) -> None:
                 async def scheduled_actor(*, revalidate: bool = False) -> Principal:
@@ -1207,6 +1249,7 @@ def create_server_app(
                 asyncio.create_task(source_loop(item)) for item in schedules
             ]
             worker_task = asyncio.create_task(worker_loop())
+            outbox_task = asyncio.create_task(outbox_loop())
             emit(
                 "server",
                 "server.started",
@@ -1234,6 +1277,9 @@ def create_server_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+                outbox_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await outbox_task
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1304,6 +1350,8 @@ def create_server_app(
             )
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    outbox_handlers: dict[str, Callable[[OutboxEvent], Awaitable[None]]] = {}
+    app.state.outbox_handlers = outbox_handlers
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
     # Keep request logging inside the existing request_context middleware so the
@@ -1423,9 +1471,7 @@ def _bootstrap_logging_runtime_config() -> LoggingRuntimeConfig:
     return LoggingRuntimeConfig(
         level="trace",
         debug=True,
-        third_party_levels={
-            name: "trace" for name in _BOOTSTRAP_THIRD_PARTY_LOGGERS
-        },
+        third_party_levels={name: "trace" for name in _BOOTSTRAP_THIRD_PARTY_LOGGERS},
         format="console",
         file=None,
         sampling="off",

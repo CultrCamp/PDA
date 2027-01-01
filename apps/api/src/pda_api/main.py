@@ -345,10 +345,7 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
             ]
         )
     return (
-        "\n".join(lines)
-        + "\n"
-        + render_http_metrics()
-        + render_worker_turn_metrics()
+        "\n".join(lines) + "\n" + render_http_metrics() + render_worker_turn_metrics()
     )
 
 
@@ -787,9 +784,7 @@ def create_app(
                 new_version=None,
                 outcome=outcome,
                 reason=reason,
-                trace_id=normalize_trace_id(
-                    getattr(request.state, "trace_id", None)
-                ),
+                trace_id=normalize_trace_id(getattr(request.state, "trace_id", None)),
                 request_id=normalize_trace_id(
                     getattr(request.state, "request_id", None)
                 ),
@@ -802,6 +797,7 @@ def create_app(
             )
 
     from pda_api.attachments import install_attachments
+    from pda_api.availability import install_availability
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.diagnostics import install_diagnostics
@@ -833,6 +829,7 @@ def create_app(
     install_server_timezone(app, owner)
     install_runtime_info(app, owner)
     install_operations(app, owner)
+    install_availability(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -918,9 +915,7 @@ def create_app(
             if slot.lifecycle_state != "unknown":
                 continue
             reason = _bounded_unknown_slot_reason(slot.unknown_reason)
-            unknown_reason_counts[reason] = (
-                unknown_reason_counts.get(reason, 0) + 1
-            )
+            unknown_reason_counts[reason] = unknown_reason_counts.get(reason, 0) + 1
         return OpsDiagnostics(
             mode=mode,
             database="ok",
@@ -1104,9 +1099,7 @@ def create_app(
         record_expression_config_audit(
             request,
             owner_id,
-            changed_fields=(
-                ["expression_intensity"] if saved != previous else []
-            ),
+            changed_fields=(["expression_intensity"] if saved != previous else []),
             outcome="ok",
         )
         return ExpressionSetting(expression_intensity=saved)
@@ -1339,9 +1332,10 @@ def create_app(
             attachment_ids=tuple(body.attachment_ids),
         )
         queued_trace = dict(get_trace_dict() or {})
-        if "trace_id" not in queued_trace and getattr(
-            request.state, "trace_id", None
-        ) is not None:
+        if (
+            "trace_id" not in queued_trace
+            and getattr(request.state, "trace_id", None) is not None
+        ):
             queued_trace["trace_id"] = str(request.state.trace_id)
         queued_trace.setdefault("turn_id", str(turn.id))
         queued_trace.setdefault("job_id", str(turn.id))
@@ -1477,10 +1471,7 @@ def create_app(
                         tracker.cancelled(reason="revoked")
                         return
                     if binding is not None and auth_service is not None:
-                        if (
-                            loop.time() - last_db_check
-                            >= CONNECTION_DB_RECHECK_SECONDS
-                        ):
+                        if loop.time() - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
                             last_db_check = loop.time()
                             if not await auth_service.connection_valid(
                                 session_id=binding.session_id,
