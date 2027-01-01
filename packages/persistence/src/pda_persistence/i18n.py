@@ -270,6 +270,31 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "notifications.channel_not_configured": "알림 채널이 설정되지 않았습니다.",
         "notifications.target_not_allowed": "허용되지 않은 대상 주소입니다.",
         "notifications.email_subject": "[PDA] {severity} 알림",
+        "memory.not_found": "기억을 찾을 수 없습니다.",
+        "memory.conflict": "기억 버전 또는 상태를 확인해 주세요.",
+        "memory.storage_unavailable": "기억 저장소를 사용할 수 없습니다.",
+        "knowledge.not_found": "지식 항목을 찾을 수 없습니다.",
+        "knowledge.conflict": "지식 버전 또는 상태를 확인해 주세요.",
+        "knowledge.forbidden": "지식 접근 권한이 없습니다.",
+        "knowledge.invalid_input": "지식 입력값을 확인해 주세요.",
+        "knowledge.ephemeral_disallowed": "임시 대화의 지식은 저장할 수 없습니다.",
+        "knowledge.index_switch_failed": "임베딩 색인을 전환할 수 없습니다.",
+        "knowledge.invalid_dimension": "임베딩 차원을 확인해 주세요.",
+        "knowledge.embedding_unavailable": "임베딩 제공자를 사용할 수 없습니다.",
+        "knowledge.service_unavailable": "지식 서비스를 사용할 수 없습니다.",
+        "retention.version_conflict": "보존 설정 버전을 확인해 주세요.",
+        "retention.storage_unavailable": (
+            "보존 설정 저장소에 연결할 수 없습니다."
+        ),
+        "retention.external_provider_note": (
+            "외부 AI Provider로 전송된 요청·응답은 Provider의 보존·삭제 정책을 "
+            "따르며, 서버가 Provider 측 사본의 즉시 삭제를 보장하지 않습니다. "
+            "전송은 현재 대화 맥락과 설정된 기억 범위로 최소화합니다."
+        ),
+        "retention.backup_delay_note": (
+            "삭제 tombstone은 백업 복원 후 다시 적용되지만, 이미 생성된 백업 사본의 물리적 "
+            "삭제는 백업 주기와 보존 기간에 따라 지연됩니다."
+        ),
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -548,6 +573,37 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "notifications.channel_not_configured": "通知チャネルが設定されていません。",
         "notifications.target_not_allowed": "許可されていない宛先アドレスです。",
         "notifications.email_subject": "[PDA] {severity} 通知",
+        "memory.not_found": "記憶が見つかりません。",
+        "memory.conflict": "記憶のバージョンまたは状態を確認してください。",
+        "memory.storage_unavailable": "記憶ストレージを使用できません。",
+        "knowledge.not_found": "知識項目が見つかりません。",
+        "knowledge.conflict": "知識のバージョンまたは状態を確認してください。",
+        "knowledge.forbidden": "知識へのアクセス権限がありません。",
+        "knowledge.invalid_input": "知識の入力値を確認してください。",
+        "knowledge.ephemeral_disallowed": "一時会話の知識は保存できません。",
+        "knowledge.index_switch_failed": (
+            "埋め込みインデックスを切り替えられません。"
+        ),
+        "knowledge.invalid_dimension": "埋め込み次元を確認してください。",
+        "knowledge.embedding_unavailable": (
+            "埋め込みプロバイダーを使用できません。"
+        ),
+        "knowledge.service_unavailable": "知識サービスを使用できません。",
+        "retention.version_conflict": "保持設定のバージョンを確認してください。",
+        "retention.storage_unavailable": (
+            "保持設定の保存先に接続できません。"
+        ),
+        "retention.external_provider_note": (
+            "外部 AI Provider に送信されたリクエスト・応答は Provider の"
+            "保持・削除ポリシーに従い、サーバーは Provider 側のコピーの"
+            "即時削除を保証しません。送信は現在の会話の文脈と設定された"
+            "記憶範囲に最小限に抑えます。"
+        ),
+        "retention.backup_delay_note": (
+            "削除 tombstone はバックアップ復元後に再適用されますが、"
+            "既に作成されたバックアップコピーの物理的な削除は"
+            "バックアップ周期と保持期間に応じて遅延します。"
+        ),
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -753,6 +809,29 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "notifications.channel_not_configured": "通知渠道尚未设置。",
         "notifications.target_not_allowed": "不允许的目标地址。",
         "notifications.email_subject": "[PDA] {severity} 通知",
+        "memory.not_found": "找不到记忆。",
+        "memory.conflict": "请确认记忆版本或状态。",
+        "memory.storage_unavailable": "无法使用记忆存储。",
+        "knowledge.not_found": "找不到知识项目。",
+        "knowledge.conflict": "请确认知识版本或状态。",
+        "knowledge.forbidden": "没有知识访问权限。",
+        "knowledge.invalid_input": "请确认知识输入值。",
+        "knowledge.ephemeral_disallowed": "无法保存临时对话中的知识。",
+        "knowledge.index_switch_failed": "无法切换嵌入索引。",
+        "knowledge.invalid_dimension": "请确认嵌入维度。",
+        "knowledge.embedding_unavailable": "无法使用嵌入提供者。",
+        "knowledge.service_unavailable": "无法使用知识服务。",
+        "retention.version_conflict": "请确认保留设置版本。",
+        "retention.storage_unavailable": "无法连接到保留设置存储。",
+        "retention.external_provider_note": (
+            "发送到外部 AI Provider 的请求与响应遵循 Provider 的保留与删除政策，"
+            "服务器不保证立即删除 Provider 侧的副本。传输会最小化到当前对话"
+            "上下文和已设置的记忆范围。"
+        ),
+        "retention.backup_delay_note": (
+            "删除 tombstone 在备份恢复后会重新应用，但已生成的备份副本的"
+            "物理删除会根据备份周期和保留期间延迟。"
+        ),
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -958,6 +1037,29 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "notifications.channel_not_configured": "通知頻道尚未設定。",
         "notifications.target_not_allowed": "不允許的目標位址。",
         "notifications.email_subject": "[PDA] {severity} 通知",
+        "memory.not_found": "找不到記憶。",
+        "memory.conflict": "請確認記憶版本或狀態。",
+        "memory.storage_unavailable": "無法使用記憶儲存庫。",
+        "knowledge.not_found": "找不到知識項目。",
+        "knowledge.conflict": "請確認知識版本或狀態。",
+        "knowledge.forbidden": "沒有知識存取權限。",
+        "knowledge.invalid_input": "請確認知識輸入值。",
+        "knowledge.ephemeral_disallowed": "無法儲存臨時對話中的知識。",
+        "knowledge.index_switch_failed": "無法切換嵌入索引。",
+        "knowledge.invalid_dimension": "請確認嵌入維度。",
+        "knowledge.embedding_unavailable": "無法使用嵌入提供者。",
+        "knowledge.service_unavailable": "無法使用知識服務。",
+        "retention.version_conflict": "請確認保留設定版本。",
+        "retention.storage_unavailable": "無法連線到保留設定儲存庫。",
+        "retention.external_provider_note": (
+            "傳送到外部 AI Provider 的請求與回應遵循 Provider 的保留與刪除政策，"
+            "伺服器不保證立即刪除 Provider 側的副本。傳送會最小化到目前對話"
+            "上下文與已設定的記憶範圍。"
+        ),
+        "retention.backup_delay_note": (
+            "刪除 tombstone 在備份還原後會重新套用，但已建立的備份副本的"
+            "實體刪除會依備份週期與保留期間延遲。"
+        ),
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -1252,6 +1354,44 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "The destination address is not allowed."
         ),
         "notifications.email_subject": "[PDA] {severity} notification",
+        "memory.not_found": "The memory was not found.",
+        "memory.conflict": "Check the memory version or state.",
+        "memory.storage_unavailable": "The memory store is unavailable.",
+        "knowledge.not_found": "The knowledge item was not found.",
+        "knowledge.conflict": "Check the knowledge version or state.",
+        "knowledge.forbidden": (
+            "You do not have permission to access knowledge."
+        ),
+        "knowledge.invalid_input": "Check the knowledge input values.",
+        "knowledge.ephemeral_disallowed": (
+            "Knowledge from ephemeral conversations cannot be saved."
+        ),
+        "knowledge.index_switch_failed": (
+            "The embedding index could not be switched."
+        ),
+        "knowledge.invalid_dimension": "Check the embedding dimensions.",
+        "knowledge.embedding_unavailable": (
+            "The embedding provider is unavailable."
+        ),
+        "knowledge.service_unavailable": "The knowledge service is unavailable.",
+        "retention.version_conflict": (
+            "Check the retention settings version."
+        ),
+        "retention.storage_unavailable": (
+            "Cannot connect to the retention settings store."
+        ),
+        "retention.external_provider_note": (
+            "Requests and responses sent to an external AI Provider follow the "
+            "Provider's retention and deletion policy, and the server does not "
+            "guarantee immediate deletion of copies on the Provider side. "
+            "Transmission is minimized to the current conversation context and "
+            "the configured memory scope."
+        ),
+        "retention.backup_delay_note": (
+            "Deletion tombstones are reapplied after backup restore, but "
+            "physical deletion of already created backup copies is delayed "
+            "depending on the backup schedule and retention period."
+        ),
     },
 }
 

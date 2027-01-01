@@ -101,9 +101,7 @@ from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderUnavailable
 from pda_persistence.realtime import OwnerEvent, merge_realtime_events
 from pda_persistence.retention import (
-    BACKUP_DELAY_NOTE,
     CONTROLLABLE_DELETION_SCOPE,
-    EXTERNAL_RETENTION_NOTE,
     InMemoryRetentionStore,
     RetentionConflict,
     RetentionPolicy,
@@ -613,7 +611,9 @@ def create_app(
             request,
             409,
             "retention_version_conflict",
-            "보존 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "retention.version_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(RetentionUnavailable)
@@ -633,7 +633,9 @@ def create_app(
             request,
             503,
             "storage_unavailable",
-            "보존 설정 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "retention.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ChatCapacity)
@@ -752,7 +754,7 @@ def create_app(
         repository = getattr(request.app.state, "chat", None)
         return RetentionService(store, repository)
 
-    def retention_view(policy: RetentionPolicy) -> RetentionView:
+    def retention_view(policy: RetentionPolicy, locale: str) -> RetentionView:
         return RetentionView(
             owner_id=policy.owner_id,
             retention_days=policy.retention_days,
@@ -760,8 +762,12 @@ def create_app(
             version=policy.version,
             updated_at=policy.updated_at,
             controllable_deletion_scope=list(CONTROLLABLE_DELETION_SCOPE),
-            external_retention_note=EXTERNAL_RETENTION_NOTE,
-            backup_delay_note=BACKUP_DELAY_NOTE,
+            external_retention_note=translate_server_message(
+                "retention.external_provider_note", locale
+            ),
+            backup_delay_note=translate_server_message(
+                "retention.backup_delay_note", locale
+            ),
         )
 
     def config_audit_bridge(app_instance: FastAPI) -> ConfigAuditBridge:
@@ -1024,7 +1030,10 @@ def create_app(
 
     @app.get("/api/v1/settings/retention")
     async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
-        return retention_view(await retention_service(request).get_policy(owner_id))
+        return retention_view(
+            await retention_service(request).get_policy(owner_id),
+            current_locale(request.app),
+        )
 
     @app.put("/api/v1/settings/retention")
     async def set_retention_setting(
@@ -1037,7 +1046,7 @@ def create_app(
             expected_version=body.expected_version,
             now=datetime.now(UTC),
         )
-        return retention_view(policy)
+        return retention_view(policy, current_locale(request.app))
 
     @app.get("/api/v1/ephemeral")
     async def ephemeral_status(request: Request, owner_id: Owner) -> EphemeralStatus:
