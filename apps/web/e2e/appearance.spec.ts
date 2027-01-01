@@ -134,6 +134,38 @@ test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall ba
     ),
   ).toBe("#eff1f5");
 
+  // The default Latte theme drives the browser theme-color and all 41 semantic tokens.
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#dce0e8");
+  expect(await rootColorTokenNames(page)).toHaveLength(41);
+  expect(await cssToken(page, "--color-text-subtle")).toBe("#85889a");
+  expect(await cssToken(page, "--color-text-disabled")).toBe("#adafbc");
+  expect(await cssToken(page, "--color-primary-hover")).toBe("#534c79");
+  expect(await cssToken(page, "--color-primary-active")).toBe("#5a4a89");
+  expect(await cssToken(page, "--color-success-border")).toBe("#a0cd9a");
+  expect(await cssToken(page, "--color-on-danger")).toBe("#eff1f5");
+  expect(await cssToken(page, "--color-on-warning")).toBe("#4c4f69");
+  expect(await cssToken(page, "--color-on-success")).toBe("#eff1f5");
+  expect(await cssToken(page, "--color-on-info")).toBe("#eff1f5");
+  expect(await cssToken(page, "--color-input-border")).toBe("#9ca0b099");
+  for (const legacy of ["--green", "--muted", "--line", "--stage-bg", "--panel"]) {
+    expect(
+      await page.evaluate(
+        (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(),
+        legacy,
+      ),
+      legacy,
+    ).toBe("");
+  }
+  const latteSwatch = page
+    .locator("label.appearance-skin-option")
+    .filter({ has: page.getByRole("radio", { name: /Catppuccin\/Latte/ }) })
+    .locator(".appearance-skin-swatch span");
+  expect(
+    await latteSwatch.evaluateAll((spans) =>
+      spans.map((span) => getComputedStyle(span).backgroundColor),
+    ),
+  ).toEqual(["rgb(239, 241, 245)", "rgb(76, 79, 105)", "rgb(136, 57, 239)"]);
+
   // Select Mocha: dark palette applies immediately to the whole document.
   await page.getByRole("radio", { name: /Catppuccin\/Mocha/ }).check();
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
@@ -144,6 +176,9 @@ test("Catppuccin palettes apply app-wide with color-scheme, persist, and fall ba
       document.documentElement.style.getPropertyValue("--color-base").trim(),
     ),
   ).toBe("#1e1e2e");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#11111b");
+  expect(await rootColorTokenNames(page)).toHaveLength(41);
+  expect(await cssToken(page, "--color-input-border")).toBe("#6c708699");
   expect(
     await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
   ).toBe("rgb(17, 17, 27)");
@@ -282,6 +317,18 @@ async function cssToken(page: Page, name: string): Promise<string> {
   );
 }
 
+async function rootColorTokenNames(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const names: string[] = [];
+    const style = document.documentElement.style;
+    for (let index = 0; index < style.length; index += 1) {
+      const name = style.item(index);
+      if (name.startsWith("--color-")) names.push(name);
+    }
+    return names;
+  });
+}
+
 test("custom skins can be added, grouped, edited, deleted, validated, and synced across tabs", async ({
   page,
 }) => {
@@ -334,6 +381,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
     "dark",
   );
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#11111b");
 
   // Duplicate canonical name is rejected at the palette field and nothing changes.
   await fillCustomSkinForm(page, {
@@ -401,6 +449,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   await expect(page.getByRole("radio", { name: /Low\/Contrast/ })).toHaveCount(0);
   await expect(page.getByRole("radio", { name: /Catppuccin\/Latte/ })).toBeChecked();
   expect(await cssToken(page, "--color-base")).toBe("#eff1f5");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#dce0e8");
 
   // Editing the active custom skin applies immediately.
   await page.getByRole("radio", { name: /MyScheme\/Dawn/ }).check();

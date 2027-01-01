@@ -11,6 +11,7 @@ import {
   contrastWarnings,
   parsePaletteColors,
   resolveLayoutId,
+  skinSwatchColors,
 } from "./appearance";
 import type {
   ColorSkin,
@@ -65,12 +66,13 @@ export function shouldCloseCustomSkinModal(dirty: boolean): boolean {
 }
 
 function SkinOptionContent({ skin }: { skin: ColorSkin }) {
+  const swatch = skinSwatchColors(skin);
   return (
     <>
       <span className="appearance-skin-swatch" aria-hidden="true">
-        <span style={{ background: skin.colors.base }} />
-        <span style={{ background: skin.colors.text }} />
-        <span style={{ background: skin.colors.mauve }} />
+        <span style={{ background: swatch.base }} />
+        <span style={{ background: swatch.text }} />
+        <span style={{ background: swatch.primary }} />
       </span>
       <span className="appearance-option-text">
         <strong>{skin.id}</strong>

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   APPEARANCE_STORAGE_KEY,
@@ -12,6 +14,7 @@ import {
   COMPOSITE_TOKEN_KEYS,
   DEFAULT_APPEARANCE_V2,
   DEFAULT_LAYOUT_ID,
+  DEFAULT_SKIN,
   DEFAULT_SKIN_ID,
   DERIVED_COLOR_TOKEN_KEYS,
   DERIVED_TOKEN_DEPENDENCIES,
@@ -50,6 +53,7 @@ import {
   isLegacyColorSkin,
   migrateAppearanceRecordToV2,
   migrateStoredAppearanceToV2,
+  mixColors,
   normalizeThemeColor,
   parseAppearanceRecord,
   parseAppearanceRecordV2,
@@ -60,11 +64,14 @@ import {
   resolveDerivedTokenOrder,
   resolveLayoutId,
   resolveSkinId,
+  resolveSkinTheme,
   resolveThemeTokens,
   resolvedThemeCssVariables,
   serializeAppearanceRecord,
   serializeAppearanceRecordV2,
   serializeThemeDefinition,
+  skinSwatchColors,
+  themeColorFor,
   tokenCssVarName,
   validateCustomSkin,
   withCustomSkin,
@@ -83,6 +90,7 @@ import type {
   ThemeDefinition,
   ThemeDefinitionValidationOptions,
   ThemeSchemaVersionKind,
+  ThemeSkin,
   ThemeSourceMetadata,
   ThemeTokenInput,
   ThemeTokenOverrides,
@@ -3113,4 +3121,183 @@ test("migrateStoredAppearanceToV2 handles empty, corrupt, oversized, already-v2,
   assert.deepEqual(already.writes, []);
   assert.equal(already.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
   assert.equal(already.entries.get(APPEARANCE_STORAGE_KEY), v2Raw);
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: resolved theme facade for UI consumers (#130)
+// ---------------------------------------------------------------------------
+
+test("resolveSkinTheme resolves all 41 semantic tokens for every built-in v1 skin", () => {
+  for (const skin of BUILTIN_SKINS) {
+    const theme = resolveSkinTheme(skin);
+    assert.deepEqual(Object.keys(theme), [...SEMANTIC_TOKEN_KEYS], skin.id);
+    assert.equal(Object.keys(theme).length, 41, skin.id);
+    for (const key of SEMANTIC_TOKEN_KEYS) {
+      assert.equal(typeof theme[key], "string", `${skin.id}:${key}`);
+      assert.ok(theme[key].trim().length > 0, `${skin.id}:${key}`);
+    }
+
+    // Built-in skins are v1 palettes and resolve through the legacy adapter.
+    assert.equal(isLegacyColorSkin(skin), true, skin.id);
+    const adapted = adaptLegacyColorSkinToV2(skin, { allowReservedScheme: true });
+    assert.equal(adapted.ok, true, skin.id);
+    if (!adapted.ok) continue;
+    const direct = resolveThemeTokens(adapted.theme);
+    assert.equal(direct.ok, true, skin.id);
+    if (direct.ok) assert.deepEqual(theme, direct.theme, skin.id);
+  }
+
+  const defaultTheme = resolveSkinTheme(DEFAULT_SKIN);
+  assert.equal(defaultTheme.bg, "#dce0e8");
+  assert.equal(defaultTheme.base, "#eff1f5");
+  assert.equal(defaultTheme.text, "#4c4f69");
+  assert.equal(defaultTheme.primary, "#8839ef");
+  assert.deepEqual(
+    Object.keys(resolvedThemeCssVariables(defaultTheme)),
+    Object.values(TOKEN_CSS_VAR_NAMES),
+  );
+});
+
+test("resolveSkinTheme resolves v2 Theme Definitions directly without the legacy adapter", () => {
+  const theme = parsedTheme(
+    validThemeInput({
+      overrides: { "input-border": "#4a4a6399", "text-subtle": "#aabbcc" },
+    }),
+  );
+
+  // The legacy adapter rejects v2 definitions, yet resolveSkinTheme resolves them.
+  assert.equal(isLegacyColorSkin(theme), false);
+  assert.equal(adaptLegacyColorSkinToV2(theme).ok, false);
+
+  const resolved = resolveSkinTheme(theme);
+  assert.deepEqual(Object.keys(resolved), [...SEMANTIC_TOKEN_KEYS]);
+  assert.equal(Object.keys(resolved).length, 41);
+  assert.equal(resolved.bg, "#101014");
+  assert.equal(resolved.base, "#16161d");
+  assert.equal(resolved.text, "#e6e6f0");
+  assert.equal(resolved.primary, "#a78bfa");
+  assert.equal(resolved["on-primary"], "#16161d");
+  assert.equal(resolved["input-border"], "#4a4a6399");
+  assert.equal(resolved["text-subtle"], "#aabbcc");
+  assert.equal(resolved["primary-soft"], mixColors("#a78bfa", "#16161d", 0.18));
+  assert.equal(resolved["stage-bg"], resolvedThemeCssVariables(resolveSkinTheme(theme))["--color-stage-bg"]);
+
+  const expected = resolveThemeTokens(theme);
+  assert.equal(expected.ok, true);
+  if (expected.ok) assert.deepEqual(resolved, expected.theme);
+
+  // A v2 definition is not silently replaced by the default Latte theme.
+  assert.notDeepEqual(resolved, resolveSkinTheme(DEFAULT_SKIN));
+});
+
+test("resolveSkinTheme falls back to DEFAULT_SKIN for malformed input", () => {
+  const fallback = resolveSkinTheme(DEFAULT_SKIN);
+  const mocha = getSkinById("Catppuccin/Mocha");
+  const malformed: unknown[] = [
+    null,
+    undefined,
+    "Catppuccin/Mocha",
+    42,
+    [],
+    {},
+    { id: "Broken/Skin", scheme: "Broken", palette: "Skin", brightness: "dark", colors: "nope", builtin: false },
+    { ...mocha, colors: { ...mocha.colors, base: "not-a-color" } },
+    { schemaVersion: 2, tokens: { bg: "#000000" } },
+    { schemaVersion: 2, tokens: { ...VALID_THEME_TOKENS, base: "#16161d80" } },
+    { schemaVersion: 2, tokens: { ...VALID_THEME_TOKENS, text: "red" } },
+    { schemaVersion: 3, tokens: { ...VALID_THEME_TOKENS } },
+  ];
+  for (const skin of malformed) {
+    const resolved = resolveSkinTheme(skin as ThemeSkin);
+    assert.deepEqual(resolved, fallback, String(JSON.stringify(skin)));
+    assert.equal(Object.keys(resolved).length, 41);
+  }
+});
+
+test("skinSwatchColors reads base, text, and primary from resolved v1 and v2 skins", () => {
+  assert.deepEqual(skinSwatchColors(getSkinById("Catppuccin/Latte")), {
+    base: "#eff1f5",
+    text: "#4c4f69",
+    primary: "#8839ef",
+  });
+  assert.deepEqual(skinSwatchColors(getSkinById("Catppuccin/Mocha")), {
+    base: "#1e1e2e",
+    text: "#cdd6f4",
+    primary: "#cba6f7",
+  });
+
+  const v2 = parsedTheme(validThemeInput());
+  assert.deepEqual(skinSwatchColors(v2), {
+    base: "#16161d",
+    text: "#e6e6f0",
+    primary: "#a78bfa",
+  });
+  const overridden = parsedTheme(validThemeInput({ overrides: { "text-subtle": "#000000" } }));
+  assert.deepEqual(skinSwatchColors(overridden), skinSwatchColors(v2));
+
+  assert.deepEqual(
+    skinSwatchColors({} as ThemeSkin),
+    skinSwatchColors(getSkinById("Catppuccin/Latte")),
+  );
+});
+
+test("themeColorFor returns the resolved bg token for built-in and v2 skins", () => {
+  assert.equal(themeColorFor(resolveSkinTheme(getSkinById("Catppuccin/Latte"))), "#dce0e8");
+  assert.equal(themeColorFor(resolveSkinTheme(getSkinById("Catppuccin/Mocha"))), "#11111b");
+  assert.equal(themeColorFor(resolveSkinTheme(getSkinById("Affection/Dark"))), "#0d1017");
+  assert.equal(themeColorFor(resolveSkinTheme(DEFAULT_SKIN)), "#dce0e8");
+  assert.equal(themeColorFor(resolveSkinTheme(parsedTheme(validThemeInput()))), "#101014");
+});
+
+test("style.css :root declares exactly the 41 default Latte semantic tokens", () => {
+  const css = fs.readFileSync(path.resolve(import.meta.dirname, "../src/style.css"), "utf8");
+  const rootMatch = /:root\s*\{([\s\S]*?)\}/.exec(css);
+  assert.ok(rootMatch, "style.css must contain a :root block");
+  const rootBody = rootMatch[1];
+
+  const declarations = new Map<string, string>();
+  for (const match of rootBody.matchAll(/(--color-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+    assert.equal(declarations.has(match[1]), false, `duplicate declaration: ${match[1]}`);
+    declarations.set(match[1], match[2].trim());
+  }
+
+  const expected = resolvedThemeCssVariables(resolveSkinTheme(DEFAULT_SKIN));
+  assert.equal(declarations.size, 41);
+  assert.deepEqual(
+    [...declarations.keys()].sort(),
+    Object.values(TOKEN_CSS_VAR_NAMES).sort(),
+  );
+  for (const [name, value] of Object.entries(expected)) {
+    assert.equal(declarations.get(name), value, name);
+  }
+
+  for (const legacy of ["--green", "--muted", "--line", "--stage-bg", "--panel"]) {
+    assert.equal(css.includes(legacy), false, `legacy alias must be removed: ${legacy}`);
+  }
+});
+
+test("index.html theme-color meta matches the default Latte resolved bg", () => {
+  const html = fs.readFileSync(path.resolve(import.meta.dirname, "../index.html"), "utf8");
+  const match = /<meta\s+name="theme-color"\s+content="([^"]+)"/.exec(html);
+  assert.ok(match, "index.html must declare a theme-color meta tag");
+  const expected = themeColorFor(resolveSkinTheme(DEFAULT_SKIN));
+  assert.equal(expected, "#dce0e8");
+  assert.equal(match[1], expected);
+});
+
+test("AppearanceSettings SkinOptionContent uses skinSwatchColors and not raw skin.colors", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AppearanceSettings.tsx"),
+    "utf8",
+  );
+  const start = source.indexOf("function SkinOptionContent");
+  assert.ok(start >= 0, "SkinOptionContent must exist");
+  const end = source.indexOf("\n}", start);
+  assert.ok(end > start, "SkinOptionContent must have a closing brace");
+  const body = source.slice(start, end);
+  assert.match(body, /skinSwatchColors\(skin\)/);
+  assert.equal(body.includes("skin.colors"), false);
+  assert.match(body, /swatch\.base/);
+  assert.match(body, /swatch\.text/);
+  assert.match(body, /swatch\.primary/);
 });

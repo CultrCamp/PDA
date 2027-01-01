@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TOKEN_CSS_VAR_NAMES } from "../src/appearance.ts";
 import type { ChatEvent, Message, MessagePart, WidgetPart } from "../src/chat.ts";
 import { RealtimeEventTracker, mergeMessages } from "../src/realtime.ts";
 import {
+  WIDGET_TOKEN_CSS_VAR_NAMES,
   activeCompletedTurnSnapshot,
   resolveWidgetRailParts,
   widgetParts,
@@ -53,6 +55,18 @@ test("wrapWidgetDocument embeds sanitized html with a restrictive CSP and no scr
   assert.match(doc, /default-src 'none'/);
   assert.match(doc, /<body><p>ok<\/p><\/body>/);
   assert.doesNotMatch(doc, /<script/i);
+});
+
+test("WIDGET_TOKEN_CSS_VAR_NAMES mirrors all 41 semantic token CSS variables", () => {
+  assert.equal(WIDGET_TOKEN_CSS_VAR_NAMES.length, 41);
+  assert.deepEqual([...WIDGET_TOKEN_CSS_VAR_NAMES], Object.values(TOKEN_CSS_VAR_NAMES));
+  assert.equal(new Set(WIDGET_TOKEN_CSS_VAR_NAMES).size, 41);
+});
+
+test("wrapWidgetDocument stylesheet references the new semantic tokens", () => {
+  const doc = wrapWidgetDocument("<p>x</p>");
+  assert.ok(doc.includes("var(--color-success-border"));
+  assert.ok(doc.includes("var(--color-text-subtle"));
 });
 
 test("widgetParts returns every widget part in order and ignores legacy placement", () => {

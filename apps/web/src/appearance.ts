@@ -2332,3 +2332,65 @@ export function migrateStoredAppearanceToV2(
 
   return { status: "migrated", state: migration.state };
 }
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: resolved theme facade for UI consumers (#130). Purely
+// additive on top of the v1 palette skin contract and the v2 schema, resolver
+// and legacy adapter above; none of those contracts change here.
+// ---------------------------------------------------------------------------
+
+export type ThemeSkin = ColorSkin | ThemeDefinition;
+
+// `resolveThemeTokens` validates the token set and overrides at runtime, so a
+// v2 Theme Definition only needs to be recognised as a plain v2 object here.
+function isV2ThemeDefinitionLike(value: unknown): value is ThemeDefinition {
+  return (
+    isPlainObject(value) &&
+    value.schemaVersion === THEME_SCHEMA_VERSION &&
+    isPlainObject(value.tokens)
+  );
+}
+
+function resolveDefaultTheme(): ResolvedTheme {
+  const adaptation = adaptLegacyColorSkinToV2(DEFAULT_SKIN, { allowReservedScheme: true });
+  if (adaptation.ok) {
+    const resolution = resolveThemeTokens(adaptation.theme);
+    if (resolution.ok) return resolution.theme;
+  }
+  throw new Error("기본 테마를 해석할 수 없습니다.");
+}
+
+// Resolves any skin (legacy v1 26-color palette or v2 Theme Definition) into a
+// complete Resolved Theme. Any failure falls back to the default skin
+// (Catppuccin/Latte), which is itself adapted and resolved through the same
+// v2 path.
+export function resolveSkinTheme(skin: ThemeSkin): ResolvedTheme {
+  try {
+    if (isLegacyColorSkin(skin)) {
+      const adaptation = adaptLegacyColorSkinToV2(skin, { allowReservedScheme: true });
+      if (adaptation.ok) {
+        const resolution = resolveThemeTokens(adaptation.theme);
+        if (resolution.ok) return resolution.theme;
+      }
+    } else if (isV2ThemeDefinitionLike(skin)) {
+      const resolution = resolveThemeTokens(skin);
+      if (resolution.ok) return resolution.theme;
+    }
+  } catch {
+    // Fall through to the default theme below.
+  }
+  return resolveDefaultTheme();
+}
+
+export function skinSwatchColors(skin: ThemeSkin): {
+  readonly base: string;
+  readonly text: string;
+  readonly primary: string;
+} {
+  const theme = resolveSkinTheme(skin);
+  return { base: theme.base, text: theme.text, primary: theme.primary };
+}
+
+export function themeColorFor(theme: ResolvedTheme): string {
+  return theme.bg;
+}

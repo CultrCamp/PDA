@@ -6,11 +6,13 @@ import {
   DEFAULT_APPEARANCE,
   allSkins,
   colorSchemeFor,
-  deriveColorTokens,
   getSkinById,
   readStoredAppearance,
   resolveLayoutId,
   resolveSkinId,
+  resolveSkinTheme,
+  resolvedThemeCssVariables,
+  themeColorFor,
   withCustomSkin,
   withoutCustomSkin,
   writeStoredAppearance,
@@ -27,9 +29,13 @@ function applyAppearanceToRoot(layout: LayoutId, skin: ColorSkin): void {
   const root = document.documentElement;
   root.dataset.layout = resolveLayoutId(layout);
   root.style.colorScheme = colorSchemeFor(skin.brightness);
-  const tokens = deriveColorTokens(skin.colors);
-  for (const [name, value] of Object.entries(tokens)) {
+  const theme = resolveSkinTheme(skin);
+  for (const [name, value] of Object.entries(resolvedThemeCssVariables(theme))) {
     root.style.setProperty(name, value);
+  }
+  const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.content = themeColorFor(theme);
   }
 }
 
