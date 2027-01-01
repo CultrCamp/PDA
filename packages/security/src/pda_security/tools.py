@@ -142,9 +142,18 @@ class ToolRegistry:
 
 
 class ToolError(RuntimeError):
-    def __init__(self, code: str, status: int = 403) -> None:
+    def __init__(
+        self,
+        code: str,
+        status: int = 403,
+        *,
+        reason: str | None = None,
+        filter_metadata: dict[str, JsonValue] | None = None,
+    ) -> None:
         super().__init__(code)
         self.code, self.status = code, status
+        self.reason = reason
+        self.filter_metadata = filter_metadata
 
 
 class ToolUnavailable(ToolError):

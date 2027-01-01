@@ -1,7 +1,8 @@
 import asyncio
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -155,6 +156,7 @@ class ToolService:
         *,
         call: ToolCall | None = None,
         namespace: Literal["tool", "widget"] = "tool",
+        metadata: dict[str, JsonValue] | None = None,
     ) -> ToolAudit:
         return ToolAudit(
             schema_version=2,
@@ -175,6 +177,7 @@ class ToolService:
             namespace=namespace,
             role=principal.role,
             source=principal.source,
+            metadata=metadata,
         )
 
     async def _evaluate_permission_filter(
@@ -183,13 +186,35 @@ class ToolService:
         validated: ToolArguments,
         principal: Principal,
         conversation_context: Sequence[PermissionConversationEntry],
-    ) -> PermissionFilterRecord | None:
+    ) -> tuple[PermissionFilterRecord | None, dict[str, JsonValue] | None]:
         if not (
             tool.definition.effect is Effect.USER_MCP and principal.source == "agent"
         ):
-            return None
+            return None, None
+        started = time.monotonic()
+
+        def metadata_for(
+            code: str,
+            *,
+            verdict: Literal["approved", "denied"] | None = None,
+            filter_version: str | None = None,
+        ) -> dict[str, JsonValue]:
+            # Safe metadata only: never raw reason, arguments, description,
+            # conversation text or model output.
+            latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))  # noqa: RUF046
+            meta: dict[str, JsonValue] = {"code": code, "latency_ms": latency_ms}
+            if verdict is not None:
+                meta["verdict"] = verdict
+            if filter_version:
+                meta["filter_version"] = filter_version
+            return meta
+
         if self.permission_filter is None:
-            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403)
+            raise ToolError(
+                PERMISSION_FILTER_UNAVAILABLE,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_UNAVAILABLE),
+            )
         tool_id = tool.definition.tool_id
         raw_tool_name = tool_id.removeprefix(f"{validated.resource_id}.")
         arguments = {
@@ -210,28 +235,86 @@ class ToolService:
         except asyncio.CancelledError:
             raise
         except PermissionFilterInvalid:
-            raise ToolError(PERMISSION_FILTER_INVALID, 403) from None
+            raise ToolError(
+                PERMISSION_FILTER_INVALID,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_INVALID),
+            ) from None
         except PermissionFilterUnavailable:
-            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+            raise ToolError(
+                PERMISSION_FILTER_UNAVAILABLE,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_UNAVAILABLE),
+            ) from None
         except PermissionFilterError as exc:
-            raise ToolError(exc.code, 403) from None
+            raise ToolError(
+                exc.code,
+                403,
+                filter_metadata=metadata_for(exc.code),
+            ) from None
         except Exception:  # noqa: BLE001 - filter failures fail closed.
-            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+            raise ToolError(
+                PERMISSION_FILTER_UNAVAILABLE,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_UNAVAILABLE),
+            ) from None
         if not isinstance(verdict, MCPPermissionVerdict):
-            raise ToolError(PERMISSION_FILTER_INVALID, 403)
+            raise ToolError(
+                PERMISSION_FILTER_INVALID,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_INVALID),
+            )
         if verdict.approved is not True:
-            raise ToolError(PERMISSION_FILTER_DENIED, 403)
+            try:
+                denied_version = (
+                    verdict.filter_version or self.permission_filter.filter_version
+                )
+            except Exception:  # noqa: BLE001 - metadata version is best-effort.
+                denied_version = ""
+            raise ToolError(
+                PERMISSION_FILTER_DENIED,
+                403,
+                reason=verdict.reason,
+                filter_metadata=metadata_for(
+                    PERMISSION_FILTER_DENIED,
+                    verdict="denied",
+                    filter_version=denied_version,
+                ),
+            )
         try:
             filter_version = (
                 verdict.filter_version or self.permission_filter.filter_version
             )
         except Exception:  # noqa: BLE001 - unreadable filter version fails closed.
-            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+            raise ToolError(
+                PERMISSION_FILTER_UNAVAILABLE,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_UNAVAILABLE),
+            ) from None
         if not filter_version:
-            raise ToolError(PERMISSION_FILTER_INVALID, 403)
-        return PermissionFilterRecord(
-            decision="approved", filter_version=filter_version
+            raise ToolError(
+                PERMISSION_FILTER_INVALID,
+                403,
+                filter_metadata=metadata_for(PERMISSION_FILTER_INVALID),
+            )
+        return (
+            PermissionFilterRecord(decision="approved", filter_version=filter_version),
+            metadata_for(
+                "allowed", verdict="approved", filter_version=filter_version
+            ),
         )
+
+    @staticmethod
+    def _notify_permission_filter_observer(
+        observer: Callable[[dict[str, JsonValue]], None] | None,
+        metadata: dict[str, JsonValue],
+    ) -> None:
+        """Report safe filter metadata without letting observer errors affect policy."""
+
+        if observer is None:
+            return
+        with suppress(Exception):
+            observer(dict(metadata))
 
     async def prepare(
         self,
@@ -241,15 +324,21 @@ class ToolService:
         arguments: dict[str, JsonValue],
         key: UUID,
         conversation_context: Sequence[PermissionConversationEntry] = (),
+        permission_filter_observer: Callable[[dict[str, JsonValue]], None]
+        | None = None,
     ) -> ToolCall:
         principal = await reader()
         try:
             tool, validated, decision = await self.resolve_async(
                 tool_id, arguments, principal
             )
-            verdict_record = await self._evaluate_permission_filter(
+            verdict_record, filter_metadata = await self._evaluate_permission_filter(
                 tool, validated, principal, conversation_context
             )
+            if filter_metadata is not None:
+                self._notify_permission_filter_observer(
+                    permission_filter_observer, filter_metadata
+                )
             args_hash = content_hash(validated.model_dump(mode="json"))
             material = {
                 "principal": principal.model_dump(mode="json"),
@@ -288,10 +377,19 @@ class ToolService:
                     decision,
                     call=call,
                     namespace=tool.definition.audit_namespace,
+                    metadata=(
+                        {"permission_filter": filter_metadata}
+                        if filter_metadata is not None
+                        else None
+                    ),
                 ),
             )
         except ToolError as exc:
             namespace = self._namespace_of(tool_id)
+            if exc.filter_metadata is not None:
+                self._notify_permission_filter_observer(
+                    permission_filter_observer, exc.filter_metadata
+                )
             try:
                 await self.store.record(
                     self.audit(
@@ -301,6 +399,11 @@ class ToolService:
                         "denied",
                         exc.code,
                         namespace=namespace,
+                        metadata=(
+                            {"permission_filter": exc.filter_metadata}
+                            if exc.filter_metadata is not None
+                            else None
+                        ),
                     )
                 )
             except Exception:  # noqa: BLE001 - audit failure keeps the denial.

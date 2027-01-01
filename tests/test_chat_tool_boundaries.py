@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncGenerator, Collection, Mapping
 from contextlib import asynccontextmanager
@@ -58,6 +59,7 @@ from pda_security.tools import (
 )
 from pda_worker.chat import ChatWorker
 from pda_worker.chat_tools import (
+    MAX_TOOL_ERROR_REASON_CHARS,
     MAX_TOOL_RESULT_BYTES,
     TOOL_ERROR_PREFIX,
     UNTRUSTED_DESCRIPTION_PREFIX,
@@ -119,10 +121,11 @@ async def _monitoring_manager(
 async def _user_mcp_manager(
     owner: UUID,
     *,
+    tools: list[dict[str, object]] | None = None,
     results: dict[str, dict[str, object]] | None = None,
 ) -> tuple[MCPManager, _CountingTransport]:
     transport = _CountingTransport(
-        tools=[{"name": "status", "description": "Read status"}],
+        tools=tools or [{"name": "status", "description": "Read status"}],
         results=results or {"status": {"state": "ok"}},
     )
     manager = MCPManager(
@@ -1638,7 +1641,13 @@ def test_user_mcp_permission_filter_failure_returns_bounded_error_and_continues_
         assert text.startswith(TOOL_ERROR_PREFIX)
         assert '"status":"error"' in text
         assert f'"code":"{expected_code}"' in text
-        assert "FILTER-REASON-SENTINEL" not in text
+        if expected_code == "permission_filter_denied":
+            assert '"untrusted_data":true' in text
+            assert '"reason":"FILTER-REASON-SENTINEL"' in text
+        else:
+            assert "FILTER-REASON-SENTINEL" not in text
+            assert '"untrusted_data":false' in text
+            assert '"reason"' not in text
         assert len(text.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
         assert transport.calls == []
         assert tool_store.calls == {}
@@ -1647,6 +1656,74 @@ def test_user_mcp_permission_filter_failure_returns_bounded_error_and_continues_
         assert store.finished == [
             ("chat.completed", "도구 호출이 허용되지 않았습니다.", None)
         ]
+
+    asyncio.run(exercise())
+
+
+def test_user_mcp_permission_filter_denied_reason_is_bounded_and_truncated() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport = await _user_mcp_manager(owner)
+        reason = "FILTER-REASON-SENTINEL-" + "x" * (MAX_TOOL_ERROR_REASON_CHARS * 4)
+        permission_filter = _RecordingPermissionFilter(
+            verdict=MCPPermissionVerdict(
+                approved=False,
+                reason=reason,
+                filter_version="v1:test",
+            )
+        )
+        service, tool_store = _service(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_agent_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+            permission_filter=permission_filter,
+        )
+        assert session is not None
+
+        result = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("monitoring.status"),
+                arguments="{}",
+            ),
+            request_id=uuid4(),
+        )
+
+        assert result.startswith(TOOL_ERROR_PREFIX)
+        payload = json.loads(result[len(TOOL_ERROR_PREFIX) :])
+        assert payload["code"] == "permission_filter_denied"
+        assert payload["untrusted_data"] is True
+        assert payload["reason"].startswith("FILTER-REASON-SENTINEL-")
+        assert len(payload["reason"]) <= MAX_TOOL_ERROR_REASON_CHARS
+        assert payload["reason"] != reason
+        assert len(result.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
+        assert transport.calls == []
+        assert tool_store.calls == {}
+
+        second = await session.execute(
+            LLMToolCall(
+                id="call-2",
+                name=tool_alias("monitoring.status"),
+                arguments="{}",
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"permission_filter_denied"' in second
+        assert len(permission_filter.requests) == 2
+        context = json.dumps(
+            [
+                entry.model_dump(mode="json")
+                for entry in permission_filter.requests[1].conversation_context
+            ],
+            ensure_ascii=False,
+        )
+        assert "monitoring.status" in context
+        assert "permission_filter_denied" in context
+        assert "FILTER-REASON-SENTINEL" not in context
 
     asyncio.run(exercise())
 

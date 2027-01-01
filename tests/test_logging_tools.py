@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -27,6 +28,7 @@ from pda_agent_runtime.tool_outcomes import (
     ZERO_SIDE_EFFECT_OUTCOMES,
     ToolOutcome,
     ToolUnknownReason,
+    _permission_filter_fields,
     emit_tool_call_cancelled,
     emit_tool_call_claimed,
     emit_tool_call_denied,
@@ -45,6 +47,7 @@ from pda_logging.context import clear_trace
 from pda_logging.testing import MemoryCaptureSink
 from pda_persistence.tools import MemoryToolStore
 from pda_providers.llm import LLMToolCall
+from pda_security.permission_filter import MCPPermissionVerdict
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
@@ -59,8 +62,20 @@ from pda_security.tools import (
     Trace,
     content_hash,
 )
-from pda_worker.chat_tools import build_chat_tool_session, tool_alias
-from test_chat_tool_boundaries import _monitoring_manager, _service, _worker
+from pda_worker.chat_tools import (
+    MAX_TOOL_ERROR_REASON_CHARS,
+    MAX_TOOL_RESULT_BYTES,
+    _bounded_error_reason,
+    build_chat_tool_session,
+    tool_alias,
+)
+from test_chat_tool_boundaries import (
+    _monitoring_manager,
+    _RecordingPermissionFilter,
+    _service,
+    _user_mcp_manager,
+    _worker,
+)
 from test_chat_tool_loop import _claim, _FakeStore, _ScriptedProvider
 
 _SAFE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -212,6 +227,44 @@ def test_tool_unknown_reason_for_code_classifies_safe_codes() -> None:
         tool_unknown_reason_for_code("unexpected_code")
         is ToolUnknownReason.INTERNAL_ERROR
     )
+
+
+def test_permission_filter_fields_drop_unsafe_values() -> None:
+    assert _permission_filter_fields(
+        permission_filter_verdict="approved",
+        filter_version="v1:abcdef0123456789",
+        filter_latency_ms=4,
+    ) == {
+        "permission_filter_verdict": "approved",
+        "filter_version": "v1:abcdef0123456789",
+        "filter_latency_ms": 4,
+    }
+    for unsafe_version in (
+        "v1 bad",
+        "v1\nbad",
+        "v1\tbad",
+        "v" * 65,
+        " v1",
+        "v1/../x",
+        "",
+    ):
+        fields = _permission_filter_fields(
+            permission_filter_verdict="approved",
+            filter_version=unsafe_version,
+        )
+        assert "filter_version" not in fields
+    for invalid_verdict in ("allow", "APPROVED", "approved ", "", "denied; drop"):
+        fields = _permission_filter_fields(permission_filter_verdict=invalid_verdict)
+        assert "permission_filter_verdict" not in fields
+    assert "filter_latency_ms" not in _permission_filter_fields(filter_latency_ms=-1)
+    assert "filter_latency_ms" not in _permission_filter_fields(filter_latency_ms=True)
+
+
+def test_bounded_error_reason_handles_lone_surrogates() -> None:
+    assert _bounded_error_reason("bad \ud800 reason") == "bad ? reason"
+    long_reason = _bounded_error_reason("x" * 1500 + "\ud800")
+    assert len(long_reason) == MAX_TOOL_ERROR_REASON_CHARS
+    assert "\ud800" not in long_reason
 
 
 def test_structured_lifecycle_events_emit_all_states_and_link_ids(
@@ -1189,5 +1242,210 @@ def test_denied_audit_failure_emits_safe_audit_write_failed(
         assert audit_failed[0].fields["denied"] is True
         assert audit_failed[0].fields["stage"] == "chat_tools"
         assert "synthetic-argument-272" not in audit_failed[0].to_json()
+
+    asyncio.run(exercise())
+
+
+def test_seam5_permission_filter_metadata_is_logged_without_untrusted_sentinels(
+    tmp_path,
+    capture: tuple[MemoryCaptureSink, io.StringIO],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink, stream = capture
+    suffix = uuid4().hex
+    reason_approved = f"FILTER-REASON-APPROVED-SEAM5-{suffix}"
+    reason_denied = f"FILTER-REASON-DENIED-SEAM5-{suffix}"
+    raw_argument = f"RAW-ARGUMENT-SEAM5-{suffix}"
+    tool_description = f"TOOL-DESCRIPTION-SEAM5-{suffix}"
+    conversation_text = f"CONVERSATION-TEXT-SEAM5-{suffix}"
+    model_output = f"RAW-MODEL-OUTPUT-SEAM5-{suffix}"
+    tool_result = f"TOOL-RESULT-SEAM5-{suffix}"
+
+    async def run_turn(
+        *,
+        approved: bool,
+        call_id: str,
+        reason: str,
+        filter_version: str,
+    ):
+        owner = uuid4()
+        manager, transport = await _user_mcp_manager(
+            owner,
+            tools=[
+                {
+                    "name": "status",
+                    "description": f"Read status. {tool_description}",
+                }
+            ],
+            results={"status": {"state": "ok", "note": tool_result}},
+        )
+        permission_filter = _RecordingPermissionFilter(
+            filter_version=filter_version,
+            verdict=MCPPermissionVerdict(
+                approved=approved,
+                reason=reason,
+                filter_version=filter_version,
+            ),
+        )
+        service, tool_store = _service(owner, permission_filter=permission_filter)
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id=call_id,
+                            name=alias,
+                            arguments=json.dumps(
+                                {"payload": {"target": raw_argument}}
+                            ),
+                        ),
+                    )
+                },
+                {"deltas": (model_output,)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", conversation_text)])
+        worker = _worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            service,
+            manager,
+            result_allowlists={"monitoring.status": {"state", "note"}},
+        )
+        with caplog.at_level(logging.INFO):
+            assert await worker.tick() is True
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        return tool_messages[0].text, tool_store, transport
+
+    async def exercise() -> None:
+        approved_text, approved_store, approved_transport = await run_turn(
+            approved=True,
+            call_id="call-approved",
+            reason=reason_approved,
+            filter_version="v1:abcdef0123456789",
+        )
+        denied_text, denied_store, denied_transport = await run_turn(
+            approved=False,
+            call_id="call-denied",
+            reason=reason_denied,
+            filter_version="v1:0123456789abcdef",
+        )
+
+        assert approved_transport.calls == [
+            ("status", {"payload": {"target": raw_argument}})
+        ]
+        assert denied_transport.calls == []
+        assert reason_approved not in approved_text
+        assert '"reason"' not in approved_text
+        assert '"untrusted_data":true' in denied_text
+        assert f'"reason":"{reason_denied}"' in denied_text
+        assert len(denied_text.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
+
+        events = _tool_events(sink)
+        approved_events = [
+            event
+            for event in events
+            if event.fields.get("tool_call_id") == "call-approved"
+        ]
+        denied_events = [
+            event
+            for event in events
+            if event.fields.get("tool_call_id") == "call-denied"
+        ]
+        approved_claimed = next(
+            event for event in approved_events if event.event == TOOL_CALL_CLAIMED_EVENT
+        )
+        approved_finished = next(
+            event for event in approved_events if event.event == TOOL_CALL_FINISHED_EVENT
+        )
+        approved_summary = next(
+            event for event in approved_events if event.event == TOOL_CALL_SUMMARY_EVENT
+        )
+        for event in (approved_claimed, approved_finished, approved_summary):
+            assert event.fields["permission_filter_verdict"] == "approved"
+            assert event.fields["filter_version"] == "v1:abcdef0123456789"
+            latency = event.fields["filter_latency_ms"]
+            assert isinstance(latency, int)
+            assert latency >= 0
+        assert approved_finished.outcome == "succeeded"
+        assert approved_summary.fields["outcome"] == "succeeded"
+
+        denied_denied = next(
+            event for event in denied_events if event.event == TOOL_CALL_DENIED_EVENT
+        )
+        denied_summary = next(
+            event for event in denied_events if event.event == TOOL_CALL_SUMMARY_EVENT
+        )
+        for event in (denied_denied, denied_summary):
+            assert event.fields["permission_filter_verdict"] == "denied"
+            assert event.fields["filter_version"] == "v1:0123456789abcdef"
+            latency = event.fields["filter_latency_ms"]
+            assert isinstance(latency, int)
+            assert latency >= 0
+        assert denied_denied.reason == "permission_filter_denied"
+        assert denied_summary.fields["outcome"] == "denied"
+        assert denied_summary.fields["reason"] == "permission_filter_denied"
+        assert not [
+            event
+            for event in denied_events
+            if event.event in {TOOL_CALL_CLAIMED_EVENT, TOOL_CALL_FINISHED_EVENT}
+        ]
+
+        approved_audits = approved_store.audit
+        assert [audit.event for audit in approved_audits] == [
+            "proposed",
+            "claimed",
+            "succeeded",
+        ]
+        approved_metadata = approved_audits[0].metadata
+        assert approved_metadata is not None
+        approved_filter = approved_metadata["permission_filter"]
+        assert isinstance(approved_filter, dict)
+        assert approved_filter["code"] == "allowed"
+        assert approved_filter["verdict"] == "approved"
+        assert approved_filter["filter_version"] == "v1:abcdef0123456789"
+        assert isinstance(approved_filter["latency_ms"], int)
+
+        denied_audits = denied_store.audit
+        assert [audit.event for audit in denied_audits] == ["denied"]
+        assert denied_audits[0].code == "permission_filter_denied"
+        denied_metadata = denied_audits[0].metadata
+        assert denied_metadata is not None
+        denied_filter = denied_metadata["permission_filter"]
+        assert isinstance(denied_filter, dict)
+        assert denied_filter["code"] == "permission_filter_denied"
+        assert denied_filter["verdict"] == "denied"
+        assert denied_filter["filter_version"] == "v1:0123456789abcdef"
+        assert isinstance(denied_filter["latency_ms"], int)
+
+        event_text = "\n".join(event.to_json() for event in sink.events)
+        console_text = stream.getvalue()
+        log_text = caplog.text
+        audit_text = "\n".join(
+            audit.model_dump_json() for audit in (*approved_audits, *denied_audits)
+        )
+        for sentinel in (
+            reason_approved,
+            reason_denied,
+            raw_argument,
+            tool_description,
+            conversation_text,
+            model_output,
+            tool_result,
+        ):
+            assert sentinel not in event_text
+            assert sentinel not in console_text
+            assert sentinel not in log_text
+            assert sentinel not in audit_text
 
     asyncio.run(exercise())

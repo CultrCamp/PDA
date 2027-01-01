@@ -1633,6 +1633,12 @@ def test_main_chat_turn_user_mcp_permission_filter_failure_skips_transport(
         assert text.startswith(TOOL_ERROR_PREFIX)
         assert '"status":"error"' in text
         assert f'"code":"{expected_code}"' in text
+        if expected_code == "permission_filter_denied":
+            assert '"reason":"blocked"' in text
+            assert '"untrusted_data":true' in text
+            assert "blocked" in text
+        else:
+            assert "blocked" not in text
         assert store.finished == [("chat.completed", "상태는 정상입니다.", None)]
 
     asyncio.run(exercise())

@@ -25,6 +25,7 @@ from pda_security.permission_filter import (
 )
 from pda_security.service import ToolService
 from pda_security.tools import (
+    TOOL_ERROR_MESSAGES,
     Effect,
     PermissionFilterRecord,
     Policy,
@@ -1398,3 +1399,255 @@ def test_tool_call_permission_filter_json_round_trip():
         PermissionFilterRecord.model_validate(
             {"decision": "approved", "filter_version": "v1:test", "usage": {}}
         )
+
+
+def test_permission_filter_denied_records_safe_metadata_and_reason():
+    async def exercise():
+        secret_reason = "Denied: sensitive-model-output-token"
+        secret_argument = "synthetic-argument-secret"
+        secret_description = "Read status with sensitive-description-marker"
+        secret_conversation = "conversation-secret-marker"
+        schema = {
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        }
+        tool, calls = user_mcp_tool_fixture(
+            description=secret_description,
+            input_schema=schema,
+        )
+        verdict = MCPPermissionVerdict(
+            approved=False,
+            reason=secret_reason,
+            filter_version="v1:deny",
+        )
+        permission_filter = RecordingPermissionFilter(verdict=verdict)
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": secret_argument,
+        }
+        context = (
+            PermissionConversationEntry(role="user", content=secret_conversation),
+        )
+
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(
+                reader,
+                trace_for(),
+                "fixture",
+                arguments,
+                uuid4(),
+                conversation_context=context,
+            )
+        error = excinfo.value
+        assert error.code == "permission_filter_denied"
+        assert error.status == 403
+        assert error.reason == secret_reason
+        metadata = error.filter_metadata
+        assert metadata is not None
+        assert metadata["code"] == "permission_filter_denied"
+        assert metadata["verdict"] == "denied"
+        assert metadata["filter_version"] == "v1:deny"
+        latency = metadata["latency_ms"]
+        assert isinstance(latency, int)
+        assert latency >= 0
+        assert "reason" not in metadata
+        assert set(metadata) == {"code", "verdict", "filter_version", "latency_ms"}
+
+        audit = store.audit[-1]
+        assert audit.event == "denied"
+        assert audit.code == "permission_filter_denied"
+        assert audit.metadata == {"permission_filter": metadata}
+        serialized = audit.model_dump_json()
+        for sensitive in (
+            secret_reason,
+            secret_argument,
+            secret_description,
+            secret_conversation,
+        ):
+            assert sensitive not in serialized
+        assert calls == []
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("invalid", "permission_filter_invalid"),
+        ("unavailable", "permission_filter_unavailable"),
+    ],
+)
+def test_permission_filter_failures_record_safe_metadata_without_verdict(
+    case, expected_code
+):
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture(
+            description="description-secret-marker",
+        )
+        if case == "invalid":
+            permission_filter = RecordingPermissionFilter(
+                error=PermissionFilterInvalid("invalid-secret-marker")
+            )
+        else:
+            permission_filter = RecordingPermissionFilter(
+                error=PermissionFilterUnavailable("unavailable-secret-marker")
+            )
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "argument-secret-marker",
+        }
+        context = (
+            PermissionConversationEntry(
+                role="user", content="conversation-secret-marker"
+            ),
+        )
+
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(
+                reader,
+                trace_for(),
+                "fixture",
+                arguments,
+                uuid4(),
+                conversation_context=context,
+            )
+        error = excinfo.value
+        assert error.code == expected_code
+        assert error.status == 403
+        assert error.reason is None
+        metadata = error.filter_metadata
+        assert metadata is not None
+        assert metadata["code"] == expected_code
+        latency = metadata["latency_ms"]
+        assert isinstance(latency, int)
+        assert latency >= 0
+        assert "verdict" not in metadata
+        assert "filter_version" not in metadata
+        assert set(metadata) == {"code", "latency_ms"}
+
+        audit = store.audit[-1]
+        assert audit.event == "denied"
+        assert audit.code == expected_code
+        assert audit.metadata == {"permission_filter": metadata}
+        serialized = audit.model_dump_json()
+        for sensitive in (
+            "invalid-secret-marker",
+            "unavailable-secret-marker",
+            "argument-secret-marker",
+            "description-secret-marker",
+            "conversation-secret-marker",
+        ):
+            assert sensitive not in serialized
+        assert calls == []
+
+    asyncio.run(exercise())
+
+
+def test_permission_filter_approved_records_safe_metadata_and_notifies_observer():
+    async def exercise():
+        schema = {
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        }
+        tool, calls = user_mcp_tool_fixture(
+            tool_id="doc-1.status",
+            description="description-secret-marker",
+            input_schema=schema,
+        )
+        permission_filter = RecordingPermissionFilter(filter_version="v1:allow")
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "argument-secret-marker",
+        }
+        context = (
+            PermissionConversationEntry(
+                role="user", content="conversation-secret-marker"
+            ),
+        )
+        observed: list[dict[str, JsonValue]] = []
+
+        call = await service.prepare(
+            reader,
+            trace_for(),
+            "doc-1.status",
+            arguments,
+            uuid4(),
+            conversation_context=context,
+            permission_filter_observer=observed.append,
+        )
+        assert call.permission_filter == PermissionFilterRecord(
+            decision="approved", filter_version="v1:allow"
+        )
+        assert len(observed) == 1
+        metadata = observed[0]
+        assert metadata["code"] == "allowed"
+        assert metadata["verdict"] == "approved"
+        assert metadata["filter_version"] == "v1:allow"
+        latency = metadata["latency_ms"]
+        assert isinstance(latency, int)
+        assert latency >= 0
+        assert "reason" not in metadata
+        assert set(metadata) == {"code", "verdict", "filter_version", "latency_ms"}
+
+        audit = store.audit[-1]
+        assert audit.event == "proposed"
+        assert audit.code == "allow"
+        assert audit.metadata == {"permission_filter": metadata}
+        serialized = audit.model_dump_json()
+        for sensitive in (
+            "argument-secret-marker",
+            "description-secret-marker",
+            "conversation-secret-marker",
+        ):
+            assert sensitive not in serialized
+        assert calls == []
+
+        # An observer failure must never affect the prepared call.
+        def failing_observer(_metadata: dict[str, JsonValue]) -> None:
+            raise RuntimeError("observer failure")
+
+        second = await service.prepare(
+            reader,
+            trace_for(),
+            "doc-1.status",
+            arguments,
+            uuid4(),
+            permission_filter_observer=failing_observer,
+        )
+        assert second.permission_filter == PermissionFilterRecord(
+            decision="approved", filter_version="v1:allow"
+        )
+
+    asyncio.run(exercise())
+
+
+def test_permission_filter_error_messages_are_present_and_korean():
+    for code in (
+        "permission_filter_denied",
+        "permission_filter_invalid",
+        "permission_filter_unavailable",
+    ):
+        message = TOOL_ERROR_MESSAGES.get(code)
+        assert isinstance(message, str)
+        assert message.strip()
+        assert any("\uac00" <= char <= "\ud7a3" for char in message)
