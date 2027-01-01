@@ -132,8 +132,26 @@ import type {
 import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
+import { useI18n } from "./i18n/store.ts";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
+
+type ShellConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "disconnected"
+  | "authRequired";
+
+const CONNECTION_LABEL_KEYS = {
+  connecting: "pwa.connection.connecting",
+  connected: "pwa.connection.connected",
+  reconnecting: "pwa.connection.reconnecting",
+  offline: "pwa.connection.offline",
+  disconnected: "pwa.connection.disconnected",
+  authRequired: "pwa.connection.authRequired",
+} as const satisfies Record<ShellConnectionState, string>;
 
 function detectBrowserCaptureCapabilities(): CaptureCapabilities {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
@@ -166,6 +184,7 @@ function detectBrowserCaptureCapabilities(): CaptureCapabilities {
 }
 
 export function App() {
+  const { t } = useI18n();
   const pathname = usePathname();
   const route = parseAppRoute(pathname);
   const routeNav = navForRoute(route, pathname);
@@ -175,7 +194,7 @@ export function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [partials, setPartials] = useState<Record<string, string>>({});
   const [partialWidgets, setPartialWidgets] = useState<Record<string, WidgetPart[]>>({});
-  const [connection, setConnection] = useState("연결 중");
+  const [connection, setConnection] = useState<ShellConnectionState>("connecting");
   const [reconnecting, setReconnecting] = useState(false);
   const [activeTransport, setActiveTransport] = useState<RealtimeTransport | null>(null);
   const [transportPreference, setTransportPreference] = useState<TransportPreference>("auto");
@@ -250,14 +269,14 @@ export function App() {
       setNotice("");
       setLoadError(false);
       setReconnecting(false);
-      setConnection("연결 중");
+      setConnection("connecting");
       setSynced(false);
       setAttempt((previous) => previous + 1);
     },
     onOffline: () => {
       setActiveTransport(null);
       setReconnecting(false);
-      setConnection("오프라인");
+      setConnection("offline");
       setSynced(false);
     },
   });
@@ -461,7 +480,7 @@ export function App() {
       setLoadError(true);
       setAuthDenied(true);
       setReconnecting(false);
-      setConnection("인증 필요");
+      setConnection("authRequired");
       conversationEpochRef.current += 1;
       setAwaitingTurnId(null);
       diagnosticsIssueRef.current = null;
@@ -472,7 +491,7 @@ export function App() {
     const scheduleReconnect = () => {
       if (!navigator.onLine) {
         setReconnecting(false);
-        setConnection("오프라인");
+        setConnection("offline");
         setSynced(false);
         return;
       }
@@ -1003,7 +1022,7 @@ export function App() {
             retryDelay.current = 1000;
             setActiveTransport(transport);
             setReconnecting(false);
-            setConnection("연결됨");
+            setConnection("connected");
             setSynced(false);
             setInboxSyncRevision((value) => value + 1);
             void checkCharacterGeneration();
@@ -1035,11 +1054,11 @@ export function App() {
             setSynced(false);
             if (!navigator.onLine) {
               setReconnecting(false);
-              setConnection("오프라인");
+              setConnection("offline");
               return;
             }
             setReconnecting(true);
-            setConnection("다시 연결 중");
+            setConnection("reconnecting");
             if (policyClosed) {
               // Verify whether the session was revoked before attempting reconnect.
               void chatRequest<Conversation>("/conversations/active", {
@@ -1081,7 +1100,7 @@ export function App() {
         setLoadError(true);
         setSynced(false);
         setReconnecting(false);
-        setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
+        setConnection(!navigator.onLine ? "offline" : "disconnected");
         setNotice(
           !navigator.onLine
             ? "오프라인 상태입니다. 연결이 복구되면 자동으로 스트림과 이력을 동기화합니다."
@@ -1119,7 +1138,7 @@ export function App() {
     setLoadError(false);
     setAuthDenied(false);
     setReconnecting(false);
-    setConnection("연결 중");
+    setConnection("connecting");
     setSynced(false);
     setAttempt((previous) => previous + 1);
   }, []);
@@ -1485,15 +1504,16 @@ export function App() {
     );
   }, [messages]);
 
-  const connected = connection === "연결됨";
-  const connectionLabel = connected ? "정상" : connection;
+  const connected = connection === "connected";
+  const connectionStateLabel = t(CONNECTION_LABEL_KEYS[connection]);
+  const connectionLabel = connected ? t("pwa.connection.normal") : connectionStateLabel;
   const connectionInfo = { label: connectionLabel, connected };
   const offlineCapabilities = {
     secureContext: typeof window !== "undefined" && window.isSecureContext,
     serviceWorkerSupported:
       typeof navigator !== "undefined" && "serviceWorker" in navigator,
   };
-  const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
+  const replyStateTag: ReplyStateTag = !connected && connection !== "connecting"
     ? "disconnected"
     : partial
       ? "partial"
@@ -1544,7 +1564,7 @@ export function App() {
         dataChatMode={chatMode}
         leading={
           <a href="#main-content" className="skip-link">
-            본문으로 건너뛰기
+            {t("shell.skipToContent")}
           </a>
         }
         sidebar={{
@@ -1799,7 +1819,7 @@ export function App() {
         synced={synced}
         reconnecting={reconnecting}
         capabilities={offlineCapabilities}
-        connectionLabel={connection}
+        connectionLabel={connectionStateLabel}
         activeTransport={activeTransport}
         transportPreference={transportPreference}
         onTransportChange={(next) => {

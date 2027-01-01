@@ -1,3 +1,4 @@
+import { shellCatalogs } from "./domains/shell.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const ja: Record<MessageKey, string> = {
@@ -135,4 +136,5 @@ export const ja: Record<MessageKey, string> = {
   "auth.error.requestFailed": "リクエストを処理できません。",
   "auth.passkey.unsupported": "このブラウザーでは Passkey を使用できません。対応ブラウザーまたは復旧コードをご利用ください。",
   "auth.passkey.cancelled": "Passkey 認証がキャンセルされました。",
+  ...shellCatalogs.ja,
 };

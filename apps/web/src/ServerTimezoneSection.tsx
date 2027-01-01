@@ -7,6 +7,7 @@ import type { ServerTimezoneState } from "./ServerTimezoneContext";
 import { utcOffsetLabel } from "./serverTimezoneFormat";
 import { TimezoneSelect } from "./TimezoneSelect";
 import { Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 export const INVALID_TIMEZONE_MESSAGE = "유효한 IANA 시간대를 입력해 주세요.";
 export const CONFLICT_MESSAGE =
@@ -38,6 +39,7 @@ export function ServerTimezoneSectionView({
   onSaved,
   onRefresh,
 }: ViewProps) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -70,7 +72,7 @@ export function ServerTimezoneSectionView({
       });
       onSaved(view);
       setDraft(null);
-      setFeedback("저장됨");
+      setFeedback(t("common.saved"));
       setConflict(false);
     } catch (failure) {
       if (failure instanceof ServerTimezoneRequestError) {
@@ -80,21 +82,21 @@ export function ServerTimezoneSectionView({
           failure.code === "invalid_timezone" ||
           timezoneMessage !== undefined
         ) {
-          setFieldError(timezoneMessage ?? INVALID_TIMEZONE_MESSAGE);
+          setFieldError(timezoneMessage ?? t("server.timezone.invalid"));
         } else if (
           failure.status === 409 ||
           failure.code === "server_timezone_conflict"
         ) {
           setConflict(true);
         } else if (failure.status === 401 || failure.status === 403) {
-          setFormError(AUTH_MESSAGE);
+          setFormError(t("server.timezone.authError"));
         } else if (failure.status === 0) {
-          setFormError(NETWORK_MESSAGE);
+          setFormError(t("server.timezone.networkError"));
         } else {
-          setFormError(SAVE_FALLBACK_MESSAGE);
+          setFormError(t("server.timezone.saveFallback"));
         }
       } else {
-        setFormError(SAVE_FALLBACK_MESSAGE);
+        setFormError(t("server.timezone.saveFallback"));
       }
     } finally {
       setSaving(false);
@@ -119,13 +121,13 @@ export function ServerTimezoneSectionView({
   }
 
   return (
-    <section aria-label="서버 시간대">
-      <h2>서버 시간대</h2>
+    <section aria-label={t("server.timezone.title")}>
+      <h2>{t("server.timezone.title")}</h2>
       {state.timezone === null ? (
         state.status === "error" ? (
           <>
             <p className="notice" role="alert">
-              {state.error ?? LOAD_FALLBACK_MESSAGE}
+              {state.error ?? t("server.timezone.loadFallback")}
             </p>
             <Button
               type="button"
@@ -134,26 +136,26 @@ export function ServerTimezoneSectionView({
               disabled={reloading}
               onClick={() => void reload()}
             >
-              {reloading ? "확인 중…" : "다시 확인"}
+              {reloading ? t("common.checking") : t("common.retry")}
             </Button>
           </>
         ) : state.status === "unavailable" ? (
           <p className="notice" role="alert">
-            {LOAD_FALLBACK_MESSAGE}
+            {t("server.timezone.loadFallback")}
           </p>
         ) : (
-          <p role="status">서버 시간대 확인 중</p>
+          <p role="status">{t("server.timezone.loading")}</p>
         )
       ) : (
         <>
           <p>
-            현재 시간대: <strong>{state.timezone}</strong>
+            {t("server.timezone.currentLabel")} <strong>{state.timezone}</strong>
             {offset ? ` (${offset})` : ""}
           </p>
           {state.status === "error" && (
             <>
               <p className="notice" role="alert">
-                {state.error ?? LOAD_FALLBACK_MESSAGE}
+                {state.error ?? t("server.timezone.loadFallback")}
               </p>
               <Button
                 type="button"
@@ -162,7 +164,7 @@ export function ServerTimezoneSectionView({
                 disabled={reloading}
                 onClick={() => void reload()}
               >
-                {reloading ? "확인 중…" : "다시 확인"}
+                {reloading ? t("common.checking") : t("common.retry")}
               </Button>
             </>
           )}
@@ -173,7 +175,7 @@ export function ServerTimezoneSectionView({
             onSubmit={(event) => void save(event)}
           >
             <div className="provider-form-row">
-              <label htmlFor="server-timezone">시간대</label>
+              <label htmlFor="server-timezone">{t("server.timezone.label")}</label>
               <TimezoneSelect
                 id="server-timezone"
                 value={value}
@@ -196,7 +198,7 @@ export function ServerTimezoneSectionView({
               hug
               disabled={saving || reloading}
             >
-              {saving ? "저장 중…" : "시간대 저장"}
+              {saving ? t("common.saving") : t("server.timezone.save")}
             </Button>
             {feedback && (
               <p className="provider-notice" role="status">
@@ -206,7 +208,7 @@ export function ServerTimezoneSectionView({
             {conflict && (
               <>
                 <p className="notice" role="alert">
-                  {CONFLICT_MESSAGE}
+                  {t("server.timezone.conflict")}
                 </p>
                 <Button
                   type="button"
@@ -215,7 +217,7 @@ export function ServerTimezoneSectionView({
                   disabled={saving || reloading}
                   onClick={() => void reload()}
                 >
-                  {reloading ? "불러오는 중…" : "최신 값 불러오기"}
+                  {reloading ? t("common.reloading") : t("server.timezone.reloadLatest")}
                 </Button>
               </>
             )}

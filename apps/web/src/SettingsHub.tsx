@@ -4,11 +4,12 @@ import { useActiveCharacter } from "./activeCharacter";
 import {
   linkClickHandler,
   navigateTo,
-  SETTINGS_LICENSE_ITEM,
-  SETTINGS_NAV_GROUPS,
+  settingsLicenseItem,
+  settingsNavGroups,
 } from "./navigation";
 import { useAppearance } from "./useAppearance";
 import { CompanionAvatar, StatusChip } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 export function SettingsHub({
   authMode,
@@ -19,8 +20,11 @@ export function SettingsHub({
   readonly authDisabled: boolean;
   readonly online: boolean;
 }) {
+  const { t } = useI18n();
   const { skin } = useAppearance();
   const { bundle: character } = useActiveCharacter(true);
+  const groups = settingsNavGroups();
+  const license = settingsLicenseItem();
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) {
@@ -32,22 +36,22 @@ export function SettingsHub({
 
   return (
     <div className="settings-hub">
-      <section className="ui-card settings-hub-card settings-hub-character" aria-label="활성 캐릭터">
+      <section className="ui-card settings-hub-card settings-hub-character" aria-label={t("settings.hub.activeCharacter")}>
         <CompanionAvatar name={character?.name ?? "AI"} src={avatarUrl} size={40} />
         <div className="settings-hub-character-text">
-          <strong>{character?.name ?? "활성 캐릭터 없음"}</strong>
+          <strong>{character?.name ?? t("settings.hub.noActiveCharacter")}</strong>
           {character && (
             <span className="settings-hub-meta">
-              버전 {character.version}
+              {t("settings.hub.version", { version: character.version })}
             </span>
           )}
         </div>
       </section>
 
-      <section className="ui-card settings-hub-card settings-hub-telemetry" aria-label="연결 상태">
+      <section className="ui-card settings-hub-card settings-hub-telemetry" aria-label={t("settings.hub.connectionStatus")}>
         <StatusChip state={online ? "normal" : "warning"}>
           <span className="connection" data-connected={online} role="status">
-            {online ? "온라인" : "오프라인"}
+            {online ? t("auth.status.online") : t("auth.status.offline")}
           </span>
         </StatusChip>
         <StatusChip state={authDisabled ? "warning" : "normal"}>
@@ -55,12 +59,12 @@ export function SettingsHub({
         </StatusChip>
       </section>
 
-      <section className="ui-card settings-hub-card settings-hub-scheme" aria-label="활성 컬러 스킴">
-        <span className="settings-hub-meta">컬러 스킴</span>
+      <section className="ui-card settings-hub-card settings-hub-scheme" aria-label={t("settings.hub.activeColorScheme")}>
+        <span className="settings-hub-meta">{t("settings.hub.colorScheme")}</span>
         <strong>{skin.scheme} · {skin.palette}</strong>
       </section>
 
-      {SETTINGS_NAV_GROUPS.map((group) => (
+      {groups.map((group) => (
         <section key={group.title} className="settings-hub-group" aria-label={group.title}>
           <h2>{group.title}</h2>
           <ul className="settings-hub-list">
@@ -82,12 +86,12 @@ export function SettingsHub({
       ))}
 
       <a
-        href={SETTINGS_LICENSE_ITEM.href}
+        href={license.href}
         className="settings-hub-item settings-hub-license"
-        aria-label={SETTINGS_LICENSE_ITEM.label}
-        onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href)}
+        aria-label={license.label}
+        onClick={linkClickHandler(license.href)}
       >
-        <span>{SETTINGS_LICENSE_ITEM.label}</span>
+        <span>{license.label}</span>
       </a>
     </div>
   );

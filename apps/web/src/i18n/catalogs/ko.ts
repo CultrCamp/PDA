@@ -1,3 +1,5 @@
+import { shellCatalogs } from "./domains/shell.ts";
+
 export const ko = {
   "common.retry": "다시 확인",
   "common.reloading": "불러오는 중…",
@@ -133,6 +135,7 @@ export const ko = {
   "auth.error.requestFailed": "요청을 처리할 수 없습니다.",
   "auth.passkey.unsupported": "이 브라우저에서는 Passkey를 사용할 수 없습니다. 지원 브라우저 또는 복구 코드를 이용해 주세요.",
   "auth.passkey.cancelled": "Passkey 인증이 취소되었습니다.",
+  ...shellCatalogs.ko,
 } as const;
 
 export type MessageKey = keyof typeof ko;

@@ -1,3 +1,4 @@
+import { shellCatalogs } from "./domains/shell.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhTW: Record<MessageKey, string> = {
@@ -135,4 +136,5 @@ export const zhTW: Record<MessageKey, string> = {
   "auth.error.requestFailed": "無法處理請求。",
   "auth.passkey.unsupported": "此瀏覽器無法使用 Passkey。請使用支援的瀏覽器或復原碼。",
   "auth.passkey.cancelled": "Passkey 驗證已取消。",
+  ...shellCatalogs["zh-TW"],
 };

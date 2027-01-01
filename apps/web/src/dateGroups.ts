@@ -3,6 +3,7 @@
 
 import { normalizeTimezoneCandidate } from "./timezoneOptions.ts";
 import { formatIsoDateInZone, utcOffsetLabel } from "./serverTimezoneFormat.ts";
+import { t } from "./i18n/store.ts";
 
 export type HistoryDatePreset = "all" | "7d" | "30d" | "custom";
 
@@ -53,7 +54,7 @@ export function serverTimezoneLabel(
   instant: Date = new Date(),
 ): string {
   const normalized = normalizeTimezoneCandidate(timeZone);
-  if (!normalized) return "서버 시간대 확인 불가";
+  if (!normalized) return t("server.timezone.unavailable");
   const offset = utcOffsetLabel(normalized, instant);
   return offset ? `${normalized} (${offset}) 기준` : `${normalized} 기준`;
 }

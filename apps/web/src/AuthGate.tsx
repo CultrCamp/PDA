@@ -35,6 +35,7 @@ import {
   isSettingsPath,
   linkClickHandler,
   navigateTo,
+  parseAppRoute,
   settingsPageTitle,
 } from "./navigation";
 import { safeReturnPath } from "./notificationPolicy";
@@ -275,13 +276,51 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const automation = page === "/settings/automation";
   const setup = page === "/setup";
   const licenses = page === "/licenses";
+  const settingsTitle = settingsPageTitle(page);
+  const pageTitle = (() => {
+    if (licenses) return t("settings.license");
+    if (setup) return t("setup.title");
+    if (settingsPath) return settingsTitle;
+    if (page === "/login") return t("auth.login.title");
+    if (page === "/recover") return t("auth.recover.title");
+    const route = parseAppRoute(page);
+    switch (route.kind) {
+      case "companion":
+      case "conversation":
+        return t("nav.chat");
+      case "history":
+        return t("nav.history");
+      case "inbox":
+      case "notification":
+        return t("nav.inbox");
+      case "memories":
+        return t("nav.memory");
+      case "knowledge":
+        return t("nav.knowledge");
+      case "agentic-tasks":
+      case "agentic-task":
+        return t("nav.agentic");
+      case "infra":
+      case "incident":
+      case "infra-target":
+        return t("nav.server");
+      case "ready":
+        return route.title;
+    }
+  })();
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.title = pageTitle;
+    }
+  }, [pageTitle]);
 
   if (legacy) {
     if (settingsPath) {
       return (
         <ServerTimezoneProvider mode="unavailable">
-          <AuthLayout label={settingsPageTitle(page)} wide>
-            <h1>{settingsPageTitle(page)}</h1>
+          <AuthLayout label={settingsTitle} wide>
+            <h1>{settingsTitle}</h1>
             {appearance ? (
               <AppearanceSettings />
             ) : character ? (
@@ -289,9 +328,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
             ) : notifications ? (
               <NotificationSettings />
             ) : (
-              <ReadySoonView title={settingsPageTitle(page)} />
+              <ReadySoonView title={settingsTitle} />
             )}
-            <Button onClick={() => navigate("/app")}>돌아가기</Button>
+            <Button onClick={() => navigate("/app")}>{t("shell.goBack")}</Button>
           </AuthLayout>
         </ServerTimezoneProvider>
       );
@@ -322,7 +361,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     status?.mode === "disabled" ? t("auth.mode.disabled") : t("auth.mode.enabled");
 
   if (loggedIn && settingsPath) {
-    const title = settingsPageTitle(page);
+    const title = settingsTitle;
     const isHub = page === "/settings";
     const meta: Partial<Record<string, string>> = { "/settings/security": authMode };
     return (
@@ -336,16 +375,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onToggleSidebar={toggleSidebar}
           mobileTopBar={
             isHub ? (
-              <MobileTopBar title="설정" badge={authMode} />
+              <MobileTopBar title={t("settings.title")} badge={authMode} />
             ) : operationsLogs ? (
               <MobileTopBar
                 title={title}
                 backHref="/settings/operations"
-                backLabel="운영 · 감사"
+                backLabel={t("settings.nav.operations")}
                 onNavigate={navigateTo}
               />
             ) : (
-              <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
+              <MobileTopBar
+                title={title}
+                backHref="/settings"
+                backLabel={t("settings.title")}
+                onNavigate={navigateTo}
+              />
             )
           }
         >
@@ -404,13 +448,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <header className="licenses-top-bar">
           <a href="/app" className="mobile-back-link" onClick={linkClickHandler("/app")}>
             <span aria-hidden="true">‹</span>
-            <span>돌아가기</span>
+            <span>{t("shell.goBack")}</span>
           </a>
-          <h1>라이선스 · 출처 고지</h1>
-          <span className="licenses-meta">출처 및 라이선스</span>
+          <h1>{t("settings.license")}</h1>
+          <span className="licenses-meta">{t("settings.licensesMeta")}</span>
         </header>
         <div className="licenses-body">
-          <ReadySoonView title="라이선스 · 출처 고지" />
+          <ReadySoonView title={t("settings.license")} />
         </div>
       </main>
     );
@@ -429,7 +473,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const returnPath = safeReturnPath(page, location.search, location.hash);
 
   return (
-    <AuthLayout label={loggedIn ? settingsPageTitle(page) : t("auth.gate.ownerAuth")}>
+    <AuthLayout label={loggedIn ? settingsTitle : t("auth.gate.ownerAuth")}>
       {unavailable ? (
         <ConnectionErrorCard error={error} busy={busy} onRetry={() => void run(refresh)} />
       ) : !status ? (

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { MouseEvent } from "react";
+import { t } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
 const NAV_EVENT = "pda:navigate";
 export const AUTH_DENIED_EVENT = "pda:auth-denied";
@@ -45,6 +47,13 @@ export function usePathname(): string {
   return pathname;
 }
 
+export type ReadyRouteId =
+  | "memory-detail"
+  | "calendar"
+  | "tasks"
+  | "agentic"
+  | "server";
+
 export type AppRoute =
   | { kind: "companion" }
   | { kind: "history" }
@@ -58,7 +67,7 @@ export type AppRoute =
   | { kind: "infra" }
   | { kind: "incident"; incidentId: string }
   | { kind: "infra-target"; targetId: string }
-  | { kind: "ready"; title: string };
+  | { kind: "ready"; readyId: ReadyRouteId; title: string };
 
 function safeDecode(value: string): string {
   try {
@@ -76,7 +85,7 @@ export function parseAppRoute(pathname: string): AppRoute {
     return { kind: "memories" };
   }
   if (/^\/app\/memory\/[^/]+$/.test(pathname)) {
-    return { kind: "ready", title: "기억 상세" };
+    return { kind: "ready", readyId: "memory-detail", title: t("nav.memoryDetail") };
   }
   if (pathname === "/app/knowledge" || pathname === "/knowledge") {
     return { kind: "knowledge" };
@@ -92,10 +101,10 @@ export function parseAppRoute(pathname: string): AppRoute {
     };
   }
   if (pathname === "/app/calendar") {
-    return { kind: "ready", title: "일정" };
+    return { kind: "ready", readyId: "calendar", title: t("nav.calendar") };
   }
   if (pathname === "/app/tasks") {
-    return { kind: "ready", title: "할 일" };
+    return { kind: "ready", readyId: "tasks", title: t("nav.tasks") };
   }
   if (pathname === "/app/agentic-tasks" || pathname.startsWith("/app/agentic-tasks/")) {
     const taskMatch = /^\/app\/agentic-tasks\/([^/]+)$/.exec(pathname);
@@ -139,17 +148,41 @@ export interface MainNavItem {
   readonly href: string;
 }
 
-export const MAIN_NAV_ITEMS: readonly MainNavItem[] = [
-  { id: "chat", label: "대화", href: "/app" },
-  { id: "history", label: "대화 이력", href: "/app/history" },
-  { id: "inbox", label: "인박스", href: "/app/inbox" },
-  { id: "calendar", label: "일정", href: "/app/calendar" },
-  { id: "tasks", label: "할 일", href: "/app/tasks" },
-  { id: "agentic", label: "작업", href: "/app/agentic-tasks" },
-  { id: "server", label: "서버", href: "/app/infra" },
-  { id: "memory", label: "기억", href: "/app/memories" },
-  { id: "knowledge", label: "지식", href: "/app/knowledge" },
+interface MainNavDefinition {
+  readonly id: MainNavId;
+  readonly labelKey: MessageKey;
+  readonly href: string;
+}
+
+const MAIN_NAV_DEFINITIONS: readonly MainNavDefinition[] = [
+  { id: "chat", labelKey: "nav.chat", href: "/app" },
+  { id: "history", labelKey: "nav.history", href: "/app/history" },
+  { id: "inbox", labelKey: "nav.inbox", href: "/app/inbox" },
+  { id: "calendar", labelKey: "nav.calendar", href: "/app/calendar" },
+  { id: "tasks", labelKey: "nav.tasks", href: "/app/tasks" },
+  { id: "agentic", labelKey: "nav.agentic", href: "/app/agentic-tasks" },
+  { id: "server", labelKey: "nav.server", href: "/app/infra" },
+  { id: "memory", labelKey: "nav.memory", href: "/app/memories" },
+  { id: "knowledge", labelKey: "nav.knowledge", href: "/app/knowledge" },
 ];
+
+function localizeMainNavItems(
+  translate: (key: MessageKey) => string,
+): readonly MainNavItem[] {
+  return MAIN_NAV_DEFINITIONS.map(({ id, labelKey, href }) => ({
+    id,
+    label: translate(labelKey),
+    href,
+  }));
+}
+
+export function mainNavItems(): readonly MainNavItem[] {
+  return localizeMainNavItems((key) => t(key));
+}
+
+export const MAIN_NAV_ITEMS: readonly MainNavItem[] = localizeMainNavItems((key) =>
+  t(key, undefined, "ko"),
+);
 
 export type MobileTabId = "chat" | "inbox" | "calendar" | "server" | "more";
 
@@ -159,13 +192,37 @@ export interface MobileTabItem {
   readonly href: string;
 }
 
-export const MOBILE_TAB_ITEMS: readonly MobileTabItem[] = [
-  { id: "chat", label: "대화", href: "/app" },
-  { id: "inbox", label: "인박스", href: "/app/inbox" },
-  { id: "calendar", label: "일정", href: "/app/calendar" },
-  { id: "server", label: "서버", href: "/app/infra" },
-  { id: "more", label: "더보기", href: "/settings" },
+interface MobileTabDefinition {
+  readonly id: MobileTabId;
+  readonly labelKey: MessageKey;
+  readonly href: string;
+}
+
+const MOBILE_TAB_DEFINITIONS: readonly MobileTabDefinition[] = [
+  { id: "chat", labelKey: "nav.chat", href: "/app" },
+  { id: "inbox", labelKey: "nav.inbox", href: "/app/inbox" },
+  { id: "calendar", labelKey: "nav.calendar", href: "/app/calendar" },
+  { id: "server", labelKey: "nav.server", href: "/app/infra" },
+  { id: "more", labelKey: "nav.more", href: "/settings" },
 ];
+
+function localizeMobileTabItems(
+  translate: (key: MessageKey) => string,
+): readonly MobileTabItem[] {
+  return MOBILE_TAB_DEFINITIONS.map(({ id, labelKey, href }) => ({
+    id,
+    label: translate(labelKey),
+    href,
+  }));
+}
+
+export function mobileTabItems(): readonly MobileTabItem[] {
+  return localizeMobileTabItems((key) => t(key));
+}
+
+export const MOBILE_TAB_ITEMS: readonly MobileTabItem[] = localizeMobileTabItems((key) =>
+  t(key, undefined, "ko"),
+);
 
 export interface RouteNav {
   readonly main: MainNavId | null;
@@ -210,16 +267,23 @@ export function navForRoute(route: AppRoute, pathname: string): RouteNav {
       mobile ??= "server";
       break;
     case "ready":
-      if (route.title === "일정") {
-        main = "calendar";
-        mobile ??= "calendar";
-      } else if (route.title === "할 일") {
-        main = "tasks";
-      } else if (route.title === "작업") {
-        main = "agentic";
-      } else if (route.title === "서버") {
-        main = "server";
-        mobile ??= "server";
+      switch (route.readyId) {
+        case "calendar":
+          main = "calendar";
+          mobile ??= "calendar";
+          break;
+        case "tasks":
+          main = "tasks";
+          break;
+        case "agentic":
+          main = "agentic";
+          break;
+        case "server":
+          main = "server";
+          mobile ??= "server";
+          break;
+        default:
+          break;
       }
       break;
   }
@@ -237,46 +301,109 @@ export interface SettingsNavGroup {
   readonly items: readonly SettingsNavItem[];
 }
 
-export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
+interface SettingsNavItemDefinition {
+  readonly href: string;
+  readonly labelKey: MessageKey;
+  readonly metaKey?: MessageKey;
+}
+
+interface SettingsNavGroupDefinition {
+  readonly titleKey: MessageKey;
+  readonly items: readonly SettingsNavItemDefinition[];
+}
+
+const SETTINGS_NAV_DEFINITIONS: readonly SettingsNavGroupDefinition[] = [
   {
-    title: "컴패니언 & 화면",
+    titleKey: "settings.group.companion",
     items: [
-      { href: "/settings/character", label: "캐릭터 · 음성" },
-      { href: "/settings/appearance", label: "화면 설정" },
+      { href: "/settings/character", labelKey: "settings.nav.character" },
+      { href: "/settings/appearance", labelKey: "settings.nav.appearance" },
     ],
   },
   {
-    title: "AI & 연동",
+    titleKey: "settings.group.ai",
     items: [
-      { href: "/settings/providers", label: "AI Provider" },
-      { href: "/settings/integrations", label: "연동 · MCP", meta: "번들 3" },
-      { href: "/settings/permissions", label: "권한 · 정책", meta: "접근 규칙" },
+      { href: "/settings/providers", labelKey: "settings.nav.providers" },
+      {
+        href: "/settings/integrations",
+        labelKey: "settings.nav.integrations",
+        metaKey: "settings.nav.integrationsMeta",
+      },
+      {
+        href: "/settings/permissions",
+        labelKey: "settings.nav.permissions",
+        metaKey: "settings.nav.permissionsMeta",
+      },
     ],
   },
   {
-    title: "자동화 & 데이터",
+    titleKey: "settings.group.automation",
     items: [
-      { href: "/settings/monitoring", label: "모니터링", meta: "상태 확인" },
-      { href: "/settings/automation", label: "자동화", meta: "하트비트" },
-      { href: "/settings/notifications", label: "알림" },
-      { href: "/settings/memory", label: "기억 · 보존" },
+      {
+        href: "/settings/monitoring",
+        labelKey: "settings.nav.monitoring",
+        metaKey: "settings.nav.monitoringMeta",
+      },
+      {
+        href: "/settings/automation",
+        labelKey: "settings.nav.automation",
+        metaKey: "settings.nav.automationMeta",
+      },
+      { href: "/settings/notifications", labelKey: "settings.nav.notifications" },
+      { href: "/settings/memory", labelKey: "settings.nav.memory" },
     ],
   },
   {
-    title: "보안 & 운영",
+    titleKey: "settings.group.security",
     items: [
-      { href: "/settings/server", label: "서버 설정", meta: "연결 확인" },
-      { href: "/settings/security", label: "보안 · 인증" },
-      { href: "/settings/diagnostics", label: "진단 설정" },
-      { href: "/settings/operations", label: "운영 · 감사", meta: "로그 · 알림" },
-      { href: "/settings/backup", label: "백업 · 비상", meta: "내보내기" },
+      {
+        href: "/settings/server",
+        labelKey: "settings.nav.server",
+        metaKey: "settings.nav.serverMeta",
+      },
+      { href: "/settings/security", labelKey: "settings.nav.security" },
+      { href: "/settings/diagnostics", labelKey: "settings.nav.diagnostics" },
+      {
+        href: "/settings/operations",
+        labelKey: "settings.nav.operations",
+        metaKey: "settings.nav.operationsMeta",
+      },
+      {
+        href: "/settings/backup",
+        labelKey: "settings.nav.backup",
+        metaKey: "settings.nav.backupMeta",
+      },
     ],
   },
 ];
 
+function localizeSettingsNavGroups(
+  translate: (key: MessageKey) => string,
+): readonly SettingsNavGroup[] {
+  return SETTINGS_NAV_DEFINITIONS.map((group) => ({
+    title: translate(group.titleKey),
+    items: group.items.map((item) => ({
+      href: item.href,
+      label: translate(item.labelKey),
+      ...(item.metaKey ? { meta: translate(item.metaKey) } : {}),
+    })),
+  }));
+}
+
+export function settingsNavGroups(): readonly SettingsNavGroup[] {
+  return localizeSettingsNavGroups((key) => t(key));
+}
+
+export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] =
+  localizeSettingsNavGroups((key) => t(key, undefined, "ko"));
+
+export function settingsLicenseItem(): SettingsNavItem {
+  return { href: "/licenses", label: t("settings.license") };
+}
+
 export const SETTINGS_LICENSE_ITEM: SettingsNavItem = {
   href: "/licenses",
-  label: "라이선스 · 출처 고지",
+  label: t("settings.license", undefined, "ko"),
 };
 
 export function isSettingsPath(pathname: string): boolean {
@@ -284,14 +411,14 @@ export function isSettingsPath(pathname: string): boolean {
 }
 
 export function settingsPageTitle(pathname: string): string {
-  if (pathname === "/settings") return "설정";
-  for (const group of SETTINGS_NAV_GROUPS) {
+  if (pathname === "/settings") return t("settings.title");
+  for (const group of settingsNavGroups()) {
     for (const item of group.items) {
       if (pathname === item.href || pathname.startsWith(`${item.href}/`)) return item.label;
     }
   }
-  if (pathname === "/licenses") return "라이선스 · 출처 고지";
-  if (pathname === "/setup") return "초기 설정";
-  return "설정";
+  if (pathname === "/licenses") return t("settings.license");
+  if (pathname === "/setup") return t("setup.title");
+  return t("settings.title");
 }
 
