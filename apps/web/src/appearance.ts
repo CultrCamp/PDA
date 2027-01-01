@@ -2883,6 +2883,118 @@ export const ROSE_PINE_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze
 ]);
 
 // ---------------------------------------------------------------------------
+// Theme schema v2: Flexoki built-in Theme Definition presets (#134).
+// Palette checked 2027-01-01 against https://stephango.com/flexoki and
+// kepano/flexoki css/flexoki.css (MIT License, Copyright (c) 2023 Steph Ango).
+// Tokens map directly to the Flexoki palette (no Catppuccin hop).
+//
+// Official Flexoki colors that already pass docs/COLOR_SCHEME.md §7.1 are
+// kept untouched: bg, base, surface, surface-2, text, on-primary, border
+// (base-200), border-strong (base-300), and every accent not listed below.
+// Two verified starting values are already one step off the raw mapping:
+//   Light text-muted base-600 #6f6e69 (tx-2) -> base-700 #575653 (4.47 -> 6.42
+//                    on base)
+//   Light primary    cyan-600 #24837b -> cyan-700 #1c6c66 (3.99 -> 5.43 on base)
+// The remaining failing tokens are stepped to the nearest passing official
+// Flexoki shade (the same hue family). The ratios are WCAG 2.2 contrast
+// measured through resolveThemeTokens, and the full §7.1 text/status/focus
+// pair matrix is asserted in appearance.test.ts.
+//
+// Additional adjusted tokens (official hex -> adjusted hex, reason/ratio):
+//   Light danger     red-600 #af3029 -> red-700 #942822
+//                    danger/danger-bg 4.38 -> 5.45; on-danger/danger 6.23 ->
+//                    7.90 (min 4.5)
+//   Light warning    orange-600 #bc5215 -> orange-800 #71320d
+//                    warning/warning-bg 3.16 -> 5.82 (orange-700 #9d4310 is
+//                    4.09, still below 4.5); on-warning/warning 4.69 -> 9.44
+//   Light success    green-600 #66800b -> green-800 #3d4c07
+//                    success/success-bg 3.21 -> 6.11 (green-700 #536907 is
+//                    4.24, still below 4.5); on-success/success 4.39 -> 9.14
+//   Dark text-muted  base-500 #878580 -> base-400 #9f9d96
+//                    text-muted/surface 4.04 -> 5.49, /surface-2 3.42 -> 4.65,
+//                    /base 4.67 -> 6.34 (min 4.5)
+//   Dark danger      red-400 #d14d41 -> red-200 #f89a8a
+//                    danger/danger-bg 3.38 -> 6.03 (red-300 #e8705f is 4.48,
+//                    still below 4.5); on-danger/danger 4.42 -> 9.10
+//   Dark warning     orange-400 #da702c -> orange-300 #ec8b49
+//                    warning/warning-bg 3.79 -> 4.62; on-warning/warning 5.77
+//                    -> 7.62 (min 4.5)
+//   Dark success     green-400 #879a39 -> green-300 #a0af54
+//                    success/success-bg 4.20 -> 5.15; on-success/success 6.12
+//                    -> 7.98 (min 4.5)
+//   Dark info        blue-400 #4385be -> blue-300 #66a0c8
+//                    info/info-bg 3.61 -> 4.74; on-info/info 4.86 -> 6.77
+//                    (min 4.5)
+//
+// Known pre-existing Catppuccin-wide §7.1 gaps for border, border-strong, and
+// text-subtle are tracked in #137; Flexoki keeps the official base-200 and
+// base-300 for border/border-strong.
+// ---------------------------------------------------------------------------
+
+export const FLEXOKI_SCHEME = "Flexoki";
+export const FLEXOKI_SOURCE_URL = "https://stephango.com/flexoki";
+export const FLEXOKI_LICENSE_NOTICE =
+  "Palette source: https://stephango.com/flexoki · MIT License · Copyright (c) 2023 Steph Ango";
+export const FLEXOKI_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: FLEXOKI_SCHEME,
+  license: "MIT",
+  attribution: "Copyright (c) 2023 Steph Ango",
+});
+
+function flexokiThemePreset(
+  palette: string,
+  brightness: Brightness,
+  tokens: Readonly<Record<RequiredTokenKey, string>>,
+): ThemeDefinition {
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(FLEXOKI_SCHEME, palette),
+    scheme: FLEXOKI_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze({ ...tokens }),
+    source: FLEXOKI_SOURCE_METADATA,
+  });
+}
+
+export const FLEXOKI_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  flexokiThemePreset("Light", "light", {
+    bg: "#fffcf0",
+    base: "#f2f0e5",
+    surface: "#e6e4d9",
+    "surface-2": "#dad8ce",
+    text: "#100f0f",
+    "text-muted": "#575653",
+    "on-primary": "#fffcf0",
+    primary: "#1c6c66",
+    focus: "#205ea6",
+    danger: "#942822",
+    warning: "#71320d",
+    success: "#3d4c07",
+    info: "#205ea6",
+    border: "#cecdc3",
+    "border-strong": "#b7b5ac",
+  }),
+  flexokiThemePreset("Dark", "dark", {
+    bg: "#100f0f",
+    base: "#1c1b1a",
+    surface: "#282726",
+    "surface-2": "#343331",
+    text: "#cecdc3",
+    "text-muted": "#9f9d96",
+    "on-primary": "#100f0f",
+    primary: "#3aa99f",
+    focus: "#4385be",
+    danger: "#f89a8a",
+    warning: "#ec8b49",
+    success: "#a0af54",
+    info: "#66a0c8",
+    border: "#403e3c",
+    "border-strong": "#575653",
+  }),
+]);
+
+// ---------------------------------------------------------------------------
 // Theme schema v2: Catppuccin built-in Theme Definition presets (#132).
 // Purely additive: the v1 `BUILTIN_SKINS` palette contract above stays
 // unchanged, and the v2 presets resolve to the same tokens as the adapted v1
@@ -2919,6 +3031,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
   catppuccinThemePreset("Macchiato", "dark", MACCHIATO_COLORS),
   catppuccinThemePreset("Mocha", "dark", MOCHA_COLORS),
   ...ROSE_PINE_THEME_PRESETS,
+  ...FLEXOKI_THEME_PRESETS,
 ]);
 
 // Deduplicated union of the built-in skins, preferring the v2 presets over the

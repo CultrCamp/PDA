@@ -21,6 +21,11 @@ import {
   DERIVED_COLOR_TOKEN_KEYS,
   DERIVED_TOKEN_DEPENDENCIES,
   DERIVED_TOKEN_KEYS,
+  FLEXOKI_LICENSE_NOTICE,
+  FLEXOKI_SCHEME,
+  FLEXOKI_SOURCE_METADATA,
+  FLEXOKI_SOURCE_URL,
+  FLEXOKI_THEME_PRESETS,
   LAYOUT_IDS,
   LEGACY_INPUT_BORDER_ALPHA_HEX,
   LEGACY_PALETTE_TOKEN_MAP,
@@ -3825,10 +3830,12 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
       "Rosé Pine/Dawn",
       "Rosé Pine/Main",
       "Rosé Pine/Moon",
+      "Flexoki/Light",
+      "Flexoki/Dark",
       "Affection/Dark",
     ],
   );
-  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 8);
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 10);
   for (const id of [
     "Catppuccin/Latte",
     "Catppuccin/Frappé",
@@ -3837,6 +3844,8 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
     "Rosé Pine/Dawn",
     "Rosé Pine/Main",
     "Rosé Pine/Moon",
+    "Flexoki/Light",
+    "Flexoki/Dark",
   ]) {
     const entry = ALL_BUILTIN_SKINS.find((skin) => skin.id === id);
     assert.ok(entry, id);
@@ -3931,9 +3940,9 @@ const ROSE_PINE_EXPECTED_TOKENS: Readonly<
 };
 
 // docs/COLOR_SCHEME.md §7.1 text, status, and focus contrast pairs that the
-// built-in Rosé Pine presets must satisfy. border/border-strong/text-subtle
-// are pre-existing Catppuccin-wide gaps tracked in #137.
-const ROSE_PINE_REQUIRED_CONTRAST_PAIRS: ReadonlyArray<{
+// built-in presets must satisfy. border/border-strong/text-subtle are
+// pre-existing Catppuccin-wide gaps tracked in #137.
+const BUILTIN_REQUIRED_CONTRAST_PAIRS: ReadonlyArray<{
   readonly foreground: SemanticTokenKey;
   readonly background: SemanticTokenKey;
   readonly minimum: number;
@@ -4008,8 +4017,12 @@ test("ROSE_PINE_THEME_PRESETS exposes the three frozen Rosé Pine v2 presets wit
   }
 
   // Appended after the four Catppuccin presets so existing order is preserved.
+  const rosePineStart = BUILTIN_THEME_PRESETS.findIndex(
+    (preset) => preset.scheme === ROSE_PINE_SCHEME,
+  );
+  assert.equal(rosePineStart, 4);
   assert.deepEqual(
-    BUILTIN_THEME_PRESETS.slice(-ROSE_PINE_THEME_PRESETS.length),
+    BUILTIN_THEME_PRESETS.slice(rosePineStart, rosePineStart + ROSE_PINE_THEME_PRESETS.length),
     ROSE_PINE_THEME_PRESETS,
   );
 });
@@ -4054,10 +4067,10 @@ test("ROSE_PINE_THEME_PRESETS resolve without theme contrast warnings", () => {
 });
 
 test("ROSE_PINE_THEME_PRESETS satisfy every §7.1 text, status, and focus contrast pair", () => {
-  assert.equal(ROSE_PINE_REQUIRED_CONTRAST_PAIRS.length, 22);
+  assert.equal(BUILTIN_REQUIRED_CONTRAST_PAIRS.length, 22);
   for (const preset of ROSE_PINE_THEME_PRESETS) {
     const resolved = resolveSkinTheme(preset);
-    for (const pair of ROSE_PINE_REQUIRED_CONTRAST_PAIRS) {
+    for (const pair of BUILTIN_REQUIRED_CONTRAST_PAIRS) {
       const ratio = contrastRatio(resolved[pair.foreground], resolved[pair.background]);
       assert.ok(
         ratio >= pair.minimum,
@@ -4098,6 +4111,188 @@ test("Rosé Pine presets resolve through built-in lookups and the theme editor",
   assert.equal(editor.brightness, "light");
   for (const key of REQUIRED_TOKEN_KEYS) {
     assert.equal(editor.tokens[key], ROSE_PINE_EXPECTED_TOKENS.Dawn[key], key);
+  }
+  assert.deepEqual(editor.overrides, {});
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Flexoki built-in Theme Definition presets (#134)
+// ---------------------------------------------------------------------------
+
+const FLEXOKI_EXPECTED_TOKENS: Readonly<
+  Record<"Light" | "Dark", Readonly<Record<RequiredTokenKey, string>>>
+> = {
+  Light: {
+    bg: "#fffcf0",
+    base: "#f2f0e5",
+    surface: "#e6e4d9",
+    "surface-2": "#dad8ce",
+    text: "#100f0f",
+    "text-muted": "#575653",
+    "on-primary": "#fffcf0",
+    primary: "#1c6c66",
+    focus: "#205ea6",
+    danger: "#942822",
+    warning: "#71320d",
+    success: "#3d4c07",
+    info: "#205ea6",
+    border: "#cecdc3",
+    "border-strong": "#b7b5ac",
+  },
+  Dark: {
+    bg: "#100f0f",
+    base: "#1c1b1a",
+    surface: "#282726",
+    "surface-2": "#343331",
+    text: "#cecdc3",
+    "text-muted": "#9f9d96",
+    "on-primary": "#100f0f",
+    primary: "#3aa99f",
+    focus: "#4385be",
+    danger: "#f89a8a",
+    warning: "#ec8b49",
+    success: "#a0af54",
+    info: "#66a0c8",
+    border: "#403e3c",
+    "border-strong": "#575653",
+  },
+};
+
+test("FLEXOKI_THEME_PRESETS exposes the two frozen Flexoki v2 presets with provenance", () => {
+  assert.equal(FLEXOKI_SCHEME, "Flexoki");
+  assert.equal(FLEXOKI_SOURCE_URL, "https://stephango.com/flexoki");
+  assert.ok(FLEXOKI_LICENSE_NOTICE.includes(FLEXOKI_SOURCE_URL));
+  assert.ok(FLEXOKI_LICENSE_NOTICE.includes("MIT License"));
+  assert.ok(FLEXOKI_LICENSE_NOTICE.includes("Copyright (c) 2023 Steph Ango"));
+  assert.deepEqual(FLEXOKI_SOURCE_METADATA, {
+    scheme: "Flexoki",
+    license: "MIT",
+    attribution: "Copyright (c) 2023 Steph Ango",
+  });
+  assert.equal(Object.isFrozen(FLEXOKI_SOURCE_METADATA), true);
+
+  assert.equal(Object.isFrozen(FLEXOKI_THEME_PRESETS), true);
+  assert.deepEqual(
+    FLEXOKI_THEME_PRESETS.map((preset) => preset.id),
+    ["Flexoki/Light", "Flexoki/Dark"],
+  );
+  assert.deepEqual(
+    FLEXOKI_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    [
+      ["Light", "light"],
+      ["Dark", "dark"],
+    ],
+  );
+
+  for (const preset of FLEXOKI_THEME_PRESETS) {
+    assert.equal(Object.isFrozen(preset), true, preset.id);
+    assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
+    assert.equal(preset.scheme, FLEXOKI_SCHEME, preset.id);
+    assert.equal(preset.id, `${preset.scheme}/${preset.palette}`, preset.id);
+    assert.equal(Object.isFrozen(preset.tokens), true, preset.id);
+    assert.deepEqual(Object.keys(preset.tokens), [...REQUIRED_TOKEN_KEYS], preset.id);
+    assert.deepEqual(
+      preset.tokens,
+      FLEXOKI_EXPECTED_TOKENS[preset.palette as keyof typeof FLEXOKI_EXPECTED_TOKENS],
+      preset.id,
+    );
+    assert.deepEqual(preset.source, FLEXOKI_SOURCE_METADATA, preset.id);
+    // Direct 15-token mapping, so no Catppuccin legacy input-border override.
+    assert.equal(preset.overrides, undefined, preset.id);
+    assert.equal(Object.hasOwn(preset, "overrides"), false, preset.id);
+  }
+
+  // Appended after the Catppuccin and Rosé Pine presets so existing order is preserved.
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.slice(-FLEXOKI_THEME_PRESETS.length),
+    FLEXOKI_THEME_PRESETS,
+  );
+});
+
+test("every FLEXOKI_THEME_PRESET passes parseThemeDefinition round-trip", () => {
+  for (const preset of FLEXOKI_THEME_PRESETS) {
+    const result = parseThemeDefinition(preset, { allowReservedScheme: true });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    assert.deepEqual(result.theme, preset, preset.id);
+    assert.equal(
+      serializeThemeDefinition(result.theme),
+      serializeThemeDefinition(preset),
+      preset.id,
+    );
+  }
+});
+
+test("FLEXOKI_THEME_PRESETS resolve to all 41 tokens", () => {
+  for (const preset of FLEXOKI_THEME_PRESETS) {
+    const resolution = resolveThemeTokens(preset);
+    assert.equal(resolution.ok, true, preset.id);
+    if (!resolution.ok) continue;
+    const resolved = resolution.theme;
+    assert.equal(Object.keys(resolved).length, 41, preset.id);
+    assert.deepEqual(Object.keys(resolved), [...SEMANTIC_TOKEN_KEYS], preset.id);
+    assert.deepEqual(resolveSkinTheme(preset), resolved, preset.id);
+    for (const token of SEMANTIC_TOKEN_KEYS) {
+      assert.equal(typeof resolved[token], "string", `${preset.id}: ${token}`);
+      assert.ok(resolved[token].length > 0, `${preset.id}: ${token}`);
+    }
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(resolved[key], preset.tokens[key], `${preset.id}: ${key}`);
+    }
+  }
+});
+
+test("FLEXOKI_THEME_PRESETS resolve without theme contrast warnings", () => {
+  for (const preset of FLEXOKI_THEME_PRESETS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+  }
+});
+
+test("FLEXOKI_THEME_PRESETS satisfy every §7.1 text, status, and focus contrast pair", () => {
+  assert.equal(BUILTIN_REQUIRED_CONTRAST_PAIRS.length, 22);
+  for (const preset of FLEXOKI_THEME_PRESETS) {
+    const resolved = resolveSkinTheme(preset);
+    for (const pair of BUILTIN_REQUIRED_CONTRAST_PAIRS) {
+      const ratio = contrastRatio(resolved[pair.foreground], resolved[pair.background]);
+      assert.ok(
+        ratio >= pair.minimum,
+        `${preset.id}: ${pair.foreground}/${pair.background} contrast ${ratio.toFixed(2)}:1 is below ${pair.minimum}:1`,
+      );
+    }
+  }
+});
+
+test("Flexoki is reserved for built-in presets and rejected for custom themes", () => {
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Flexoki"), true);
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "Flexoki", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "flexoki", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  const result = validateCustomSkin(customInput({ scheme: "Flexoki" }), BUILTIN_SKINS);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.errors.scheme ?? "", /내장 스킴 이름/);
+});
+
+test("Flexoki presets resolve through built-in lookups and the theme editor", () => {
+  const dark = getSkinForId("Flexoki/Dark");
+  assert.equal(dark.id, "Flexoki/Dark");
+  assert.equal(isLegacyColorSkin(dark), false);
+  assert.equal((dark as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(Object.isFrozen(dark), true);
+  assert.equal(dark.brightness, "dark");
+
+  const editor = themeEditorInputFromBuiltin("Flexoki/Light");
+  assert.ok(editor);
+  if (!editor) return;
+  assert.equal(editor.scheme, "");
+  assert.equal(editor.palette, "");
+  assert.equal(editor.brightness, "light");
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(editor.tokens[key], FLEXOKI_EXPECTED_TOKENS.Light[key], key);
   }
   assert.deepEqual(editor.overrides, {});
 });
