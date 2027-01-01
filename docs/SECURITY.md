@@ -118,6 +118,8 @@ user input -> orchestrator proposal -> canonicalize+schema validation
 ## 5. 민감 데이터 및 보존
 TLS, PG/SQLite 및 백업 encryption at rest. 검증된 AEAD/KMS/lib 사용, envelope encryption으로 record/data-domain key와 별도의 마스터 키/버전. 비밀은 secret manager 또는 암호화 저장소/마운트; 키를 DB/백업과 동일 위치에 평문으로 두지 않음. 키 회전/복구 리허설. 저장소 hardening(파일 권한·volume·디스크 암호화) 권장.
 기억·대화 원문은 암호화 저장; PG 전문 검색/벡터를 위해 필요한 파생 토큰·벡터는 원문 AEAD와 별개로 DB 권한 분리·디스크 암호화·최소화. 임베딩도 민감하며 평문과 동일하게 접근 제한. 완전한 필드 암호화와 서버-side FTS의 양립 불가를 은폐하지 않음. 조회 시 scope 필터가 반드시 선행. 임시 모드는 비영속 working memory, TTL short-lived ephemeral handling; 평문 로그/cache/index 없음. 외부 API 송신 데이터의 최소화 및 계약/보존 정책 고지. 외부 쪽 삭제 보장은 제공자가 지원하는 범위. 번들 일정 MCP의 로컬 JSON 저장소(`server.mcp_schedule_data_dir`)는 개인 일정 원문을 애플리케이션 암호화 없이 저장하므로 파일·디렉터리 권한, 볼륨 암호화, 백업 접근 통제를 적용한다.
+파일 저장소(`file_storage`)의 `s3_compatible` 자격 증명(`access_key_id`·`secret_access_key`)은 설치 YAML에만 저장하고 API 응답·화면·오류·로그에 다시 노출하지 않으며 오류 메시지와 로그에서 비밀값·서명 URL을 제거한다. 프로바이더는 `adapter_type`과 비밀이 아닌 위치 설정으로 계산한 비밀값을 포함하지 않는 저장소 식별자(backend fingerprint)를 제공해 Blob의 저장소 일치 여부를 검증한다. S3 호환 endpoint는 사용자가 입력한 주소를 별도 허용 설정 없이 무조건 신뢰하되 HTTPS endpoint는 유효한 인증서 검증을 필수로 하며 만료·호스트 불일치·신뢰 체인 오류를 거부하고 TLS 검증을 끄는 설정을 두지 않는다.
+
 원문 TTL, 기억 별도 제거, cache/vector/document index/outbox 삭제 전파. 백업은 정해진 보존 기간과 접근 통제, 삭제 tombstone을 복구 후 재적용; 즉각적인 모든 백업 사본 삭제를 자동 보장한다고 주장 금지. 로컬 emergency snapshot 포함. 원문 보존 기간은 설치/설정에서 결정.
 
 공유 사용자 정보/선호·업무·지식과 캐릭터별 경험/관계/감정/자기 기억을 구분하여 검색 후보 생성 전 필터링한다. 대화·일화의 다른 캐릭터 자동 조회는 기본 차단하고 공유 fact의 provenance가 원문 접근권을 우회하지 못하게 한다. 모델 업데이트/캐릭터 전환으로 기존 데이터를 삭제·덮어쓰지 않는다. 설정 복제에 경험을 포함하지 않는다.

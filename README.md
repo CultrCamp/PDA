@@ -229,12 +229,30 @@ MCP clients and servers speak MCP 2026-07-28 and fall back automatically to the 
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 
-The optional `file_storage` section selects the single server-wide persistent file store (`FileStorageProvider`). Only the fields of the selected `adapter_type` are accepted. A YAML without `file_storage` runs with `system_file_io` and the default root; `schema_version` stays `1`, and the next YAML save records the defaults explicitly. Only `system_file_io` is currently supported: `s3_compatible` will be added in follow-up issue #421, and setting it now fails validation with `invalid_config` (exit code 2).
+The optional `file_storage` section selects the single server-wide persistent file store (`FileStorageProvider`). Only the fields of the selected `adapter_type` are accepted; fields of the other adapter are rejected. A YAML without `file_storage` runs with `system_file_io` and the default root; `schema_version` stays `1`, and the next YAML save records the defaults explicitly. Supported `adapter_type` values are `system_file_io` and `s3_compatible`. The bootstrap step 1 setup UI currently enters only the `system_file_io` root; the S3-compatible UI is added in follow-up issue #422.
+
+`system_file_io` fields:
 
 | Field | Default | Required | Description |
 | --- | --- | --- | --- |
-| `adapter_type` | `system_file_io` | No | Only `system_file_io` is accepted by the current schema |
-| `root_dir` | `./deploy/.smoke-secrets/files` | No | `system_file_io` root directory; relative paths resolve from the server working directory |
+| `adapter_type` | `system_file_io` | No | `system_file_io` or `s3_compatible` |
+| `root_dir` | `./deploy/.smoke-secrets/files` | No | Root directory; relative paths resolve from the server working directory |
+
+`s3_compatible` fields:
+
+| Field | Default | Required | Description |
+| --- | --- | --- | --- |
+| `endpoint` | — | Yes | HTTP/HTTPS endpoint URL. Only scheme, host, and port are validated; userinfo, query, and fragment are rejected, and the path must be empty or `/` |
+| `region` | `us-east-1` | No | S3 region (`A-Z`, `a-z`, `0-9`, `-`) |
+| `bucket` | — | Yes | Bucket name |
+| `prefix` | `pda` | No | Prefix prepended to every object key; leading/trailing `/` are stripped, and an empty value means no prefix |
+| `access_key_id` | — | Yes | Access key ID |
+| `secret_access_key` | — | Yes | Secret access key; stored only in the install YAML and never returned, displayed, or logged again |
+| `path_style` | `false` | No | `false` uses virtual-hosted-style (`https://<bucket>.<host>/<key>`); `true` uses path-style (`<endpoint>/<bucket>/<key>`) |
+| `timeout_seconds` | `30` | No | Request timeout in seconds (positive) |
+| `connect_timeout_seconds` | `5` | No | Connection timeout in seconds (positive) |
+
+The S3-compatible `endpoint` is trusted as entered without an allowlist or `allow_private_network` setting: loopback, private, link-local, and plain HTTP endpoints are all accepted. HTTPS endpoints require a valid certificate; expired certificates, hostname mismatches, and untrusted chains are rejected, and there is no option to disable TLS certificate verification.
 
 ### `server.logging` settings
 

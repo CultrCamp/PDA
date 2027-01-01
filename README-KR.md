@@ -275,12 +275,30 @@ MCP 클라이언트와 서버는 MCP 2026-07-28 표준을 사용하고, 레거�
 
 선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
 
-선택적 `file_storage` 섹션은 서버 전체에 하나만 두는 영속 파일 저장소(`FileStorageProvider`)를 정합니다. 선택한 `adapter_type`의 필드만 허용합니다. `file_storage`가 없는 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. 현재는 `system_file_io`만 지원합니다. `s3_compatible`은 후속 이슈 #421에서 추가될 예정이며, 지금 설정하면 `invalid_config`(종료 코드 2)로 검증에 실패합니다.
+선택적 `file_storage` 섹션은 서버 전체에 하나만 두는 영속 파일 저장소(`FileStorageProvider`)를 정합니다. 선택한 `adapter_type`의 필드만 허용하고 다른 어댑터의 필드는 거부합니다. `file_storage`가 없는 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. 지원하는 `adapter_type`은 `system_file_io`와 `s3_compatible`입니다. 초기 설정 1단계 bootstrap 화면은 현재 `system_file_io` 루트만 입력하며, S3 호환 입력 UI는 후속 이슈 #422에서 추가됩니다.
+
+`system_file_io` 필드:
 
 | 필드 | 기본값 | 필수 | 설명 |
 | --- | --- | --- | --- |
-| `adapter_type` | `system_file_io` | 아니오 | 현재 스키마에서 허용하는 값은 `system_file_io`뿐입니다 |
-| `root_dir` | `./deploy/.smoke-secrets/files` | 아니오 | `system_file_io` 루트 디렉터리. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다 |
+| `adapter_type` | `system_file_io` | 아니오 | `system_file_io` 또는 `s3_compatible` |
+| `root_dir` | `./deploy/.smoke-secrets/files` | 아니오 | 루트 디렉터리. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다 |
+
+`s3_compatible` 필드:
+
+| 필드 | 기본값 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `endpoint` | — | 예 | HTTP/HTTPS endpoint URL. 스킴·호스트·포트만 검증하고 사용자 정보·쿼리·프래그먼트는 거부하며 path는 비어 있거나 `/`만 허용합니다 |
+| `region` | `us-east-1` | 아니오 | S3 리전(`A-Z`, `a-z`, `0-9`, `-`) |
+| `bucket` | — | 예 | 버킷 이름 |
+| `prefix` | `pda` | 아니오 | 모든 객체 키 앞에 붙는 접두사. 앞뒤 `/`는 제거하며 빈 값이면 접두사 없음 |
+| `access_key_id` | — | 예 | 액세스 키 ID |
+| `secret_access_key` | — | 예 | 시크릿 액세스 키. 설치 YAML에만 저장하고 API·화면·로그에 다시 노출하지 않습니다 |
+| `path_style` | `false` | 아니오 | `false`는 virtual-hosted-style(`https://<bucket>.<host>/<key>`), `true`는 path-style(`<endpoint>/<bucket>/<key>`) |
+| `timeout_seconds` | `30` | 아니오 | 요청 타임아웃(초, 양수) |
+| `connect_timeout_seconds` | `5` | 아니오 | 연결 타임아웃(초, 양수) |
+
+S3 호환 `endpoint`는 별도 allowlist나 `allow_private_network` 설정 없이 입력한 주소를 무조건 신뢰합니다. loopback·사설·링크 로컬 주소와 HTTP 주소도 그대로 사용합니다. HTTPS endpoint는 유효한 인증서가 필요하며 만료된 인증서·호스트 불일치·신뢰할 수 없는 체인을 거부하고 TLS 인증서 검증을 끄는 설정은 없습니다.
 
 키 링, VAPID, 프로바이더 키 파일은 첫 시작 시 `0600` 권한으로 생성되며 git에서 제외됩니다. 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
 

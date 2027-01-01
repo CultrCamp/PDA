@@ -13,6 +13,8 @@ from pydantic import (
     field_validator,
 )
 
+from pda_file_storage.s3_config import S3CompatibleConfig
+
 DEFAULT_ROOT_DIR = "./deploy/.smoke-secrets/files"
 
 
@@ -35,7 +37,10 @@ class SystemFileIOConfig(BaseModel):
         return value
 
 
-FileStorageConfig = Annotated[SystemFileIOConfig, Field(discriminator="adapter_type")]
+FileStorageConfig = Annotated[
+    SystemFileIOConfig | S3CompatibleConfig,
+    Field(discriminator="adapter_type"),
+]
 
 
 def default_file_storage_config() -> SystemFileIOConfig:
