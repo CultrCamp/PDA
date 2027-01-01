@@ -57,6 +57,15 @@ export type ServerConnectionInput = {
   redis: RedisConnectionInput | null;
 };
 
+export type FileStorageInput = {
+  adapter_type: "system_file_io";
+  root_dir: string;
+};
+
+export type BootstrapConnectionInput = ServerConnectionInput & {
+  file_storage: FileStorageInput;
+};
+
 export type ServerValidation = { valid: boolean; errors: SetupFieldError[] };
 
 export type BootstrapStatus = {
@@ -67,6 +76,7 @@ export type BootstrapStatus = {
     origin: string;
     timezone: string;
     auth_mode: "enforce" | "disabled";
+    file_storage: FileStorageInput;
   };
 };
 
@@ -150,7 +160,7 @@ export async function readBootstrapStatus(): Promise<BootstrapStatus | null> {
 
 export function validateBootstrapConnection(
   token: string,
-  input: ServerConnectionInput,
+  input: BootstrapConnectionInput,
 ): Promise<ServerValidation> {
   return bootstrapFetch<ServerValidation>("/validate", token, {
     method: "POST",
@@ -160,7 +170,7 @@ export function validateBootstrapConnection(
 
 export function completeBootstrapConnection(
   token: string,
-  input: ServerConnectionInput,
+  input: BootstrapConnectionInput,
 ): Promise<BootstrapComplete> {
   return bootstrapFetch<BootstrapComplete>("/complete", token, {
     method: "POST",

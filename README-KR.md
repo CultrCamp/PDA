@@ -63,7 +63,7 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### API 서버 실행
 
-서버는 버전이 있는 설치용 YAML(기본 `deploy/config.yaml`)에서 설정을 읽습니다. 다른 파일은 `--config <경로>` 인자 또는 `PDA_CONFIG_FILE` 환경변수로 지정합니다. 서비스가 읽는 환경변수는 이 설정 파일 위치 하나뿐이며 `.env` 파일이나 다른 환경변수 override는 적용하지 않습니다. YAML이 없으면 서버는 초기 설정 모드로 기동해 `/setup`에서 Setup Token과 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대를 입력받고 설치용 YAML을 저장한 뒤 자동으로 다시 시작합니다. YAML이 있으면 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 소유자가 등록되지 않았으면 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하며 파일로 저장하지 않습니다. PostgreSQL·Redis 연결은 host/port/database/username/password 등 개별 필드로 입력·기록하며 DSN/URL 문자열은 사용하지 않습니다. `server.postgres_host`, `server.postgres_database`, `server.postgres_username`은 YAML에 필수이며 `server.origin`은 canonical HTTPS origin이어야 합니다. 초기 설정 화면은 기본 origin 기준 `https://localhost:9444/setup`입니다.
+서버는 버전이 있는 설치용 YAML(기본 `deploy/config.yaml`)에서 설정을 읽습니다. 다른 파일은 `--config <경로>` 인자 또는 `PDA_CONFIG_FILE` 환경변수로 지정합니다. 서비스가 읽는 환경변수는 이 설정 파일 위치 하나뿐이며 `.env` 파일이나 다른 환경변수 override는 적용하지 않습니다. YAML이 없으면 서버는 초기 설정 모드로 기동해 `/setup`에서 Setup Token과 PostgreSQL·Redis 연결(개별 필드), 서버 주소, 시간대, 파일 저장소(`file_storage`, `system_file_io` 루트)를 입력받고 설치용 YAML을 저장한 뒤 자동으로 다시 시작합니다. YAML이 있으면 첫 시작 시 로컬 TLS 인증서와 키 링을 생성하고 대기 중인 마이그레이션을 적용합니다. 소유자가 등록되지 않았으면 일회용 Setup Token을 표준 출력(STDOUT)에 `setup_token=<token>`으로 출력하며 파일로 저장하지 않습니다. PostgreSQL·Redis 연결은 host/port/database/username/password 등 개별 필드로 입력·기록하며 DSN/URL 문자열은 사용하지 않습니다. `server.postgres_host`, `server.postgres_database`, `server.postgres_username`은 YAML에 필수이며 `server.origin`은 canonical HTTPS origin이어야 합니다. 초기 설정 화면은 기본 origin 기준 `https://localhost:9444/setup`입니다.
 
 ```bash
 uv run --locked python -m pda_api.server --config deploy/config.yaml
@@ -120,7 +120,7 @@ docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m
 
 ## 설정
 
-서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 버전이 있는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 설정 파일 경로는 `--config <경로>` CLI 인자, `PDA_CONFIG_FILE` 환경변수, 기본값 `deploy/config.yaml` 순서로 결정됩니다. `PDA_CONFIG_FILE`은 서비스가 읽는 유일한 환경변수이며 `.env` 파일 로딩이나 로깅·기타 설정용 런타임 환경변수는 없습니다. 따라서 YAML이 단일 설정 출처입니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
+서버는 `packages/persistence/src/pda_persistence/install_config.py`가 검증하는 버전이 있는 설치용 YAML(`schema_version: 1`)을 읽습니다. `deploy/config.yaml`에는 연결 비밀번호와 Provider API 키가 들어가므로 git에서 제외됩니다. 설정 파일 경로는 `--config <경로>` CLI 인자, `PDA_CONFIG_FILE` 환경변수, 기본값 `deploy/config.yaml` 순서로 결정됩니다. `PDA_CONFIG_FILE`은 서비스가 읽는 유일한 환경변수이며 `.env` 파일 로딩이나 로깅·기타 설정용 런타임 환경변수는 없습니다. 따라서 YAML이 단일 설정 출처입니다. 최초 설치 시에는 YAML 없이 서버를 시작해 `/setup` 화면에서 서버 연결 정보와 파일 저장소(`file_storage`, `system_file_io` 루트)를 입력하면 서버가 이 파일을 생성합니다. 이어서 소유자 등록과 Provider 설정을 마치면 같은 경로의 YAML을 Provider 설정과 함께 갱신합니다. 기동·오류 코드·전환·롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)를 따릅니다.
 
 ### 최초 기동 부트스트랩과 로깅
 

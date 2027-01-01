@@ -1,4 +1,10 @@
-import type { SetupFieldError, ServerConnectionInput, SetupStatus } from "./setupApi";
+import type {
+  BootstrapStatus,
+  FileStorageInput,
+  ServerConnectionInput,
+  SetupFieldError,
+  SetupStatus,
+} from "./setupApi";
 import { TimezoneSelect } from "./TimezoneSelect";
 
 export type ServerConnectionDraft = {
@@ -89,6 +95,80 @@ export function draftToInput(draft: ServerConnectionDraft): ServerConnectionInpu
         }
       : null,
   };
+}
+
+export type FileStorageDraft = {
+  adapterType: "system_file_io";
+  rootDir: string;
+};
+
+export function fileStorageDraftFromStatus(
+  defaults: BootstrapStatus["defaults"],
+): FileStorageDraft {
+  return {
+    adapterType: defaults.file_storage.adapter_type,
+    rootDir: defaults.file_storage.root_dir,
+  };
+}
+
+export function fileStorageDraftToInput(draft: FileStorageDraft): FileStorageInput {
+  return {
+    adapter_type: draft.adapterType,
+    root_dir: draft.rootDir,
+  };
+}
+
+type FileStorageFieldsProps = {
+  draft: FileStorageDraft;
+  errors: Record<string, SetupFieldError>;
+  onChange: (next: FileStorageDraft) => void;
+};
+
+export function FileStorageFields({
+  draft,
+  errors,
+  onChange,
+}: FileStorageFieldsProps) {
+  const rootError = errors["file_storage.root_dir"];
+  return (
+    <fieldset>
+      <legend>파일 저장소</legend>
+      {errors["file_storage"] && (
+        <p className="notice" role="alert">
+          {errors["file_storage"].message}
+        </p>
+      )}
+      {errors["file_storage.adapter_type"] && (
+        <p className="notice" role="alert">
+          {errors["file_storage.adapter_type"].message}
+        </p>
+      )}
+      <div className="provider-form-row">
+        <label htmlFor="connection-file-storage-root">저장 경로</label>
+        <input
+          id="connection-file-storage-root"
+          type="text"
+          value={draft.rootDir}
+          onChange={(event) =>
+            onChange({ ...draft, rootDir: event.target.value })
+          }
+          aria-invalid={rootError ? true : undefined}
+          aria-describedby={
+            rootError ? "connection-file-storage-root-error" : undefined
+          }
+        />
+        {rootError && (
+          <p
+            id="connection-file-storage-root-error"
+            className="notice"
+            role="alert"
+          >
+            {rootError.message}
+          </p>
+        )}
+      </div>
+    </fieldset>
+  );
 }
 
 type Props = {

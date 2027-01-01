@@ -3,9 +3,15 @@ import type { FormEvent } from "react";
 import {
   draftToInput,
   emptyConnectionDraft,
+  FileStorageFields,
+  fileStorageDraftFromStatus,
+  fileStorageDraftToInput,
   ServerConnectionFields,
 } from "./ServerConnectionFields";
-import type { ServerConnectionDraft } from "./ServerConnectionFields";
+import type {
+  FileStorageDraft,
+  ServerConnectionDraft,
+} from "./ServerConnectionFields";
 import {
   completeBootstrapConnection,
   SetupRequestError,
@@ -28,6 +34,9 @@ export function BootstrapSetup({ status, onRestart }: Props) {
       resolveInitialTimezone(status.defaults.timezone),
     ),
   );
+  const [fileStorage, setFileStorage] = useState<FileStorageDraft>(() =>
+    fileStorageDraftFromStatus(status.defaults),
+  );
   const [fieldErrors, setFieldErrors] = useState<Record<string, SetupFieldError>>({});
   const [serverValid, setServerValid] = useState(false);
   const [message, setMessage] = useState("");
@@ -47,6 +56,18 @@ export function BootstrapSetup({ status, onRestart }: Props) {
     resetValidation();
   }
 
+  function handleFileStorageChange(next: FileStorageDraft) {
+    setFileStorage(next);
+    resetValidation();
+  }
+
+  function bootstrapInput() {
+    return {
+      ...draftToInput(draft),
+      file_storage: fileStorageDraftToInput(fileStorage),
+    };
+  }
+
   async function handleValidate(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -54,7 +75,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
     setMessage("");
     setFieldErrors({});
     try {
-      const result = await validateBootstrapConnection(token, draftToInput(draft));
+      const result = await validateBootstrapConnection(token, bootstrapInput());
       if (result.valid) {
         setServerValid(true);
         setMessage("서버 연결 정보를 확인했습니다.");
@@ -82,7 +103,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
     setError("");
     setMessage("");
     try {
-      await completeBootstrapConnection(token, draftToInput(draft));
+      await completeBootstrapConnection(token, bootstrapInput());
       setRestarting(true);
       setMessage("서버 설정을 저장했습니다. 서버를 다시 시작하는 중입니다.");
       const deadline = Date.now() + 30000;
@@ -174,6 +195,11 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           draft={draft}
           errors={fieldErrors}
           onChange={handleDraftChange}
+        />
+        <FileStorageFields
+          draft={fileStorage}
+          errors={fieldErrors}
+          onChange={handleFileStorageChange}
         />
         <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
           서버 연결 확인

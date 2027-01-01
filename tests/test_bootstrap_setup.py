@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from connection_fields import postgres_input, redis_input
 from pda_api import bootstrap_setup
+from pda_api import server as server_module
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.server import ROOT, create_server_app
 from pda_api.setup_token import (
@@ -21,6 +22,13 @@ from pda_api.setup_token import (
     hash_setup_token,
     verify_setup_token,
 )
+from pda_file_storage import (
+    DEFAULT_ROOT_DIR,
+    FileStorageError,
+    FileStorageErrorCode,
+    SystemFileIOProvider,
+)
+from pda_logging import shutdown_logging
 from pda_persistence.install_config import load_install_config
 from test_auth import Authenticator
 from test_auth import post as post_webauthn
@@ -33,6 +41,11 @@ SECRET = "sk-bootstrap-provider-secret-never-exposed"
 SETUP_TOKEN_EXPIRED_MESSAGE = (
     "Setup Token이 만료되었습니다. 서버를 다시 시작해 새 Setup Token을 발급받아 주세요."
 )
+FILE_STORAGE_CONFIG_MESSAGE = "파일 저장소 설정을 확인해 주세요."
+FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE = "파일 저장소 경로에 쓸 수 없습니다."
+FILE_STORAGE_ACCESS_DENIED_MESSAGE = "파일 저장소 경로에 접근할 수 없습니다."
+FILE_STORAGE_TIMEOUT_MESSAGE = "파일 저장소 확인 시간이 초과되었습니다."
+FILE_STORAGE_UNREACHABLE_MESSAGE = "파일 저장소에 연결할 수 없습니다."
 
 
 class _FakeTime:
@@ -65,12 +78,18 @@ def _app(
     return app, config_path, _read_setup_token(capsys)
 
 
-def _input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
+def _input(
+    tmp_path: Path, postgres_dsn: str, redis_url: str | None
+) -> dict[str, object]:
     return {
         "origin": ORIGIN,
         "timezone": "Asia/Seoul",
         "postgres": postgres_input(postgres_dsn),
         "redis": redis_input(redis_url),
+        "file_storage": {
+            "adapter_type": "system_file_io",
+            "root_dir": str(tmp_path / "files"),
+        },
     }
 
 
@@ -121,7 +140,7 @@ def test_bootstrap_token_expiry_rejects_validate_and_complete(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys, token_ttl_seconds=0)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     headers = {"X-Setup-Token": token}
     with TestClient(app, base_url="https://localhost:9444") as client:
         validated = client.post(
@@ -186,7 +205,7 @@ def test_bootstrap_token_ttl_uses_monotonic_clock_not_wall_clock(
     clock = _FakeTime()
     monkeypatch.setattr(bootstrap_setup, "time", clock)
     app, config_path, token = _app(tmp_path, capsys, token_ttl_seconds=60)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     headers = {"X-Setup-Token": token}
     with TestClient(app, base_url="https://localhost:9444") as client:
         clock.wall_value += 10_000
@@ -237,7 +256,7 @@ def test_bootstrap_complete_is_atomic_one_time(
 
     monkeypatch.setattr(bootstrap_setup, "validate_server_connection", slow_validate)
     monkeypatch.setattr(bootstrap_setup, "write_install_config", counting_write)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     headers = {"X-Setup-Token": token}
     with (
         TestClient(app, base_url="https://localhost:9444") as client,
@@ -278,7 +297,7 @@ def test_bootstrap_token_cannot_be_replayed_after_completion(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     headers = {"X-Setup-Token": token}
     with TestClient(app, base_url="https://localhost:9444") as client:
         completed = client.post(
@@ -312,7 +331,7 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
     app, config_path, token = _app(tmp_path, capsys)
     assert len(token) >= 40
     assert not (tmp_path / "setup-token.txt").exists()
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     with (
         caplog.at_level(logging.DEBUG),
         TestClient(app, base_url="https://localhost:9444") as client,
@@ -327,6 +346,10 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
             "origin": "https://localhost:9444",
             "timezone": "Asia/Seoul",
             "auth_mode": "enforce",
+            "file_storage": {
+                "adapter_type": "system_file_io",
+                "root_dir": DEFAULT_ROOT_DIR,
+            },
         }
         assert payload["token_expired"] is False
         assert payload["token_guidance"] is None
@@ -360,6 +383,10 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
                     "port": 0,
                     "database": -1,
                 },
+                "file_storage": {
+                    "adapter_type": "system_file_io",
+                    "root_dir": str(tmp_path / "files"),
+                },
             },
         )
         assert invalid.status_code == 200
@@ -386,6 +413,10 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
                 "timezone": "Asia/Seoul",
                 "postgres_dsn": "postgresql://user:secret@db.example.test/app",
                 "redis_url": "redis://redis.example.test:6379/0",
+                "file_storage": {
+                    "adapter_type": "system_file_io",
+                    "root_dir": str(tmp_path / "files"),
+                },
             },
         )
         assert dsn_rejected.status_code == 422
@@ -394,7 +425,7 @@ def test_bootstrap_setup_prints_token_to_stdout_and_validates_connection(
         unreachable = client.post(
             "/api/v1/setup/bootstrap/validate",
             headers={"X-Setup-Token": token},
-            json=_input("postgresql://user:secret@127.0.0.1:1/app", None),
+            json=_input(tmp_path, "postgresql://user:secret@127.0.0.1:1/app", None),
         )
         assert unreachable.status_code == 200
         assert unreachable.json()["valid"] is False
@@ -424,7 +455,7 @@ def test_bootstrap_rejects_invalid_timezone_with_invalid_timezone_field(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     body["timezone"] = bad_timezone
     with TestClient(app, base_url="https://localhost:9444") as client:
         validated = client.post(
@@ -463,7 +494,7 @@ def test_bootstrap_complete_trims_timezone_and_preserves_alias(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     body["timezone"] = submitted
     with TestClient(app, base_url="https://localhost:9444") as client:
         completed = client.post(
@@ -486,7 +517,7 @@ def test_bootstrap_complete_writes_install_yaml_without_secrets(
     app, config_path, token = _app(
         tmp_path, capsys, on_saved=lambda: saved.append(True)
     )
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     with (
         caplog.at_level(logging.DEBUG),
         TestClient(app, base_url="https://localhost:9444") as client,
@@ -498,7 +529,7 @@ def test_bootstrap_complete_writes_install_yaml_without_secrets(
         unreachable = client.post(
             "/api/v1/setup/bootstrap/complete",
             headers={"X-Setup-Token": token},
-            json=_input("postgresql://user:secret@127.0.0.1:1/app", None),
+            json=_input(tmp_path, "postgresql://user:secret@127.0.0.1:1/app", None),
         )
         assert unreachable.status_code == 422
         assert unreachable.json()["code"] == "invalid_server_config"
@@ -560,11 +591,14 @@ def test_bootstrap_complete_write_failure_cleans_up_and_retries(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     with TestClient(app, base_url="https://localhost:9444") as client:
+        real_replace = os.replace
 
-        def fail_replace(_source, _target):
-            raise OSError("disk full")
+        def fail_replace(source: Path, target: Path) -> None:
+            if Path(target) == config_path:
+                raise OSError("disk full")
+            real_replace(source, target)
 
         monkeypatch.setattr(os, "replace", fail_replace)
         failed = client.post(
@@ -596,7 +630,7 @@ def test_bootstrap_flow_boots_full_server_and_completes_without_resending_server
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     with TestClient(app, base_url="https://localhost:9444") as client:
         completed = client.post(
             "/api/v1/setup/bootstrap/complete",
@@ -677,7 +711,7 @@ def test_bootstrap_timezone_is_shown_in_setup_and_persists_after_restart(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     app, config_path, token = _app(tmp_path, capsys)
-    body = _input(postgres_dsn, fake_redis_url)
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
     body["timezone"] = "America/New_York"
     with TestClient(app, base_url="https://localhost:9444") as client:
         completed = client.post(
@@ -751,3 +785,322 @@ def test_bootstrap_timezone_is_shown_in_setup_and_persists_after_restart(
         status = client.get("/api/v1/setup/status")
         assert status.status_code == 200
         assert status.json()["server"]["timezone"] == "America/New_York"
+
+
+def test_bootstrap_status_defaults_include_default_file_storage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app, _, _ = _app(tmp_path, capsys)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        response = client.get("/api/v1/setup/bootstrap/status")
+    assert response.status_code == 200
+    assert response.json()["defaults"]["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": DEFAULT_ROOT_DIR,
+    }
+
+
+def test_bootstrap_validate_accepts_custom_file_storage_root_and_probes(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    root = tmp_path / "custom-files"
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
+    body["file_storage"] = {"adapter_type": "system_file_io", "root_dir": str(root)}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        response = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+    assert response.status_code == 200
+    assert response.json() == {"valid": True, "errors": []}
+    assert root.is_dir()
+    assert [path for path in root.rglob("*") if path.is_file()] == []
+    probe_dir = root / "_probe"
+    assert not probe_dir.exists() or list(probe_dir.iterdir()) == []
+    assert not config_path.exists()
+
+
+def test_bootstrap_validate_rejects_invalid_file_storage_without_echo(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    unused_root = tmp_path / "unused-root"
+    secret = "sk-file-storage-secret-never-echoed"
+    cases: list[tuple[dict[str, object], str, str | None]] = [
+        (
+            {"adapter_type": "system_file_io", "root_dir": ""},
+            "file_storage.root_dir",
+            None,
+        ),
+        (
+            {
+                "adapter_type": "system_file_io",
+                "root_dir": "control-char-marker\x01",
+            },
+            "file_storage.root_dir",
+            "control-char-marker",
+        ),
+        (
+            {"adapter_type": "unknown-adapter-marker", "root_dir": str(unused_root)},
+            "file_storage.adapter_type",
+            "unknown-adapter-marker",
+        ),
+        (
+            {
+                "adapter_type": "system_file_io",
+                "root_dir": str(unused_root),
+                "unknown_option": secret,
+            },
+            "file_storage.unknown_option",
+            secret,
+        ),
+    ]
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        for file_storage, expected_field, marker in cases:
+            body = _input(tmp_path, postgres_dsn, fake_redis_url)
+            body["file_storage"] = file_storage
+            response = client.post(
+                "/api/v1/setup/bootstrap/validate",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["valid"] is False
+            assert payload["errors"] == [
+                {
+                    "field": expected_field,
+                    "code": "invalid_file_storage_config",
+                    "message": FILE_STORAGE_CONFIG_MESSAGE,
+                }
+            ]
+            if marker is not None:
+                assert marker not in response.text
+    assert not unused_root.exists()
+    assert not config_path.exists()
+
+
+def test_bootstrap_validate_rejects_unwritable_file_storage_root(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    blocking_file = tmp_path / "not-a-directory"
+    blocking_file.write_text("block", encoding="utf-8")
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
+    body["file_storage"] = {
+        "adapter_type": "system_file_io",
+        "root_dir": str(blocking_file),
+    }
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        response = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["valid"] is False
+    assert payload["errors"] == [
+        {
+            "field": "file_storage.root_dir",
+            "code": "file_storage_root_unwritable",
+            "message": FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE,
+        }
+    ]
+    assert str(blocking_file) not in response.text
+    assert not config_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_field_code", "expected_message"),
+    [
+        (
+            "invalid_root",
+            "invalid_file_storage_config",
+            FILE_STORAGE_CONFIG_MESSAGE,
+        ),
+        (
+            "unwritable_root",
+            "file_storage_root_unwritable",
+            FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE,
+        ),
+    ],
+)
+def test_bootstrap_complete_rejects_invalid_file_storage_without_writing(
+    case: str,
+    expected_field_code: str,
+    expected_message: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved: list[bool] = []
+    app, config_path, token = _app(
+        tmp_path, capsys, on_saved=lambda: saved.append(True)
+    )
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
+    if case == "invalid_root":
+        body["file_storage"] = {"adapter_type": "system_file_io", "root_dir": ""}
+    else:
+        blocking_file = tmp_path / "not-a-directory"
+        blocking_file.write_text("block", encoding="utf-8")
+        body["file_storage"] = {
+            "adapter_type": "system_file_io",
+            "root_dir": str(blocking_file),
+        }
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        failed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+        assert failed.status_code == 422
+        payload = failed.json()
+        assert payload["code"] == "invalid_file_storage_config"
+        assert payload["fields"] == [
+            {
+                "field": "file_storage.root_dir",
+                "code": expected_field_code,
+                "message": expected_message,
+            }
+        ]
+        assert str(tmp_path) not in failed.text
+        assert not config_path.exists()
+        assert saved == []
+
+        retried = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=_input(tmp_path, postgres_dsn, fake_redis_url),
+        )
+        assert retried.status_code == 200
+    assert saved == [True]
+
+
+def test_bootstrap_complete_saves_custom_file_storage_and_restart_applies_it(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    root = tmp_path / "custom-files"
+    body = _input(tmp_path, postgres_dsn, fake_redis_url)
+    body["file_storage"] = {"adapter_type": "system_file_io", "root_dir": str(root)}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=body,
+        )
+    assert completed.status_code == 200
+    install = load_install_config(config_path)
+    assert install.file_storage.adapter_type == "system_file_io"
+    assert install.file_storage.root_dir == str(root)
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": str(root),
+    }
+    if os.name == "posix":
+        assert config_path.stat().st_mode & 0o777 == 0o600
+    monkeypatch.setattr(
+        server_module, "resolve_config_path", lambda explicit=None: config_path
+    )
+    try:
+        restarted_app = server_module.create_server_app_from_config()
+    finally:
+        shutdown_logging(timeout=2.0)
+    provider = restarted_app.state.file_storage
+    assert isinstance(provider, SystemFileIOProvider)
+    assert provider.fingerprint == SystemFileIOProvider(str(root)).fingerprint
+
+
+class _FailingProbeProvider:
+    def __init__(self, code: FileStorageErrorCode) -> None:
+        self.code = code
+        self.closed = False
+
+    async def probe(self) -> None:
+        raise FileStorageError(self.code)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_field", "expected_code", "expected_message"),
+    [
+        (
+            "root_unwritable",
+            "file_storage.root_dir",
+            "file_storage_root_unwritable",
+            FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE,
+        ),
+        (
+            "access_denied",
+            "file_storage.root_dir",
+            "file_storage_access_denied",
+            FILE_STORAGE_ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "timeout",
+            "file_storage",
+            "file_storage_timeout",
+            FILE_STORAGE_TIMEOUT_MESSAGE,
+        ),
+        (
+            "unavailable",
+            "file_storage",
+            "file_storage_unreachable",
+            FILE_STORAGE_UNREACHABLE_MESSAGE,
+        ),
+        (
+            "invalid_key",
+            "file_storage",
+            "file_storage_unreachable",
+            FILE_STORAGE_UNREACHABLE_MESSAGE,
+        ),
+    ],
+)
+def test_validate_file_storage_maps_provider_errors_and_closes_provider(
+    code: FileStorageErrorCode,
+    expected_field: str,
+    expected_code: str,
+    expected_message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = _FailingProbeProvider(code)
+    monkeypatch.setattr(
+        bootstrap_setup,
+        "build_file_storage_provider",
+        lambda _config: provider,
+    )
+    root = tmp_path / "files"
+    with caplog.at_level(logging.WARNING):
+        config, errors = asyncio.run(
+            bootstrap_setup.validate_file_storage(
+                {"adapter_type": "system_file_io", "root_dir": str(root)}
+            )
+        )
+    assert config is None
+    assert [(item.field, item.code, item.message) for item in errors] == [
+        (expected_field, expected_code, expected_message)
+    ]
+    assert provider.closed is True
+    assert str(root) not in caplog.text

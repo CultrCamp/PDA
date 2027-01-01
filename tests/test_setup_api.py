@@ -30,6 +30,7 @@ from pda_api.setup import (
     backfill_setup_completion,
     install_setup,
 )
+from pda_file_storage import SystemFileIOConfig
 from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
@@ -896,3 +897,79 @@ def test_backfill_setup_completion_returns_false_when_timezone_sync_fails(
     assert "setup_completion_backfill_failed code=storage_unavailable" in caplog.text
     assert SECRET not in caplog.text
     assert resolver.initialized is False
+
+
+def test_setup_complete_preserves_custom_file_storage(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    custom_root = tmp_path / "custom-files"
+    previous = InstallConfig(
+        server=ServerEnvConfig.model_validate(
+            {
+                **postgres_fields(postgres_dsn),
+                **redis_fields(fake_redis_url),
+                "origin": ORIGIN,
+                "timezone": "Asia/Seoul",
+            }
+        ),
+        providers=(),
+        file_storage=SystemFileIOConfig(root_dir=str(custom_root)),
+    )
+    write_install_config(config_path, previous)
+    with client:
+        register_owner(client, token, Authenticator())
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert completed.status_code == 200
+    config = load_install_config(config_path)
+    assert config.file_storage == SystemFileIOConfig(root_dir=str(custom_root))
+    assert [item.provider_key for item in config.providers] == ["primary"]
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": str(custom_root),
+    }
+
+
+def test_backfill_setup_completion_preserves_custom_file_storage(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    server = _offline_server()
+    custom_root = tmp_path / "custom-files"
+    write_install_config(
+        config_path,
+        InstallConfig(
+            server=server,
+            providers=(),
+            file_storage=SystemFileIOConfig(root_dir=str(custom_root)),
+        ),
+    )
+    state = InMemorySetupStateStore()
+    repository, owner_id = _backfill_repository()
+
+    result = asyncio.run(
+        backfill_setup_completion(
+            config_path=config_path,
+            server=server,
+            state=state,
+            repository=repository,
+            owner_id=owner_id,
+        )
+    )
+
+    assert result is True
+    assert state.completed is True
+    config = load_install_config(config_path)
+    assert config.file_storage == SystemFileIOConfig(root_dir=str(custom_root))
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": str(custom_root),
+    }
