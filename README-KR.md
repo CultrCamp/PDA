@@ -35,10 +35,10 @@ PDA는 여러 기기에서 동일한 캐릭터와 상호작용할 수 있도록 
 
 화면 설정(`/settings/appearance`)에서 레이아웃 팩(`Affection`)과 컬러 스킴을 선택하며, 선택은 브라우저의 `pda:appearance` 키에 스키마 v2 형식으로 저장됩니다.
 
-- **내장 프리셋.** 5개 스킴 16개 프리셋(Catppuccin 4, Rosé Pine 3, Flexoki 2, Tokyo Night 4, Kanagawa 3)과 프로젝트 자체 정의 `Affection/Dark`를 제공합니다.
+- **내장 프리셋.** 6개 스킴 20개 프리셋(Day of Seoul Dawn·Daylight·Sunset·Midnight, Catppuccin 4, Rosé Pine 3, Flexoki 2, Tokyo Night 4, Kanagawa 3)과 프로젝트 자체 정의 `Affection/Dark`를 제공합니다.
 - **커스텀 컬러 스킴.** 필수 의미론적 토큰 15개를 정의하고 파생 색상 토큰 25개를 선택적으로 오버라이드할 수 있습니다. `stage-bg`는 합성 토큰이므로 오버라이드할 수 없습니다. 스키마 오류가 있으면 저장할 수 없습니다.
 - **대비 경고.** 편집기 미리보기와 저장된 커스텀 컬러 스킴에 WCAG 2.2 AA 대비 경고를 표시합니다. 경고는 저장과 선택을 막지 않습니다.
-- **라이선스 고지.** 화면 설정에 5개 스킴의 출처와 라이선스 고지를 표시합니다. Catppuccin, Rosé Pine, Flexoki, Kanagawa는 MIT이며, Tokyo Night는 Apache-2.0으로 귀속 고지와 라이선스 전문을 포함합니다.
+- **라이선스 고지.** 화면 설정에 6개 스킴의 출처와 라이선스 고지를 표시합니다. Day of Seoul, Catppuccin, Rosé Pine, Flexoki, Kanagawa는 MIT이며, Tokyo Night는 Apache-2.0으로 귀속 고지와 라이선스 전문을 포함합니다.
 
 토큰 모델, 스키마, 프리셋 출처는 [docs/COLOR_SCHEME.md](docs/COLOR_SCHEME.md)를 참고하세요.
 
