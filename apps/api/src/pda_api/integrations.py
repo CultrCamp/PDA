@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -10,8 +11,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from pda_api.mail_mcp import is_mail_mcp_integration
 from pda_logging.redaction import classify_exception
 from pda_mcp.bundled.seeding import ensure_bundled_integrations
 from pda_mcp.manager import MCPManager
@@ -91,7 +93,22 @@ _STATUS = {
     "request_timed_out_cf": (524, "요청 대기 시간이 초과되었습니다. 백그라운드에서 계속 처리 중일 수 있습니다."),
     "request_timed_out_server": (504, "서버에서 요청 대기 시간이 초과되었습니다."),
     "request_timed_out": (408, "브라우저에서 요청 대기 시간이 초과되었습니다."),
+    "mail_mcp_managed_fields_immutable": (
+        422,
+        "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
+    ),
 }
+
+_MAIL_MCP_IMMUTABLE_EXTRA_FIELDS = frozenset(
+    {
+        "widget_enabled",
+        "kind",
+        "auth_kind",
+        "auth_scheme",
+        "oauth2_authorize_url",
+        "oauth2_scopes",
+    }
+)
 
 
 class IntegrationList(BaseModel):
@@ -323,10 +340,28 @@ def install_integrations(
     async def update_integration(
         request: Request,
         integration_id: UUID,
-        body: IntegrationUpdate,
         owner_id: UUID = Owner,
     ) -> Integration:
-        return await _manager(request).update(owner_id, integration_id, body)
+        manager = _manager(request)
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError, UnicodeDecodeError:
+            raise HTTPException(status_code=422) from None
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422)
+        if any(key in payload for key in _MAIL_MCP_IMMUTABLE_EXTRA_FIELDS):
+            current = await manager.get(owner_id, integration_id)
+            if is_mail_mcp_integration(current):
+                status, message = _STATUS["mail_mcp_managed_fields_immutable"]
+                return _error(
+                    request, status, "mail_mcp_managed_fields_immutable", message
+                )
+            raise HTTPException(status_code=422)
+        try:
+            body = IntegrationUpdate.model_validate(payload)
+        except ValidationError:
+            raise HTTPException(status_code=422) from None
+        return await manager.update(owner_id, integration_id, body)
 
     @app.delete("/api/v1/integrations/{integration_id}")
     async def delete_integration(

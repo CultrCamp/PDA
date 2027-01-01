@@ -715,6 +715,8 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .settings-field-row > input:not([type="checkbox"]):not([type="radio"]),
 .settings-field-row > select,
 .settings-field-row > .timezone-combobox { width: 100%; min-width: 0; }
+.settings-field-row > .provider-error { grid-column: 2; margin: 0; }
+.mail-account-card .provider-meta { overflow-wrap: anywhere; }
 .settings-check-row {
   display: inline-flex;
   align-items: center;
@@ -1648,6 +1650,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .job-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .provider-form-row { grid-template-columns: minmax(0, 1fr); }
   .provider-modal { width: 100%; max-height: 92dvh; }
+  .mail-account-dialog .settings-field-row { grid-template-columns: minmax(0, 1fr); }
+  .mail-account-dialog .settings-field-row > input:not([type="checkbox"]):not([type="radio"]),
+  .mail-account-dialog .settings-field-row > select,
+  .mail-account-dialog .settings-field-row > .provider-error { grid-column: 1; }
   .pwa-drawer { width: 100%; }
   .notification-settings-channel-grid { grid-template-columns: minmax(0, 1fr); }
   .notification-settings-secret-row { flex-direction: column; align-items: stretch; }

@@ -44,6 +44,7 @@ class MailMCPDependencies:
     owner_id: UUID
     accounts: MailAccountService
     mail: MailService
+    allowed_account_ids: frozenset[UUID] | None = None
     max_result_bytes: int = MAX_TOOL_RESULT_BYTES
 
 
@@ -71,6 +72,11 @@ async def _mail_call[T](awaitable: Awaitable[T]) -> T:
 async def _account_policy(
     deps: MailMCPDependencies, account_id: UUID
 ) -> MailAccessPolicy:
+    if (
+        deps.allowed_account_ids is not None
+        and account_id not in deps.allowed_account_ids
+    ):
+        raise ToolError("mail_account_access_denied")
     try:
         return await deps.accounts.policy_for(deps.owner_id, account_id, MailUsage.MCP)
     except MailMissing:
@@ -113,6 +119,10 @@ def build_mail_server(lifespan: Lifespan) -> FastMCP:
         """
         deps = _dependencies(ctx)
         accounts = await _mail_call(deps.accounts.list_accounts(deps.owner_id))
+        if deps.allowed_account_ids is not None:
+            accounts = [
+                item for item in accounts if item.id in deps.allowed_account_ids
+            ]
         return MailAccountsResult(
             accounts=[
                 MailAccountSummary(
