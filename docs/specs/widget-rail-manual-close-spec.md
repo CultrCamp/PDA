@@ -1,7 +1,7 @@
 # WidgetRail 위젯 수동 닫기 스펙
 
 - **출처**: 2027-01-02 사용자 지시(`@to-spec`) — "위젯 하나씩/전부 수동으로 닫는 기능 추가해 줘" · 후속 지시 — "@to-spec 으로 문서 업데이트하고 푸시한다"
-- **관련**: [FR-13](../srs/FR-13.md), [FR-06](../srs/FR-06.md), [ADR-019](../adrs/ADR-019.md), [ADR-038](../adrs/ADR-038.md), [ADR-051](../adrs/ADR-051.md), [IA](../IA.md), [US-31](../user_story/US-31.md)
+- **관련**: [FR-13](../srs/FR-13.md), [FR-06](../srs/FR-06.md), [ADR-019](../adrs/ADR-019.md), [ADR-038](../adrs/ADR-038.md), [ADR-051](../adrs/ADR-051.md), [IA](../IA.md), [US-32](../user_story/US-32.md)
 - **상태**: 설계 문서(2027-01-02). 구현·검증 결과는 PR [#592](https://github.com/CultrCamp/PDA/pull/592)와 아래 Testing Decisions에 기록한다. 이 문서는 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
@@ -20,7 +20,7 @@ WidgetRail과 대화 이력의 위젯 영역에 위젯별 `닫기` 컨트롤을 
 
 ## User Stories
 
-사용자 스토리는 [US-31 — WidgetRail 위젯 수동 닫기](../user_story/US-31.md)에 있으며, 같은 목록을 아래에 둔다.
+사용자 스토리는 [US-32 — WidgetRail 위젯 수동 닫기](../user_story/US-32.md)에 있으며, 같은 목록을 아래에 둔다.
 
 1. 사용자로서 WidgetRail에 표시된 위젯 하나를 `닫기` 버튼으로 수동으로 닫고 싶다. 지금 필요 없는 위젯이 레일을 차지하지 않게 하기 위해서다.
 2. 사용자로서 여러 위젯이 표시될 때 `모두 닫기` 버튼으로 현재 위젯 세트를 한 번에 닫고 싶다. 위젯마다 하나씩 누르지 않아도 되게 하기 위해서다.
@@ -63,7 +63,7 @@ WidgetRail과 대화 이력의 위젯 영역에 위젯별 `닫기` 컨트롤을 
 - **남은 위젯 유지**: 닫기는 원래 위젯 인덱스를 기준으로 숨긴다. 닫지 않은 위젯은 원래 인덱스를 렌더링 키로 유지하므로 iframe이 다시 마운트되지 않는다.
 - **읽기 전용 경계**: 닫기 컨트롤은 위젯 iframe 바깥의 WidgetRail 크롬이다. iframe sandbox, sanitize, CSP, 위젯 part 저장·재생 계약과 위젯 내용은 바꾸지 않는다.
 - **영속화 없음**: 닫힘 상태는 브라우저 메모리의 화면 상태로만 유지한다. 서버 API, DB 스키마, 실시간 이벤트, 기기 로컬 저장소에 저장하지 않으며 다른 기기와 동기화하지 않는다.
-- **문서 정합화**: [FR-13](../srs/FR-13.md)에 FR-13.57 요구사항과 검증 항목을 추가하고, [FR-06](../srs/FR-06.md)에 수동 닫기 참조를 둔다. [ADR-051](../adrs/ADR-051.md), [US-31](../user_story/US-31.md), [IA](../IA.md), [ROADMAP](../ROADMAP.md) 변경 기록을 함께 갱신한다.
+- **문서 정합화**: [FR-13](../srs/FR-13.md)에 FR-13.57 요구사항과 검증 항목을 추가하고, [FR-06](../srs/FR-06.md)에 수동 닫기 참조를 둔다. [ADR-051](../adrs/ADR-051.md), [US-32](../user_story/US-32.md), [IA](../IA.md), [ROADMAP](../ROADMAP.md) 변경 기록을 함께 갱신한다.
 
 ## Testing Decisions
 
@@ -95,9 +95,9 @@ WidgetRail과 대화 이력의 위젯 영역에 위젯별 `닫기` 컨트롤을 
 | [FR-06](../srs/FR-06.md) 위젯 표시·읽기 전용·저장·재생 | 위젯 읽기 전용, 3경로 렌더, WidgetRail 표시, 저장·재생, 취소 턴 미발행 | [FR-06](../srs/FR-06.md), [FR-13.57](../srs/FR-13.md) | 유지: 닫기 컨트롤은 iframe 바깥 크롬, 서버·저장 계약 불변 | `apps/web/e2e/chat.spec.ts`, `apps/web/tests/widgets.test.ts` |
 | [FR-13](../srs/FR-13.md) WidgetRail 화면 계약 | WidgetRail 표시·접근성·화면 모드 | [FR-13.57](../srs/FR-13.md) | 추가: 개별·전체 수동 닫기와 세트 범위 초기화 | `apps/web/tests/ui-copy.test.ts`, `apps/web/e2e/chat.spec.ts` |
 | [IA §2](../IA.md) WidgetRail·읽기 전용 서술 | WidgetRail과 읽기 전용 위젯 계약 | [IA §2](../IA.md) | 갱신: 수동 닫기 컨트롤과 상태 범위 추가 | 문서 링크·내용 대조 |
-| [US-14](../user_story/US-14.md) WidgetRail 전용 표시 | 위젯 표시 위치와 재생 계약 | [US-14](../user_story/US-14.md), [US-31](../user_story/US-31.md) | 유지: US-31이 수동 닫기 스토리 추가 | US-31, 이 스펙 |
+| [US-14](../user_story/US-14.md) WidgetRail 전용 표시 | 위젯 표시 위치와 재생 계약 | [US-14](../user_story/US-14.md), [US-32](../user_story/US-32.md) | 유지: US-32가 수동 닫기 스토리 추가 | US-32, 이 스펙 |
 
 - 2027-01-02 사용자 지시로 구현한 변경은 PR [#592](https://github.com/CultrCamp/PDA/pull/592), 커밋 `176d9af`에 있다.
-- 실행한 검증: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 579 passed, `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed.
+- 실행한 검증: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 584 passed(develop 병합 후), `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed.
 - E2E는 현재 `develop`의 서버가 리스너 포트를 9444로 고정하지만 `tests/capture_e2e_server.py`가 임의 포트를 origin으로 사용하는 기존 불일치 때문에 하네스 origin 포트를 임시로 9444에 맞춰 실행한 뒤 원복했다. 해당 하네스 파일은 PR에 포함하지 않았고, 전체 E2E 스위트와 `responsive-layout` 전용 E2E는 실행하지 않았다.
 - 이 스펙은 프로젝트 규칙에 따라 로컬 문서로 기록하며, `to-spec` 규칙에 따라 GitHub 이슈는 만들지 않았다.

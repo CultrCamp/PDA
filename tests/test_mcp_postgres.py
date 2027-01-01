@@ -273,11 +273,7 @@ def test_postgres_integration_store_round_trips_schemas_and_neutral_widgets(
             assert widget.mode is WidgetMode.TEMPLATE
             assert widget.params_schema == output_schema
             assert widget.schema_fingerprint == canonical_hash(
-                {
-                    "description": "read",
-                    "input": input_schema,
-                    "output": output_schema,
-                }
+                {"output": output_schema}
             )
         finally:
             await engine.dispose()

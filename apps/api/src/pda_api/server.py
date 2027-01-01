@@ -359,12 +359,19 @@ def server_tool_class(definition: ToolDefinition) -> str | None:
 
 def server_result_allowlist(
     definition: ToolDefinition, _tool_class: str | None
-) -> frozenset[str]:
-    """Resolve the server-owned result allowlist; unknown tools fail closed."""
+) -> frozenset[str] | None:
+    """Resolve the server-owned result allowlist; unknown tools fail closed.
+
+    ``None`` means no fixed field-name allowlist: user-registered MCP tools
+    define their own result shape, so the result keeps its fields and only
+    sensitive keys are stripped (ADR-017). It still travels as untrusted data.
+    """
     if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
         return frozenset()
     if definition.tool_id == "widget.render":
         return WIDGET_RESULT_FIELDS
+    if definition.effect is Effect.USER_MCP:
+        return None
     return _SERVER_SAFE_RESULT_FIELDS
 
 
@@ -712,9 +719,14 @@ def create_server_app(
                         initialize_missing_slots=True,
                     )
                 except Exception:  # noqa: BLE001 - widget generation is optional.
-                    logger.info(
-                        "tool_widget_generator_unavailable integration_id=%s",
-                        integration.id,
+                    emit(
+                        "widget",
+                        "widget.template.generator_unavailable",
+                        level="warning",
+                        message="tool widget generator unavailable",
+                        outcome="failed",
+                        reason="generator_unavailable",
+                        fields={"integration_id": str(integration.id)},
                     )
                     return None
                 from pda_agent_runtime.tool_widget import (

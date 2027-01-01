@@ -199,10 +199,20 @@ Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정�
 - 미검증: Permission filter 구현·단위·통합 검증, 실제 등록 LLM·외부 MCP 대상 검증.
 - Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
 
+## 2027-01-01·2027-01-02 MCP 스키마 소비와 사용자 MCP 결과 전달 (ADR-042·ADR-046·ADR-050 추가 승인)
+
+- 범위: 2027-01-01 사용자 지시 — "허용 목록 밖 키워드가 있으면 schema_unsupported로 거부 -> ADR-017 직접 위반", "스키마대로 안오는게 문제지 … 스키마 자체를 검사하는건 … OpenAPI spec도 안쓸거냐?" / 2027-01-02 사용자 지시 — "아직도 안되는데? 그리고 로깅을 이지랄을 쳐 놓으면 씨발 디버깅을 어떻게 하라는거지?" 상세 스펙은 [MCP 스키마 소비와 사용자 MCP 결과 전달 스펙](specs/mcp-schema-consume-result-delivery-spec.md), 사용자 스토리는 [US-31](user_story/US-31.md)을 따른다.
+- 변경(구현): MCP 스키마 문서 검사·거부(`schema_unsupported`) 제거, 스키마는 받은 그대로 저장하고 이해하는 제약만 인스턴스 검증(모르는 키워드·깨진 제약·원격/미해결 `$ref` 무시, 한도 초과 시 검증 중단, `inputSchema` 없으면 `{"type":"object"}` 기본값). USER_MCP 결과에 서버 소유 고정 필드 allowlist 적용 제거(민감 키 제거·`untrusted_data` 래핑 유지), 모델 전달 상한 16KB→64KB·서비스 하드 상한 32KB→128KB. 로그 마스킹 오탐 수정(케밥/스네이크 식별자 Base64 오인 방지, `result_sha256=-` 플레이스홀더 유지).
+- 변경(문서만): FR-11 스키마 MUST 갱신·USER_MCP 결과 전달 MUST 추가, SECURITY.md·AGENT_SPEC.md·mcp-schema-widget-spec·mcp-permission-filter-spec·mcp-prompts-resources-spec 갱신, ADR-042·ADR-046·ADR-050 추가 승인 섹션 추가, US-20.36·US-30.27·US-30.29 대체 표시와 US-31 추가, SRS 버전 1.19.
+- 구현 PR: #587(스키마 문서 게이트 제거) · #588(사용자 MCP 결과 전달·로그 마스킹) — 둘 다 `develop` 머지.
+- 검증 결과: PR #587 관련 Python 테스트 248 passed·212 passed(2 skipped, PGlite 환경 오류 3)·60 passed(PGlite 환경 오류 4), ruff·ty 통과. PR #588 329 passed·398 passed·213 passed, ruff·ty 통과. PGlite 기반 테스트는 이 환경에 Node/npm ci가 없어 실행하지 못했다.
+- 미검증: 실제 Bifrost 연동에서 `podman_ps` 등 22개 도구 결과가 전체 필드로 모델에 도착하는지 서버 재시작·Refresh 후 수동 확인 필요.
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
+
 ## 2027-01-02 WidgetRail 위젯 수동 닫기 (ADR-051)
 
-- 범위: 2027-01-02 사용자 지시(`@to-spec`) — "위젯 하나씩/전부 수동으로 닫는 기능 추가해 줘". 상세 스펙은 [WidgetRail 위젯 수동 닫기 스펙](specs/widget-rail-manual-close-spec.md), 결정은 [ADR-051](adrs/ADR-051.md), 사용자 스토리는 [US-31](user_story/US-31.md)을 따른다.
-- 변경: WidgetRail과 대화 이력 위젯 영역에 개별 `닫기`와 보이는 위젯이 2개 이상일 때 `모두 닫기` 컨트롤을 추가했다. 닫힘 상태는 현재 위젯 세트(턴)에만 적용하고 텍스트만 있는 후속 턴에서는 유지하며, 새 위젯 세트·새로고침·대화 전환·다른 기기에서는 초기화한다. 위젯 읽기 전용·저장·재생·placement 계약과 서버 API·DB·실시간 이벤트는 변경하지 않았다. FR-13.57·FR-06 참조, IA §2·§6, ADR-051, US-31, 스펙을 갱신했다.
-- 검증 결과: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 579 passed, `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed. E2E는 현재 서버 고정 포트 9444와 하네스 origin 랜덤 포트 불일치 때문에 하네스 origin 포트를 임시로 9444에 맞춰 실행한 뒤 원복했다.
+- 범위: 2027-01-02 사용자 지시(`@to-spec`) — "위젯 하나씩/전부 수동으로 닫는 기능 추가해 줘". 상세 스펙은 [WidgetRail 위젯 수동 닫기 스펙](specs/widget-rail-manual-close-spec.md), 결정은 [ADR-051](adrs/ADR-051.md), 사용자 스토리는 [US-32](user_story/US-32.md)을 따른다.
+- 변경: WidgetRail과 대화 이력 위젯 영역에 개별 `닫기`와 보이는 위젯이 2개 이상일 때 `모두 닫기` 컨트롤을 추가했다. 닫힘 상태는 현재 위젯 세트(턴)에만 적용하고 텍스트만 있는 후속 턴에서는 유지하며, 새 위젯 세트·새로고침·대화 전환·다른 기기에서는 초기화한다. 위젯 읽기 전용·저장·재생·placement 계약과 서버 API·DB·실시간 이벤트는 변경하지 않았다. FR-13.57·FR-06 참조, IA §2·§6, ADR-051, US-32, 스펙을 갱신했다.
+- 검증 결과: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 584 passed(develop 병합 후), `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed. E2E는 현재 서버 고정 포트 9444와 하네스 origin 랜덤 포트 불일치 때문에 하네스 origin 포트를 임시로 9444에 맞춰 실행한 뒤 원복했다.
 - 미검증: 전체 E2E 스위트, `responsive-layout` 전용 E2E, 실제 모바일·다른 기기 수동 검증. `tests/capture_e2e_server.py`는 서버 고정 포트와 origin 포트 불일치가 남아 있어 기본 상태에서 실제 서버 E2E 실행이 불가하다(기존 문제).
 - Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.

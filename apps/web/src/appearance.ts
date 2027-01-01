@@ -3044,6 +3044,114 @@ export function themeContrastWarnings(theme: ResolvedTheme): string[] {
 }
 
 // ---------------------------------------------------------------------------
+// Theme schema v2: Day of Seoul built-in Theme Definition presets.
+// Palette checked against CultrCamp/day_of_seoul seoul-colors.json
+// (MIT License, Copyright (c) Cultr.Camp). Display source:
+// https://cultr.camp/day_of_seoul/
+// Tokens map directly to the 15 required tokens (no Catppuccin hop), keeping
+// all four presets faithful to the source palette. Required contrast gaps are
+// frozen in appearance.test.ts.
+// ---------------------------------------------------------------------------
+
+export const DAY_OF_SEOUL_SCHEME = "Day of Seoul";
+export const DAY_OF_SEOUL_SOURCE_URL = "https://cultr.camp/day_of_seoul/";
+export const DAY_OF_SEOUL_LICENSE_NOTICE =
+  "Palette source: https://cultr.camp/day_of_seoul/ · MIT License · Copyright (c) Cultr.Camp";
+export const DAY_OF_SEOUL_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: DAY_OF_SEOUL_SCHEME,
+  reference: "CultrCamp/day_of_seoul",
+  license: "MIT",
+  attribution: "Copyright (c) Cultr.Camp",
+});
+
+function dayOfSeoulThemePreset(
+  palette: string,
+  brightness: Brightness,
+  tokens: Readonly<Record<RequiredTokenKey, string>>,
+): ThemeDefinition {
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(DAY_OF_SEOUL_SCHEME, palette),
+    scheme: DAY_OF_SEOUL_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze({ ...tokens }),
+    source: DAY_OF_SEOUL_SOURCE_METADATA,
+  });
+}
+
+export const DAY_OF_SEOUL_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  dayOfSeoulThemePreset("Dawn", "dark", {
+    bg: "#24364a",
+    base: "#24364a",
+    surface: "#273538",
+    "surface-2": "#455f54",
+    text: "#dfdfdd",
+    "text-muted": "#c6d5dd",
+    "on-primary": "#000000",
+    primary: "#97b0de",
+    focus: "#9bb8b8",
+    danger: "#c8908e",
+    warning: "#e5b561",
+    success: "#9bb8b8",
+    info: "#7aa3c0",
+    border: "#455f54",
+    "border-strong": "#c6d5dd",
+  }),
+  dayOfSeoulThemePreset("Daylight", "light", {
+    bg: "#dfdfdd",
+    base: "#dfdfdd",
+    surface: "#eae3d4",
+    "surface-2": "#bac9de",
+    text: "#2e3330",
+    "text-muted": "#514f4a",
+    "on-primary": "#ffffff",
+    primary: "#455f54",
+    focus: "#49618f",
+    danger: "#951f34",
+    warning: "#815a18",
+    success: "#295844",
+    info: "#28678e",
+    border: "#bac9de",
+    "border-strong": "#514f4a",
+  }),
+  dayOfSeoulThemePreset("Sunset", "light", {
+    bg: "#e0d6d0",
+    base: "#e0d6d0",
+    surface: "#eae3d4",
+    "surface-2": "#e5c29d",
+    text: "#594743",
+    "text-muted": "#664748",
+    "on-primary": "#ffffff",
+    primary: "#944543",
+    focus: "#87501a",
+    danger: "#951f34",
+    warning: "#7b5617",
+    success: "#455f54",
+    info: "#465d89",
+    border: "#e5c29d",
+    "border-strong": "#664748",
+  }),
+  dayOfSeoulThemePreset("Midnight", "dark", {
+    bg: "#2e3330",
+    base: "#2e3330",
+    surface: "#24364a",
+    "surface-2": "#514f4a",
+    text: "#dfdfdd",
+    "text-muted": "#bec2c6",
+    "on-primary": "#000000",
+    primary: "#e5b561",
+    focus: "#839fd4",
+    danger: "#c8927c",
+    warning: "#fdc536",
+    success: "#9bb8b8",
+    info: "#97b0de",
+    border: "#514f4a",
+    "border-strong": "#bec2c6",
+  }),
+]);
+
+// ---------------------------------------------------------------------------
 // Theme schema v2: Rosé Pine built-in Theme Definition presets (#133).
 // Palette checked 2027-01-01 against https://rosepinetheme.com/palette/ and
 // rose-pine/rose-pine-palette dist/css/rose-pine.css.
@@ -3564,6 +3672,7 @@ function catppuccinThemePreset(
 }
 
 export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  ...DAY_OF_SEOUL_THEME_PRESETS,
   catppuccinThemePreset("Latte", "light", LATTE_COLORS),
   catppuccinThemePreset("Frappé", "dark", FRAPPE_COLORS),
   catppuccinThemePreset("Macchiato", "dark", MACCHIATO_COLORS),
@@ -3607,6 +3716,14 @@ export interface BuiltinThemeLicenseNotice {
 }
 
 export const BUILTIN_THEME_LICENSE_NOTICES: readonly BuiltinThemeLicenseNotice[] = Object.freeze([
+  Object.freeze({
+    scheme: DAY_OF_SEOUL_SCHEME,
+    sourceUrl: DAY_OF_SEOUL_SOURCE_URL,
+    license: "MIT",
+    attribution: "Copyright (c) Cultr.Camp",
+    notice: DAY_OF_SEOUL_LICENSE_NOTICE,
+    source: DAY_OF_SEOUL_SOURCE_METADATA,
+  }),
   Object.freeze({
     scheme: CATPPUCCIN_SCHEME,
     sourceUrl: CATPPUCCIN_SOURCE_URL,
