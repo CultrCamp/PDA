@@ -2394,3 +2394,359 @@ export function skinSwatchColors(skin: ThemeSkin): {
 export function themeColorFor(theme: ResolvedTheme): string {
   return theme.bg;
 }
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: user-defined skin editor interface (#131). Purely additive
+// on top of the v1 palette skin contract and the v2 schema, resolver, legacy
+// adapter, migration and facade above; none of those contracts change here.
+// ---------------------------------------------------------------------------
+
+// V2 storage helpers. The v2 reader/writer mirrors the v1 memory-fallback
+// contract (readStoredAppearance / writeStoredAppearance) on top of the v2
+// record format, and never rewrites a v1 record that cannot be migrated.
+let memoryStateV2: AppearanceStateV2 | null = null;
+let memoryDirtyV2 = false;
+
+export function readStoredAppearanceV2(
+  storage?: AppearanceMigrationStorage,
+): AppearanceStateV2 {
+  if (storage === undefined && memoryDirtyV2 && memoryStateV2) return memoryStateV2;
+  const target = storage ?? defaultAppearanceStorage();
+  const fallback =
+    storage !== undefined ? defaultAppearanceV2() : (memoryStateV2 ?? defaultAppearanceV2());
+  if (!target) return fallback;
+  let raw: string | null;
+  try {
+    raw = target.getItem(APPEARANCE_STORAGE_KEY);
+  } catch {
+    return fallback;
+  }
+  if (typeof raw !== "string" || raw.length === 0) return fallback;
+  const migration = migrateAppearanceRecordToV2(raw);
+  if (migration.ok) return migration.state;
+  return defaultAppearanceV2();
+}
+
+export function initializeStoredAppearanceV2(
+  storage?: AppearanceMigrationStorage,
+): AppearanceStateV2 {
+  const result = migrateStoredAppearanceToV2(storage !== undefined ? { storage } : undefined);
+  if (result.status === "failed") return readStoredAppearanceV2(storage);
+  return result.state;
+}
+
+function isStoredAppearanceRecordV2(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) && parsed.version === APPEARANCE_STORAGE_VERSION_V2;
+  } catch {
+    return false;
+  }
+}
+
+// Best-effort: preserve a pre-existing legacy (v1 or unreadable) record under
+// the v1 backup key before a v2 write overwrites it, in case startup migration
+// did not run. Never replaces an existing backup and never throws.
+function backupLegacyAppearanceRecord(target: AppearanceMigrationStorage | null): void {
+  if (!target) return;
+  try {
+    const existing = target.getItem(APPEARANCE_STORAGE_KEY);
+    if (typeof existing !== "string" || existing.length === 0) return;
+    if (isStoredAppearanceRecordV2(existing)) return;
+    const backup = target.getItem(APPEARANCE_V1_BACKUP_KEY);
+    if (typeof backup === "string" && backup.length > 0) return;
+    target.setItem(APPEARANCE_V1_BACKUP_KEY, existing);
+  } catch {
+    // Backup is best-effort; a failed read/write must not block the main write.
+  }
+}
+
+export function writeStoredAppearanceV2(
+  state: AppearanceStateV2,
+  storage?: AppearanceMigrationStorage,
+): AppearanceStateV2 {
+  const record = serializeAppearanceRecordV2({
+    layout: resolveLayoutId(state.layout),
+    skinId: resolveSkinIdV2(state.skinId, state.customSkins),
+    customSkins: state.customSkins,
+  });
+  const persisted = parseAppearanceRecordV2(record);
+  if (storage) {
+    backupLegacyAppearanceRecord(storage);
+    try {
+      storage.setItem(APPEARANCE_STORAGE_KEY, record);
+    } catch {
+      // Storage write failures are non-fatal; the caller keeps the returned state.
+    }
+    return persisted;
+  }
+  backupLegacyAppearanceRecord(defaultAppearanceStorage());
+  memoryStateV2 = persisted;
+  const written = safeWriteStorage(record);
+  memoryDirtyV2 = !written && typeof window !== "undefined";
+  notifyAppearanceChange();
+  return persisted;
+}
+
+export function clearAppearanceMemoryV2(): void {
+  memoryStateV2 = null;
+  memoryDirtyV2 = false;
+}
+
+// V2 skin id resolution against built-in ids and saved custom Theme Definitions.
+export function resolveSkinIdV2(
+  candidate: unknown,
+  customThemes: readonly ThemeDefinition[] = [],
+): string {
+  if (
+    typeof candidate === "string" &&
+    (isBuiltinSkinId(candidate) || customThemes.some((theme) => theme.id === candidate))
+  ) {
+    return candidate;
+  }
+  return DEFAULT_SKIN_ID;
+}
+
+export function getSkinForId(
+  id: string | null | undefined,
+  customThemes: readonly ThemeDefinition[] = [],
+): ThemeSkin {
+  const custom = customThemes.find((theme) => theme.id === id);
+  if (custom) return custom;
+  const builtin = BUILTIN_SKINS.find((skin) => skin.id === id);
+  if (builtin) return builtin;
+  return DEFAULT_SKIN;
+}
+
+// Editor model: the editable shape of a Theme Definition plus field errors
+// mapped from ThemeValidationError for the editor form.
+export interface ThemeEditorInput {
+  readonly scheme: string;
+  readonly palette: string;
+  readonly brightness: Brightness;
+  readonly tokens: Readonly<Record<RequiredTokenKey, string>>;
+  readonly overrides: Readonly<Partial<Record<OverridableTokenKey, string>>>;
+}
+
+export interface ThemeEditorErrors {
+  scheme?: string;
+  palette?: string;
+  brightness?: string;
+  tokens?: Record<string, string>;
+  overrides?: Record<string, string>;
+  form?: string;
+}
+
+export type ThemeEditorValidation =
+  | { readonly ok: true; readonly theme: ThemeDefinition }
+  | { readonly ok: false; readonly errors: ThemeEditorErrors };
+
+function emptyRequiredTokens(): Record<RequiredTokenKey, string> {
+  const tokens = {} as Record<RequiredTokenKey, string>;
+  for (const key of REQUIRED_TOKEN_KEYS) tokens[key] = "";
+  return tokens;
+}
+
+export function emptyThemeEditorInput(): ThemeEditorInput {
+  return {
+    scheme: "",
+    palette: "",
+    brightness: "light",
+    tokens: emptyRequiredTokens(),
+    overrides: {},
+  };
+}
+
+export function themeEditorInputFromTheme(theme: ThemeDefinition): ThemeEditorInput {
+  const tokens = {} as Record<RequiredTokenKey, string>;
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    tokens[key] = theme.tokens[key];
+  }
+  const overrides: Partial<Record<OverridableTokenKey, string>> = {};
+  const sourceOverrides = theme.overrides;
+  if (sourceOverrides) {
+    for (const key of OVERRIDABLE_TOKEN_KEYS) {
+      if (!Object.hasOwn(sourceOverrides, key)) continue;
+      const value = sourceOverrides[key];
+      if (typeof value === "string") overrides[key] = value;
+    }
+  }
+  return {
+    scheme: theme.scheme,
+    palette: theme.palette,
+    brightness: theme.brightness,
+    tokens,
+    overrides,
+  };
+}
+
+// `<input type="color">` only accepts opaque `#rrggbb`, so an 8-digit token
+// value drops its alpha channel and empty/invalid input falls back to black.
+export function colorPickerValue(value: string | undefined | null): string {
+  if (typeof value !== "string") return "#000000";
+  const normalized = normalizeThemeColor(value, true);
+  if (normalized === null) return "#000000";
+  return normalized.slice(0, 7);
+}
+
+// Drops empty/whitespace-only override entries (and anything that is not an
+// overridable token key) so the editor can pass the result to
+// `resolveThemeTokens` for the live preview.
+export function nonEmptyOverrides(
+  overrides: Readonly<Partial<Record<OverridableTokenKey, string>>>,
+): ThemeTokenOverrides {
+  const result: Partial<Record<OverridableTokenKey, string>> = {};
+  for (const key of OVERRIDABLE_TOKEN_KEYS) {
+    if (!Object.hasOwn(overrides, key)) continue;
+    const value = overrides[key];
+    if (typeof value !== "string" || value.trim().length === 0) continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+export function themeEditorInputFromBuiltin(builtinId: string): ThemeEditorInput | null {
+  const skin = BUILTIN_SKINS.find((item) => item.id === builtinId);
+  if (!skin) return null;
+  const adaptation = adaptLegacyColorSkinToV2(skin, { allowReservedScheme: true });
+  if (!adaptation.ok) return null;
+  const input = themeEditorInputFromTheme(adaptation.theme);
+  return { ...input, scheme: "", palette: "" };
+}
+
+function recordThemeError(
+  errors: ThemeEditorErrors,
+  field: string,
+  message: string,
+): void {
+  if (field === "scheme") {
+    if (errors.scheme === undefined) errors.scheme = message;
+    return;
+  }
+  if (field === "palette" || field === "id") {
+    if (errors.palette === undefined) errors.palette = message;
+    return;
+  }
+  if (field === "brightness") {
+    if (errors.brightness === undefined) errors.brightness = message;
+    return;
+  }
+  if (field.startsWith("tokens.")) {
+    const key = field.slice("tokens.".length);
+    if (!errors.tokens) errors.tokens = {};
+    if (!Object.hasOwn(errors.tokens, key)) errors.tokens[key] = message;
+    return;
+  }
+  if (field.startsWith("overrides.")) {
+    const key = field.slice("overrides.".length);
+    if (!errors.overrides) errors.overrides = {};
+    if (!Object.hasOwn(errors.overrides, key)) errors.overrides[key] = message;
+    return;
+  }
+  if (errors.form === undefined) errors.form = message;
+}
+
+export function validateThemeEditorInput(
+  input: ThemeEditorInput,
+  existingIds: readonly string[],
+  excludeId?: string,
+): ThemeEditorValidation {
+  const overrides: Record<string, string> = Object.fromEntries(
+    Object.entries(input.overrides).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === "string" && entry[1].trim().length > 0,
+    ),
+  );
+  const candidate: Record<string, unknown> = {
+    schemaVersion: THEME_SCHEMA_VERSION,
+    scheme: input.scheme,
+    palette: input.palette,
+    brightness: input.brightness,
+    tokens: input.tokens,
+    ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+  };
+  const result = parseThemeDefinition(candidate, { existingIds, excludeId });
+  if (result.ok) return { ok: true, theme: result.theme };
+  const errors: ThemeEditorErrors = {};
+  for (const error of result.errors) {
+    recordThemeError(errors, error.field, error.message);
+  }
+  return { ok: false, errors };
+}
+
+export type SaveCustomThemeResult =
+  | { readonly ok: true; readonly state: AppearanceStateV2; readonly theme: ThemeDefinition }
+  | { readonly ok: false; readonly errors: ThemeEditorErrors };
+
+export function withCustomTheme(
+  state: AppearanceStateV2,
+  input: ThemeEditorInput,
+  editingId?: string,
+): SaveCustomThemeResult {
+  const isEdit = typeof editingId === "string" && editingId.length > 0;
+  if (isEdit) {
+    if (isBuiltinSkinId(editingId)) {
+      return { ok: false, errors: { form: "내장 컬러 스킴은 수정할 수 없습니다." } };
+    }
+    if (!state.customSkins.some((theme) => theme.id === editingId)) {
+      return { ok: false, errors: { form: "수정할 커스텀 컬러 스킴을 찾을 수 없습니다." } };
+    }
+  } else if (state.customSkins.length >= MAX_CUSTOM_THEMES) {
+    return {
+      ok: false,
+      errors: { form: "커스텀 컬러 스킴은 최대 64개까지 저장할 수 있습니다." },
+    };
+  }
+
+  const existingIds = [...BUILTIN_SKIN_IDS, ...state.customSkins.map((theme) => theme.id)];
+  const validation = validateThemeEditorInput(input, existingIds, isEdit ? editingId : undefined);
+  if (!validation.ok) return validation;
+  const theme = validation.theme;
+
+  if (isEdit) {
+    const customSkins = state.customSkins.map((item) => (item.id === editingId ? theme : item));
+    const skinId =
+      state.skinId === editingId ? theme.id : resolveSkinIdV2(state.skinId, customSkins);
+    return { ok: true, theme, state: { ...state, customSkins, skinId } };
+  }
+  const customSkins = [...state.customSkins, theme];
+  return { ok: true, theme, state: { ...state, customSkins, skinId: theme.id } };
+}
+
+export function withoutCustomTheme(state: AppearanceStateV2, themeId: string): AppearanceStateV2 {
+  if (isBuiltinSkinId(themeId)) return state;
+  const customSkins = state.customSkins.filter((theme) => theme.id !== themeId);
+  if (customSkins.length === state.customSkins.length) return state;
+  const skinId =
+    state.skinId === themeId ? DEFAULT_SKIN_ID : resolveSkinIdV2(state.skinId, customSkins);
+  return { ...state, customSkins, skinId };
+}
+
+// Contrast warnings for a resolved v2 theme: the 7 opaque pairs from
+// docs/COLOR_SCHEME.md checked against WCAG contrast minimums.
+export function themeContrastWarnings(theme: ResolvedTheme): string[] {
+  const checks: Array<{
+    label: string;
+    foreground: SemanticTokenKey;
+    background: SemanticTokenKey;
+    minimum: number;
+  }> = [
+    { label: "본문/배경", foreground: "text", background: "base", minimum: 4.5 },
+    { label: "보조 텍스트/배경", foreground: "text-muted", background: "base", minimum: 4.5 },
+    { label: "본문/표면", foreground: "text", background: "surface", minimum: 4.5 },
+    { label: "본문/입력 표면", foreground: "text", background: "surface-2", minimum: 4.5 },
+    { label: "주요 강조/배경", foreground: "primary", background: "base", minimum: 4.5 },
+    { label: "주요 버튼 텍스트/강조", foreground: "on-primary", background: "primary", minimum: 4.5 },
+    { label: "포커스/배경", foreground: "focus", background: "base", minimum: 3 },
+  ];
+  const warnings: string[] = [];
+  for (const check of checks) {
+    const ratio = contrastRatio(theme[check.foreground], theme[check.background]);
+    if (ratio < check.minimum) {
+      warnings.push(
+        `${check.label} 대비가 낮습니다 (${ratio.toFixed(2)}:1, 최소 ${check.minimum}:1).`,
+      );
+    }
+  }
+  return warnings;
+}

@@ -284,6 +284,90 @@ const MOCHA_COLORS: Record<(typeof PALETTE_KEYS)[number], string> = {
   mantle: "#181825", crust: "#11111b",
 };
 
+const REQUIRED_TOKEN_LABELS = [
+  "bg",
+  "base",
+  "surface",
+  "surface-2",
+  "text",
+  "text-muted",
+  "on-primary",
+  "primary",
+  "focus",
+  "danger",
+  "warning",
+  "success",
+  "info",
+  "border",
+  "border-strong",
+] as const;
+
+type RequiredTokenLabel = (typeof REQUIRED_TOKEN_LABELS)[number];
+
+const DERIVED_TOKEN_LABELS = [
+  "text-subtle",
+  "text-disabled",
+  "primary-hover",
+  "primary-active",
+  "primary-soft",
+  "danger-bg",
+  "danger-border",
+  "on-danger",
+  "warning-bg",
+  "warning-border",
+  "on-warning",
+  "success-bg",
+  "success-border",
+  "on-success",
+  "info-bg",
+  "info-border",
+  "on-info",
+  "input-bg",
+  "input-border",
+  "overlay-bg",
+  "backdrop",
+  "scrim",
+  "scrim-end",
+  "shadow",
+  "text-shadow",
+] as const;
+
+const LATTE_V2_TOKENS: Record<RequiredTokenLabel, string> = {
+  bg: LATTE_COLORS.crust,
+  base: LATTE_COLORS.base,
+  surface: LATTE_COLORS.mantle,
+  "surface-2": LATTE_COLORS.surface0,
+  text: LATTE_COLORS.text,
+  "text-muted": LATTE_COLORS.subtext1,
+  "on-primary": LATTE_COLORS.base,
+  primary: LATTE_COLORS.mauve,
+  focus: LATTE_COLORS.blue,
+  danger: LATTE_COLORS.red,
+  warning: LATTE_COLORS.yellow,
+  success: LATTE_COLORS.green,
+  info: LATTE_COLORS.blue,
+  border: LATTE_COLORS.surface1,
+  "border-strong": LATTE_COLORS.surface2,
+};
+
+const MOCHA_V2_TOKENS: Record<RequiredTokenLabel, string> = {
+  bg: MOCHA_COLORS.crust,
+  base: MOCHA_COLORS.base,
+  surface: MOCHA_COLORS.mantle,
+  "surface-2": MOCHA_COLORS.surface0,
+  text: MOCHA_COLORS.text,
+  "text-muted": MOCHA_COLORS.subtext1,
+  "on-primary": MOCHA_COLORS.base,
+  primary: MOCHA_COLORS.mauve,
+  focus: MOCHA_COLORS.blue,
+  danger: MOCHA_COLORS.red,
+  warning: MOCHA_COLORS.yellow,
+  success: MOCHA_COLORS.green,
+  info: MOCHA_COLORS.blue,
+  border: MOCHA_COLORS.surface1,
+  "border-strong": MOCHA_COLORS.surface2,
+};
+
 async function openCustomSkinModal(page: Page) {
   const dialog = page.getByRole("dialog", { name: /커스텀 컬러 스킴 (추가|수정)/ });
   if (!(await dialog.isVisible())) {
@@ -298,15 +382,15 @@ async function fillCustomSkinForm(
     scheme: string;
     palette: string;
     brightness: "light" | "dark";
-    colors: Record<(typeof PALETTE_KEYS)[number], string>;
+    tokens: Record<RequiredTokenLabel, string>;
   },
 ) {
   await openCustomSkinModal(page);
   await page.getByLabel("스킴 이름", { exact: true }).fill(options.scheme);
   await page.getByLabel("팔레트 이름", { exact: true }).fill(options.palette);
   await page.getByLabel("밝기 구분", { exact: true }).selectOption(options.brightness);
-  for (const key of PALETTE_KEYS) {
-    await page.getByLabel(key, { exact: true }).fill(options.colors[key]);
+  for (const key of REQUIRED_TOKEN_LABELS) {
+    await page.getByLabel(key, { exact: true }).fill(options.tokens[key]);
   }
 }
 
@@ -347,16 +431,90 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   await addSkinButton.click();
   const createDialog = page.getByRole("dialog", { name: "커스텀 컬러 스킴 추가" });
   await expect(createDialog).toBeVisible();
+  // The editor exposes all 15 required semantic tokens by exact label.
+  for (const key of REQUIRED_TOKEN_LABELS) {
+    await expect(createDialog.getByLabel(key, { exact: true })).toBeVisible();
+  }
   await page.keyboard.press("Escape");
   await expect(createDialog).toBeHidden();
   await expect(addSkinButton).toBeFocused();
+
+  // Built-in preset copy, scoped preview, and advanced derived-token overrides.
+  await addSkinButton.click();
+  const dialog = page.getByRole("dialog", { name: "커스텀 컬러 스킴 추가" });
+  await expect(dialog).toBeVisible();
+  const presetSelect = dialog.locator("#theme-editor-preset");
+  await expect(presetSelect).toBeVisible();
+  await presetSelect.selectOption("Catppuccin/Mocha");
+  await expect(dialog.getByLabel("밝기 구분", { exact: true })).toHaveValue("dark");
+  await expect(dialog.getByLabel("base", { exact: true })).toHaveValue("#1e1e2e");
+  await expect(presetSelect).toHaveValue("");
+
+  // The preview is scoped to .theme-preview and does not touch the root tokens.
+  const preview = dialog.locator(".theme-preview");
+  await expect(preview).toBeVisible();
+  expect(
+    await preview.evaluate((element) => element.style.getPropertyValue("--color-base").trim()),
+  ).toBe("#1e1e2e");
+  expect(await cssToken(page, "--color-base")).toBe("#eff1f5");
+
+  // The advanced section lists all 25 derived color tokens with per-token overrides.
+  const advanced = dialog.locator("details.appearance-advanced");
+  await expect(advanced.locator("summary")).toHaveText("고급 설정");
+  await advanced.locator("summary").click();
+  for (const key of DERIVED_TOKEN_LABELS) {
+    await expect(advanced.getByLabel(key, { exact: true })).toBeVisible();
+  }
+
+  // The preset copied the built-in's input-border override.
+  const inputBorder = advanced.getByLabel("input-border", { exact: true });
+  await expect(inputBorder).toHaveValue("#6c708699");
+  await expect(advanced.locator(".appearance-override-marker")).toHaveCount(1);
+  expect(
+    await preview.evaluate((element) =>
+      element.style.getPropertyValue("--color-input-border").trim(),
+    ),
+  ).toBe("#6c708699");
+
+  // A per-token override shows the marker and drives the preview.
+  const shadow = advanced.getByLabel("shadow", { exact: true });
+  await expect(shadow).toHaveValue("");
+  await shadow.fill("#0000ff");
+  await expect(advanced.locator(".appearance-override-marker")).toHaveCount(2);
+  const shadowRow = advanced
+    .locator(".appearance-derived-row")
+    .filter({ has: page.locator("#theme-override-shadow") });
+  await expect(shadowRow.getByText("오버라이드 적용됨")).toBeVisible();
+  expect(
+    await preview.evaluate((element) => element.style.getPropertyValue("--color-shadow").trim()),
+  ).toBe("#0000ff");
+
+  // Per-token reset clears one override and disables its reset button.
+  await advanced.getByRole("button", { name: "shadow 오버라이드 초기화" }).click();
+  await expect(advanced.locator(".appearance-override-marker")).toHaveCount(1);
+  await expect(shadow).toHaveValue("");
+  await expect(advanced.getByRole("button", { name: "shadow 오버라이드 초기화" })).toBeDisabled();
+
+  // Global reset clears every remaining override at once.
+  await inputBorder.fill("#00ff00");
+  await shadow.fill("#0000ff");
+  await expect(advanced.locator(".appearance-override-marker")).toHaveCount(2);
+  await advanced.getByRole("button", { name: "전체 오버라이드 초기화" }).click();
+  await expect(advanced.locator(".appearance-override-marker")).toHaveCount(0);
+  await expect(inputBorder).toHaveValue("");
+  await expect(shadow).toHaveValue("");
+  await expect(advanced.getByRole("button", { name: "전체 오버라이드 초기화" })).toBeDisabled();
+
+  // Close the dirty editor without saving.
+  await dialog.getByRole("button", { name: "커스텀 컬러 스킴 닫기" }).click();
+  await expect(dialog).toBeHidden();
 
   // Add a custom skin: immediately selected and applied.
   await fillCustomSkinForm(page, {
     scheme: "MyScheme",
     palette: "Dawn",
     brightness: "light",
-    colors: { ...LATTE_COLORS, base: "#fafafa" },
+    tokens: { ...LATTE_V2_TOKENS, base: "#fafafa" },
   });
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("radio", { name: /MyScheme\/Dawn/ })).toBeChecked();
@@ -372,7 +530,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     scheme: "MyScheme",
     palette: "Dusk",
     brightness: "dark",
-    colors: { ...MOCHA_COLORS, base: "#181a2a" },
+    tokens: { ...MOCHA_V2_TOKENS, base: "#181a2a" },
   });
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("radio", { name: /MyScheme\/Dawn/ })).toBeVisible();
@@ -388,11 +546,15 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     scheme: "MyScheme",
     palette: "Dawn",
     brightness: "light",
-    colors: LATTE_COLORS,
+    tokens: LATTE_V2_TOKENS,
   });
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "이미 존재하는 스킨입니다: MyScheme/Dawn" })).toBeVisible();
   await expect(page.getByLabel("팔레트 이름", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByLabel("팔레트 이름", { exact: true })).toHaveAttribute(
+    "aria-describedby",
+    "custom-skin-palette-error",
+  );
   await expect(page.getByRole("radio", { name: /MyScheme\/Dusk/ })).toBeChecked();
   expect(await cssToken(page, "--color-base")).toBe("#181a2a");
 
@@ -401,7 +563,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     scheme: "Catppuccin",
     palette: "Fake",
     brightness: "light",
-    colors: LATTE_COLORS,
+    tokens: LATTE_V2_TOKENS,
   });
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "내장 스킴 이름" })).toBeVisible();
@@ -423,11 +585,17 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     scheme: "Bad",
     palette: "Color",
     brightness: "light",
-    colors: { ...LATTE_COLORS, base: "#12345" },
+    tokens: { ...LATTE_V2_TOKENS, base: "#12345" },
   });
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "6자리 16진수 색 값이어야 합니다" })).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "6자리 또는 8자리 16진수 색 값이어야 합니다" }),
+  ).toBeVisible();
   await expect(page.getByLabel("base", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByLabel("base", { exact: true })).toHaveAttribute(
+    "aria-describedby",
+    "theme-token-base-error",
+  );
   await expect(page.getByRole("radio", { name: /Bad\/Color/ })).toHaveCount(0);
   expect(await cssToken(page, "--color-base")).toBe("#181a2a");
 
@@ -436,7 +604,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     scheme: "Low",
     palette: "Contrast",
     brightness: "light",
-    colors: { ...LATTE_COLORS, text: "#777777", base: "#777777" },
+    tokens: { ...LATTE_V2_TOKENS, text: "#777777", base: "#777777" },
   });
   await expect(page.getByRole("note").filter({ hasText: "대비가 낮습니다" }).first()).toBeVisible();
   await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
@@ -475,7 +643,7 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
       scheme: "Sync",
       palette: "Skin",
       brightness: "dark",
-      colors: { ...MOCHA_COLORS, base: "#abcdef" },
+      tokens: { ...MOCHA_V2_TOKENS, base: "#abcdef" },
     });
     await page.getByRole("button", { name: "커스텀 컬러 스킴 추가", exact: true }).click();
     await expect.poll(() => cssToken(secondTab, "--color-base")).toBe("#abcdef");
@@ -485,9 +653,10 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     await secondTab.close();
   }
 
-  // Corrupted stored records keep valid custom skins and ignore invalid entries.
+  // Corrupted v1 records keep valid custom skins and ignore invalid entries.
   await page.evaluate(
     ({ colors }) => {
+      localStorage.removeItem("pda:appearance:v1-backup");
       localStorage.setItem(
         "pda:appearance",
         JSON.stringify({
@@ -509,6 +678,25 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
   await expect(page.getByRole("radio", { name: /Broken\/Color/ })).toHaveCount(0);
   await expect(page.getByRole("radio", { name: /Catppuccin\/Fake/ })).toHaveCount(0);
   expect(await cssToken(page, "--color-base")).toBe("#eeeeee");
+
+  // v1 record migrated to v2 on reload, preserving the original under the backup key.
+  const migration = await page.evaluate(() => {
+    const raw = localStorage.getItem("pda:appearance");
+    let version: unknown = null;
+    if (raw !== null) {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && "version" in parsed) {
+        version = parsed.version;
+      }
+    }
+    return { version, backup: localStorage.getItem("pda:appearance:v1-backup") };
+  });
+  expect(migration.version).toBe(2);
+  expect(migration.backup).not.toBeNull();
+  expect(JSON.parse(migration.backup ?? "null")).toMatchObject({
+    version: 1,
+    skin: "Kept/Good",
+  });
   } finally {
     if (child !== undefined && meta !== undefined) {
       stopRealServerHarness(child, meta.workdir);

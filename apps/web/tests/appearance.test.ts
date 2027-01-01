@@ -45,15 +45,19 @@ import {
   adaptLegacyColorSkinToV2,
   classifyThemeSchemaVersion,
   clearAppearanceMemory,
+  clearAppearanceMemoryV2,
+  colorPickerValue,
   colorSchemeFor,
   contrastRatio,
   contrastWarnings,
   deriveColorTokens,
   getSkinById,
+  initializeStoredAppearanceV2,
   isLegacyColorSkin,
   migrateAppearanceRecordToV2,
   migrateStoredAppearanceToV2,
   mixColors,
+  nonEmptyOverrides,
   normalizeThemeColor,
   parseAppearanceRecord,
   parseAppearanceRecordV2,
@@ -61,6 +65,7 @@ import {
   parseThemeDefinition,
   pickContrast,
   readStoredAppearance,
+  readStoredAppearanceV2,
   resolveDerivedTokenOrder,
   resolveLayoutId,
   resolveSkinId,
@@ -72,11 +77,18 @@ import {
   serializeThemeDefinition,
   skinSwatchColors,
   themeColorFor,
+  themeContrastWarnings,
+  themeEditorInputFromBuiltin,
+  themeEditorInputFromTheme,
   tokenCssVarName,
   validateCustomSkin,
+  validateThemeEditorInput,
   withCustomSkin,
+  withCustomTheme,
   withoutCustomSkin,
+  withoutCustomTheme,
   writeStoredAppearance,
+  writeStoredAppearanceV2,
 } from "../src/appearance.ts";
 import type {
   AppearanceMigrationStorage,
@@ -89,6 +101,7 @@ import type {
   SemanticTokenKey,
   ThemeDefinition,
   ThemeDefinitionValidationOptions,
+  ThemeEditorInput,
   ThemeSchemaVersionKind,
   ThemeSkin,
   ThemeSourceMetadata,
@@ -3300,4 +3313,371 @@ test("AppearanceSettings SkinOptionContent uses skinSwatchColors and not raw ski
   assert.match(body, /swatch\.base/);
   assert.match(body, /swatch\.text/);
   assert.match(body, /swatch\.primary/);
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: user-defined skin editor interface (#131)
+// ---------------------------------------------------------------------------
+
+const NORMALIZED_THEME_TOKENS = { ...VALID_THEME_TOKENS, base: "#16161d" } as const;
+
+function themeEditorInput(overrides: Partial<ThemeEditorInput> = {}): ThemeEditorInput {
+  return {
+    scheme: "Example",
+    palette: "Dark",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: {},
+    ...overrides,
+  };
+}
+
+test("themeContrastWarnings is empty for every built-in skin and flags low-contrast tokens", () => {
+  for (const skin of BUILTIN_SKINS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(skin)), [], skin.id);
+  }
+
+  const lowContrast = resolveThemeTokens({
+    tokens: { ...VALID_THEME_TOKENS, text: VALID_THEME_TOKENS.base },
+  });
+  assert.equal(lowContrast.ok, true);
+  if (!lowContrast.ok) return;
+  const warnings = themeContrastWarnings(lowContrast.theme);
+  assert.ok(warnings.length > 0, "text equal to base must warn");
+  assert.ok(warnings.some((warning) => warning.includes("대비가 낮습니다")));
+});
+
+test("validateThemeEditorInput normalizes valid input and maps field errors", () => {
+  const valid = validateThemeEditorInput(themeEditorInput(), []);
+  assert.equal(valid.ok, true);
+  if (!valid.ok) return;
+  assert.equal(valid.theme.id, "Example/Dark");
+  assert.equal(valid.theme.scheme, "Example");
+  assert.equal(valid.theme.palette, "Dark");
+  assert.equal(valid.theme.brightness, "dark");
+  assert.deepEqual(valid.theme.tokens, NORMALIZED_THEME_TOKENS);
+  assert.equal(valid.theme.overrides, undefined);
+
+  const badToken = validateThemeEditorInput(
+    themeEditorInput({ tokens: { ...VALID_THEME_TOKENS, base: "#12345" } }),
+    [],
+  );
+  assert.equal(badToken.ok, false);
+  if (badToken.ok) return;
+  assert.ok(badToken.errors.tokens?.base, "invalid tokens.base maps to errors.tokens.base");
+
+  const alphaBg = validateThemeEditorInput(
+    themeEditorInput({ tokens: { ...VALID_THEME_TOKENS, bg: "#10101480" } }),
+    [],
+  );
+  assert.equal(alphaBg.ok, false);
+  if (alphaBg.ok) return;
+  assert.ok(alphaBg.errors.tokens?.bg, "alpha in bg maps to errors.tokens.bg");
+
+  const duplicate = validateThemeEditorInput(themeEditorInput(), ["Example/Dark"]);
+  assert.equal(duplicate.ok, false);
+  if (duplicate.ok) return;
+  assert.ok(duplicate.errors.palette, "duplicate id maps to errors.palette");
+
+  const reserved = validateThemeEditorInput(themeEditorInput({ scheme: "Catppuccin" }), []);
+  assert.equal(reserved.ok, false);
+  if (reserved.ok) return;
+  assert.ok(reserved.errors.scheme, "reserved scheme maps to errors.scheme");
+
+  const badOverride = validateThemeEditorInput(
+    themeEditorInput({ overrides: { "input-border": "not-a-color" } }),
+    [],
+  );
+  assert.equal(badOverride.ok, false);
+  if (badOverride.ok) return;
+  assert.ok(
+    badOverride.errors.overrides?.["input-border"],
+    "invalid override maps to errors.overrides[key]",
+  );
+
+  // Whitespace-only overrides are dropped, so the theme omits `overrides`.
+  const emptyOverride = validateThemeEditorInput(
+    themeEditorInput({ overrides: { "input-border": "   " } }),
+    [],
+  );
+  assert.equal(emptyOverride.ok, true);
+  if (!emptyOverride.ok) return;
+  assert.equal("overrides" in emptyOverride.theme, false);
+});
+
+test("withCustomTheme creates, edits, renames, caps, and withoutCustomTheme falls back to Latte", () => {
+  const created = withCustomTheme(DEFAULT_APPEARANCE_V2, themeEditorInput(), undefined);
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal(created.state.skinId, "Example/Dark");
+  assert.deepEqual(
+    created.state.customSkins.map((theme) => theme.id),
+    ["Example/Dark"],
+  );
+
+  // Editing the active theme renames it and follows the new id.
+  const renamed = withCustomTheme(
+    created.state,
+    themeEditorInput({ palette: "Light" }),
+    "Example/Dark",
+  );
+  assert.equal(renamed.ok, true);
+  if (!renamed.ok) return;
+  assert.equal(renamed.state.skinId, "Example/Light");
+  assert.deepEqual(
+    renamed.state.customSkins.map((theme) => theme.id),
+    ["Example/Light"],
+  );
+
+  // Editing an inactive theme keeps the current selection.
+  const added = withCustomTheme(renamed.state, themeEditorInput({ palette: "Extra" }), undefined);
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  assert.equal(added.state.skinId, "Example/Extra");
+  const editedInactive = withCustomTheme(
+    added.state,
+    themeEditorInput({ palette: "Renamed" }),
+    "Example/Light",
+  );
+  assert.equal(editedInactive.ok, true);
+  if (!editedInactive.ok) return;
+  assert.equal(editedInactive.state.skinId, "Example/Extra");
+  assert.deepEqual(
+    editedInactive.state.customSkins.map((theme) => theme.id),
+    ["Example/Renamed", "Example/Extra"],
+  );
+
+  // Built-in edits and unknown ids are rejected.
+  const builtinEdit = withCustomTheme(added.state, themeEditorInput(), "Catppuccin/Latte");
+  assert.equal(builtinEdit.ok, false);
+  if (!builtinEdit.ok) assert.match(builtinEdit.errors.form ?? "", /내장 컬러 스킴/);
+  const unknownEdit = withCustomTheme(added.state, themeEditorInput(), "Missing/Theme");
+  assert.equal(unknownEdit.ok, false);
+  if (!unknownEdit.ok) assert.match(unknownEdit.errors.form ?? "", /찾을 수 없습니다/);
+
+  // The 64-theme cap blocks new themes.
+  const fullThemes = Array.from({ length: MAX_CUSTOM_THEMES }, (_, index) =>
+    parsedTheme(validThemeInput({ scheme: "Cap", palette: `P${index}` })),
+  );
+  const capped = withCustomTheme(
+    { ...DEFAULT_APPEARANCE_V2, customSkins: fullThemes },
+    themeEditorInput({ scheme: "Cap", palette: "Overflow" }),
+    undefined,
+  );
+  assert.equal(capped.ok, false);
+  if (!capped.ok) assert.match(capped.errors.form ?? "", /최대 64개/);
+
+  // Deleting the active theme falls back to Catppuccin/Latte.
+  const deletedActive = withoutCustomTheme(added.state, "Example/Extra");
+  assert.equal(deletedActive.skinId, DEFAULT_SKIN_ID);
+  assert.equal(DEFAULT_SKIN_ID, "Catppuccin/Latte");
+  assert.deepEqual(
+    deletedActive.customSkins.map((theme) => theme.id),
+    ["Example/Light"],
+  );
+
+  // Built-in delete is a no-op.
+  assert.equal(withoutCustomTheme(added.state, "Catppuccin/Latte"), added.state);
+});
+
+test("themeEditorInputFromBuiltin copies Catppuccin/Latte and Theme input round-trips", () => {
+  const builtin = themeEditorInputFromBuiltin("Catppuccin/Latte");
+  assert.ok(builtin, "Catppuccin/Latte must produce an editor input");
+  if (!builtin) return;
+  assert.equal(builtin.scheme, "");
+  assert.equal(builtin.palette, "");
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(builtin.tokens[key], LATTE_COLORS[LEGACY_PALETTE_TOKEN_MAP[key]], key);
+  }
+  assert.equal(
+    builtin.overrides["input-border"],
+    `${LATTE_COLORS.overlay0}${LEGACY_INPUT_BORDER_ALPHA_HEX}`,
+  );
+
+  const adapted = adaptLegacyColorSkinToV2(getSkinById("Catppuccin/Latte"), {
+    allowReservedScheme: true,
+  });
+  assert.equal(adapted.ok, true);
+  if (!adapted.ok) return;
+  const expected = themeEditorInputFromTheme(adapted.theme);
+  assert.deepEqual(builtin.tokens, expected.tokens);
+  assert.deepEqual(builtin.overrides, expected.overrides);
+
+  assert.equal(themeEditorInputFromBuiltin("Missing/Theme"), null);
+
+  const theme = parsedTheme(validThemeInput({ overrides: { "input-border": "#4a4a6399" } }));
+  const roundTrip = validateThemeEditorInput(themeEditorInputFromTheme(theme), []);
+  assert.equal(roundTrip.ok, true);
+  if (!roundTrip.ok) return;
+  assert.deepEqual(roundTrip.theme, theme);
+});
+
+test("colorPickerValue strips alpha and nonEmptyOverrides drops blank or non-overridable entries", () => {
+  assert.equal(colorPickerValue("#4a4a6399"), "#4a4a63");
+  assert.equal(colorPickerValue("#4A4A63FF"), "#4a4a63");
+  assert.equal(colorPickerValue("#123456"), "#123456");
+  assert.equal(colorPickerValue("  4a4a63  "), "#4a4a63");
+  assert.equal(colorPickerValue(undefined), "#000000");
+  assert.equal(colorPickerValue(null), "#000000");
+  assert.equal(colorPickerValue(""), "#000000");
+  assert.equal(colorPickerValue("not-a-color"), "#000000");
+
+  assert.deepEqual(
+    nonEmptyOverrides({
+      "input-border": "  ",
+      shadow: "#000000",
+      "text-shadow": "",
+    }),
+    { shadow: "#000000" },
+  );
+
+  // Non-overridable keys are dropped even when present in the map.
+  const withNonOverridable: Record<string, string> = {
+    "stage-bg": "linear-gradient(red, blue)",
+    text: "#ffffff",
+    shadow: "#111111",
+  };
+  assert.deepEqual(nonEmptyOverrides(withNonOverridable), { shadow: "#111111" });
+});
+
+test("v2 storage helpers migrate v1 on initialize, read v1 without writing, and persist version 2", () => {
+  const v1Raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Sample/Dusk",
+    customSkins: [
+      {
+        id: "Sample/Dusk",
+        scheme: "Sample",
+        palette: "Dusk",
+        brightness: "dark",
+        colors: { ...getSkinById("Catppuccin/Mocha").colors },
+      },
+    ],
+  });
+
+  // readStoredAppearanceV2 migrates a v1 record in memory without writing.
+  const readFake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: v1Raw });
+  const readState = readStoredAppearanceV2(readFake.storage);
+  assert.equal(readState.skinId, "Sample/Dusk");
+  assert.equal(readState.customSkins.length, 1);
+  assert.equal(readFake.writes.length, 0);
+  assert.equal(readFake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+
+  // initializeStoredAppearanceV2 backs up v1 before writing the v2 record.
+  const initFake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: v1Raw });
+  const initialized = initializeStoredAppearanceV2(initFake.storage);
+  assert.equal(initialized.skinId, "Sample/Dusk");
+  assert.equal(APPEARANCE_V1_BACKUP_KEY, "pda:appearance:v1-backup");
+  assert.deepEqual(
+    initFake.writes.map((write) => write.key),
+    [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY],
+  );
+  assert.equal(initFake.entries.get(APPEARANCE_V1_BACKUP_KEY), v1Raw);
+  const migratedRecord = initFake.entries.get(APPEARANCE_STORAGE_KEY);
+  assert.ok(migratedRecord);
+  if (migratedRecord === undefined) return;
+  assert.equal(
+    (JSON.parse(migratedRecord) as { version: number }).version,
+    APPEARANCE_STORAGE_VERSION_V2,
+  );
+
+  // writeStoredAppearanceV2 persists a version 2 record and returns the normalized state.
+  const writeFake = fakeStorage({});
+  const written = writeStoredAppearanceV2(
+    { layout: "affection", skinId: "Catppuccin/Mocha", customSkins: [] },
+    writeFake.storage,
+  );
+  assert.equal(written.skinId, "Catppuccin/Mocha");
+  const persisted = writeFake.entries.get(APPEARANCE_STORAGE_KEY);
+  assert.ok(persisted);
+  if (persisted === undefined) return;
+  assert.equal((JSON.parse(persisted) as { version: number }).version, 2);
+  assert.deepEqual(parseAppearanceRecordV2(persisted), written);
+});
+
+test("writeStoredAppearanceV2 backs up a pre-existing v1 record and never replaces an existing backup", () => {
+  const v1Raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Sample/Dusk",
+    customSkins: [],
+  });
+  const nextState: AppearanceStateV2 = {
+    layout: "affection",
+    skinId: "Catppuccin/Mocha",
+    customSkins: [],
+  };
+
+  // The v1 record is backed up before the v2 record overwrites the main key.
+  const fake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: v1Raw });
+  const written = writeStoredAppearanceV2(nextState, fake.storage);
+  assert.equal(written.skinId, "Catppuccin/Mocha");
+  assert.deepEqual(
+    fake.writes.map((write) => write.key),
+    [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY],
+  );
+  assert.equal(fake.entries.get(APPEARANCE_V1_BACKUP_KEY), v1Raw);
+  const storedV2 = fake.entries.get(APPEARANCE_STORAGE_KEY);
+  assert.ok(storedV2);
+  if (storedV2 === undefined) return;
+  assert.equal((JSON.parse(storedV2) as { version: number }).version, APPEARANCE_STORAGE_VERSION_V2);
+
+  // A corrupt non-v2 record is also preserved as a backup.
+  const corrupt = fakeStorage({ [APPEARANCE_STORAGE_KEY]: "not json" });
+  writeStoredAppearanceV2(nextState, corrupt.storage);
+  assert.equal(corrupt.entries.get(APPEARANCE_V1_BACKUP_KEY), "not json");
+
+  // An existing backup is never overwritten.
+  const existing = fakeStorage({
+    [APPEARANCE_STORAGE_KEY]: v1Raw,
+    [APPEARANCE_V1_BACKUP_KEY]: "earlier-backup",
+  });
+  writeStoredAppearanceV2(nextState, existing.storage);
+  assert.equal(existing.entries.get(APPEARANCE_V1_BACKUP_KEY), "earlier-backup");
+  assert.deepEqual(
+    existing.writes.map((write) => write.key),
+    [APPEARANCE_STORAGE_KEY],
+  );
+
+  // An already-v2 record needs no backup.
+  const alreadyV2 = serializeAppearanceRecordV2({
+    layout: "affection",
+    skinId: "Catppuccin/Latte",
+    customSkins: [],
+  });
+  const v2Fake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: alreadyV2 });
+  writeStoredAppearanceV2(nextState, v2Fake.storage);
+  assert.equal(v2Fake.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
+  assert.deepEqual(
+    v2Fake.writes.map((write) => write.key),
+    [APPEARANCE_STORAGE_KEY],
+  );
+});
+
+test("writeStoredAppearanceV2 memory fallback is cleared by clearAppearanceMemoryV2", () => {
+  try {
+    clearAppearanceMemoryV2();
+    assert.equal(readStoredAppearanceV2().skinId, DEFAULT_SKIN_ID);
+    const written = writeStoredAppearanceV2({
+      layout: "affection",
+      skinId: "Catppuccin/Mocha",
+      customSkins: [],
+    });
+    assert.equal(written.skinId, "Catppuccin/Mocha");
+    assert.equal(readStoredAppearanceV2().skinId, "Catppuccin/Mocha");
+  } finally {
+    clearAppearanceMemoryV2();
+  }
+  assert.equal(readStoredAppearanceV2().skinId, DEFAULT_SKIN_ID);
+});
+
+test("AppearanceSettings uses the v2 theme editor and no longer imports PALETTE_COLOR_KEYS", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AppearanceSettings.tsx"),
+    "utf8",
+  );
+  assert.equal(source.includes("PALETTE_COLOR_KEYS"), false);
+  assert.match(source, /REQUIRED_TOKEN_KEYS/);
+  assert.match(source, /themeContrastWarnings/);
 });

@@ -578,21 +578,27 @@ test("Mobile stage fills the workspace and the conversation sheet is translucent
 });
 
 test("custom skin modal dismiss guard protects dirty form data", async () => {
-  const { isCustomSkinFormDirty, shouldCloseCustomSkinModal } = await load(
+  const { isThemeEditorDirty, shouldCloseCustomSkinModal } = await load(
     "/src/AppearanceSettings.tsx",
   );
-  const empty = {
-    scheme: "",
-    palette: "",
-    brightness: "light",
-    colors: {},
-  };
-  assert.equal(isCustomSkinFormDirty(empty, empty), false);
-  assert.equal(isCustomSkinFormDirty({ ...empty, scheme: "MyScheme" }, empty), true);
-  assert.equal(isCustomSkinFormDirty({ ...empty, palette: "Dawn" }, empty), true);
-  assert.equal(isCustomSkinFormDirty({ ...empty, brightness: "dark" }, empty), true);
+  const { emptyThemeEditorInput } = await load("/src/appearance.ts");
+  const baseline = emptyThemeEditorInput();
+  assert.equal(isThemeEditorDirty(baseline, baseline), false);
+  assert.equal(isThemeEditorDirty({ ...baseline, scheme: "MyScheme" }, baseline), true);
+  assert.equal(isThemeEditorDirty({ ...baseline, palette: "Dawn" }, baseline), true);
+  assert.equal(isThemeEditorDirty({ ...baseline, brightness: "dark" }, baseline), true);
   assert.equal(
-    isCustomSkinFormDirty({ ...empty, colors: { base: "#ffffff" } }, empty),
+    isThemeEditorDirty(
+      { ...baseline, tokens: { ...baseline.tokens, base: "#ffffff" } },
+      baseline,
+    ),
+    true,
+  );
+  assert.equal(
+    isThemeEditorDirty(
+      { ...baseline, overrides: { "input-border": "#ffffff99" } },
+      baseline,
+    ),
     true,
   );
   assert.equal(shouldCloseCustomSkinModal(true), false);

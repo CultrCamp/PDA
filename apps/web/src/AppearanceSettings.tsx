@@ -1,23 +1,36 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { CSSProperties, FormEvent } from "react";
 import { useAppearance } from "./useAppearance";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import {
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SCHEME,
   CATPPUCCIN_SOURCE_URL,
+  DERIVED_COLOR_TOKEN_KEYS,
   LAYOUT_IDS,
-  PALETTE_COLOR_KEYS,
-  contrastWarnings,
-  parsePaletteColors,
+  REQUIRED_TOKEN_KEYS,
+  colorPickerValue,
+  emptyThemeEditorInput,
+  nonEmptyOverrides,
+  normalizeThemeColor,
   resolveLayoutId,
+  resolveSkinTheme,
+  resolveThemeTokens,
+  resolvedThemeCssVariables,
   skinSwatchColors,
+  themeContrastWarnings,
+  themeEditorInputFromBuiltin,
+  themeEditorInputFromTheme,
 } from "./appearance";
 import type {
-  ColorSkin,
-  CustomSkinInput,
+  Brightness,
   LayoutId,
-  SkinValidationErrors,
+  OverridableTokenKey,
+  RequiredTokenKey,
+  ThemeDefinition,
+  ThemeEditorErrors,
+  ThemeEditorInput,
+  ThemeSkin,
 } from "./appearance";
 import { Badge, Button } from "./ui/primitives";
 
@@ -28,25 +41,22 @@ const LAYOUT_OPTIONS: Record<LayoutId, { label: string; description: string }> =
   },
 };
 
-const EMPTY_COLORS = Object.fromEntries(
-  PALETTE_COLOR_KEYS.map((key) => [key, ""]),
-) as Record<string, string>;
+// Required semantic tokens grouped by role (docs/COLOR_SCHEME.md §8).
+const TOKEN_GROUPS: ReadonlyArray<{ legend: string; keys: readonly RequiredTokenKey[] }> = [
+  { legend: "배경 · 표면", keys: ["bg", "base", "surface", "surface-2"] },
+  { legend: "텍스트", keys: ["text", "text-muted"] },
+  { legend: "강조 · 포커스", keys: ["primary", "on-primary", "focus"] },
+  { legend: "상태", keys: ["danger", "warning", "success", "info"] },
+  { legend: "테두리", keys: ["border", "border-strong"] },
+];
 
-const EMPTY_FORM: CustomSkinInput = {
-  scheme: "",
-  palette: "",
-  brightness: "light",
-  colors: EMPTY_COLORS,
-};
+const EMPTY_FORM: ThemeEditorInput = emptyThemeEditorInput();
 
-function brightnessLabel(brightness: ColorSkin["brightness"]): string {
+function brightnessLabel(brightness: Brightness): string {
   return brightness === "dark" ? "Dark" : "Light";
 }
 
-export function isCustomSkinFormDirty(
-  form: CustomSkinInput,
-  baseline: CustomSkinInput,
-): boolean {
+export function isThemeEditorDirty(form: ThemeEditorInput, baseline: ThemeEditorInput): boolean {
   if (
     form.scheme !== baseline.scheme ||
     form.palette !== baseline.palette ||
@@ -54,8 +64,11 @@ export function isCustomSkinFormDirty(
   ) {
     return true;
   }
-  for (const key of PALETTE_COLOR_KEYS) {
-    if ((form.colors[key] ?? "") !== (baseline.colors[key] ?? "")) return true;
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    if ((form.tokens[key] ?? "") !== (baseline.tokens[key] ?? "")) return true;
+  }
+  for (const key of DERIVED_COLOR_TOKEN_KEYS) {
+    if ((form.overrides[key] ?? "") !== (baseline.overrides[key] ?? "")) return true;
   }
   return false;
 }
@@ -65,7 +78,7 @@ export function shouldCloseCustomSkinModal(dirty: boolean): boolean {
   return !dirty;
 }
 
-function SkinOptionContent({ skin }: { skin: ColorSkin }) {
+function SkinOptionContent({ skin }: { skin: ThemeSkin }) {
   const swatch = skinSwatchColors(skin);
   return (
     <>
@@ -90,28 +103,46 @@ export function AppearanceSettings() {
     customSkins,
     setLayout,
     setSkin,
-    saveCustomSkin,
-    deleteCustomSkin,
+    saveCustomTheme,
+    deleteCustomTheme,
     resetAppearance,
   } = useAppearance();
   const current = resolveLayoutId(layout);
 
   const [formOpen, setFormOpen] = useState(false);
-  const [form, setForm] = useState<CustomSkinInput>(EMPTY_FORM);
+  const [form, setForm] = useState<ThemeEditorInput>(EMPTY_FORM);
+  const [presetId, setPresetId] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [errors, setErrors] = useState<SkinValidationErrors>({});
+  const [errors, setErrors] = useState<ThemeEditorErrors>({});
   const [feedback, setFeedback] = useState("");
   const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  const previewColors = useMemo(() => parsePaletteColors(form.colors), [form.colors]);
+  // The preview resolves the current input before the theme is saved or applied.
+  const previewResolution = useMemo(
+    () =>
+      resolveThemeTokens({
+        tokens: form.tokens,
+        overrides: nonEmptyOverrides(form.overrides),
+      }),
+    [form.tokens, form.overrides],
+  );
+  // Derived token values without overrides, shown next to each override input.
+  const computedResolution = useMemo(
+    () => resolveThemeTokens({ tokens: form.tokens }),
+    [form.tokens],
+  );
+  const computedTheme = computedResolution.ok ? computedResolution.theme : null;
+  // An in-progress invalid override must not blank the preview: fall back to
+  // the computed theme (required tokens without overrides) while it is valid.
+  const previewTheme = previewResolution.ok ? previewResolution.theme : computedTheme;
   const previewWarnings = useMemo(
-    () => (previewColors ? contrastWarnings(previewColors) : []),
-    [previewColors],
+    () => (previewTheme ? themeContrastWarnings(previewTheme) : []),
+    [previewTheme],
   );
 
   const builtinGroups = useMemo(() => {
-    const groups = new Map<string, ColorSkin[]>();
+    const groups = new Map<string, ThemeSkin[]>();
     for (const skin of builtinSkins) {
       const list = groups.get(skin.scheme) ?? [];
       list.push(skin);
@@ -121,47 +152,120 @@ export function AppearanceSettings() {
   }, [builtinSkins]);
 
   const customGroups = useMemo(() => {
-    const groups = new Map<string, ColorSkin[]>();
-    for (const skin of customSkins) {
-      const list = groups.get(skin.scheme) ?? [];
-      list.push(skin);
-      groups.set(skin.scheme, list);
+    const groups = new Map<string, ThemeDefinition[]>();
+    for (const theme of customSkins) {
+      const list = groups.get(theme.scheme) ?? [];
+      list.push(theme);
+      groups.set(theme.scheme, list);
     }
     return [...groups.entries()];
   }, [customSkins]);
 
-  function updateField(field: "scheme" | "palette" | "brightness", value: string) {
-    setForm((previous) => ({ ...previous, [field]: value }));
-    setErrors((previous) => ({ ...previous, [field]: undefined, form: undefined }));
-    setFeedback("");
-  }
+  const customWarnings = useMemo(() => {
+    const warnings = new Map<string, string[]>();
+    for (const theme of customSkins) {
+      warnings.set(theme.id, themeContrastWarnings(resolveSkinTheme(theme)));
+    }
+    return warnings;
+  }, [customSkins]);
 
-  function updateColor(key: string, value: string) {
-    setForm((previous) => ({ ...previous, colors: { ...previous.colors, [key]: value } }));
+  function updateNameField(field: "scheme" | "palette", value: string) {
+    setForm((previous) =>
+      field === "scheme" ? { ...previous, scheme: value } : { ...previous, palette: value },
+    );
     setErrors((previous) => {
-      if (!previous.colors) return { ...previous, form: undefined };
-      const colors = { ...previous.colors };
-      delete colors[key];
-      return { ...previous, colors: Object.keys(colors).length > 0 ? colors : undefined, form: undefined };
+      const next: ThemeEditorErrors = { ...previous, form: undefined };
+      if (field === "scheme") next.scheme = undefined;
+      else next.palette = undefined;
+      return next;
     });
     setFeedback("");
   }
 
-  const baselineForm = useMemo<CustomSkinInput>(() => {
+  function updateBrightness(value: Brightness) {
+    setForm((previous) => ({ ...previous, brightness: value }));
+    setErrors((previous) => ({ ...previous, brightness: undefined, form: undefined }));
+    setFeedback("");
+  }
+
+  function updateToken(key: RequiredTokenKey, value: string) {
+    setForm((previous) => ({ ...previous, tokens: { ...previous.tokens, [key]: value } }));
+    setErrors((previous) => {
+      if (!previous.tokens) return { ...previous, form: undefined };
+      const tokens = { ...previous.tokens };
+      delete tokens[key];
+      return {
+        ...previous,
+        tokens: Object.keys(tokens).length > 0 ? tokens : undefined,
+        form: undefined,
+      };
+    });
+    setFeedback("");
+  }
+
+  function updateOverride(key: OverridableTokenKey, value: string) {
+    setForm((previous) => ({ ...previous, overrides: { ...previous.overrides, [key]: value } }));
+    setErrors((previous) => {
+      if (!previous.overrides) return { ...previous, form: undefined };
+      const overrides = { ...previous.overrides };
+      delete overrides[key];
+      return {
+        ...previous,
+        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        form: undefined,
+      };
+    });
+    setFeedback("");
+  }
+
+  function resetOverride(key: OverridableTokenKey) {
+    setForm((previous) => {
+      const overrides = { ...previous.overrides };
+      delete overrides[key];
+      return { ...previous, overrides };
+    });
+    setErrors((previous) => {
+      if (!previous.overrides) return { ...previous, form: undefined };
+      const overrides = { ...previous.overrides };
+      delete overrides[key];
+      return {
+        ...previous,
+        overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        form: undefined,
+      };
+    });
+  }
+
+  function resetAllOverrides() {
+    setForm((previous) => ({ ...previous, overrides: {} }));
+    setErrors((previous) => ({ ...previous, overrides: undefined, form: undefined }));
+  }
+
+  function applyBuiltinPreset(builtinId: string) {
+    // The selector is an action, not a value: it returns to "선택 안 함" so the
+    // same preset can be applied again.
+    setPresetId("");
+    if (builtinId.length === 0) return;
+    const preset = themeEditorInputFromBuiltin(builtinId);
+    if (!preset) return;
+    setForm((previous) => ({
+      ...previous,
+      brightness: preset.brightness,
+      tokens: { ...preset.tokens },
+      overrides: { ...preset.overrides },
+    }));
+    setErrors({});
+    setFeedback("");
+  }
+
+  const baselineForm = useMemo<ThemeEditorInput>(() => {
     if (editingId) {
-      const skin = customSkins.find((item) => item.id === editingId);
-      if (skin) {
-        return {
-          scheme: skin.scheme,
-          palette: skin.palette,
-          brightness: skin.brightness,
-          colors: { ...skin.colors },
-        };
-      }
+      const theme = customSkins.find((item) => item.id === editingId);
+      if (theme) return themeEditorInputFromTheme(theme);
     }
     return EMPTY_FORM;
   }, [customSkins, editingId]);
-  const dirty = isCustomSkinFormDirty(form, baselineForm);
+  const dirty = isThemeEditorDirty(form, baselineForm);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
@@ -186,14 +290,9 @@ export function AppearanceSettings() {
     setFormOpen(true);
   }
 
-  function startEdit(skin: ColorSkin) {
-    setEditingId(skin.id);
-    setForm({
-      scheme: skin.scheme,
-      palette: skin.palette,
-      brightness: skin.brightness,
-      colors: { ...skin.colors },
-    });
+  function startEdit(theme: ThemeDefinition) {
+    setEditingId(theme.id);
+    setForm(themeEditorInputFromTheme(theme));
     setErrors({});
     setFeedback("");
     setFormOpen(true);
@@ -201,7 +300,7 @@ export function AppearanceSettings() {
 
   function submitCustomSkin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const result = saveCustomSkin(form, editingId ?? undefined);
+    const result = saveCustomTheme(form, editingId ?? undefined);
     if (!result.ok) {
       setErrors(result.errors);
       setFeedback("");
@@ -209,19 +308,21 @@ export function AppearanceSettings() {
     }
     setFeedback(
       editingId
-        ? `커스텀 컬러 스킴을 수정했습니다: ${result.skin.id}`
-        : `커스텀 컬러 스킴을 추가하고 선택했습니다: ${result.skin.id}`,
+        ? `커스텀 컬러 스킴을 수정했습니다: ${result.theme.id}`
+        : `커스텀 컬러 스킴을 추가하고 선택했습니다: ${result.theme.id}`,
     );
     closeForm();
   }
 
-  function removeCustomSkin(skin: ColorSkin) {
-    deleteCustomSkin(skin.id);
-    if (editingId === skin.id) closeForm();
-    setFeedback(`커스텀 컬러 스킴을 삭제했습니다: ${skin.id}`);
+  function removeCustomSkin(theme: ThemeDefinition) {
+    deleteCustomTheme(theme.id);
+    if (editingId === theme.id) closeForm();
+    setFeedback(`커스텀 컬러 스킴을 삭제했습니다: ${theme.id}`);
   }
 
-  const totalBuiltin = builtinSkins.length;
+  const hasAnyOverride = DERIVED_COLOR_TOKEN_KEYS.some(
+    (key) => (form.overrides[key] ?? "").trim().length > 0,
+  );
 
   return (
     <div className="appearance-settings">
@@ -254,7 +355,7 @@ export function AppearanceSettings() {
 
       <section className="ui-card settings-card appearance-section appearance-skin-section" aria-label="컬러 스킴">
         <div className="settings-card-head">
-          <h2>내장 · 커스텀 컬러 스킴 ({builtinGroups.length}개 스킴 · {totalBuiltin}개 내장)</h2>
+          <h2>컬러 스킴</h2>
           <Button
             type="button"
             variant="primary"
@@ -290,30 +391,30 @@ export function AppearanceSettings() {
             ))}
           </fieldset>
         ))}
-        {customGroups.map(([scheme, skins]) => (
+        {customGroups.map(([scheme, themes]) => (
           <fieldset key={scheme} className="appearance-skin-options">
             <legend>{scheme} (커스텀)</legend>
-            {skins.map((skin) => {
-              const warnings = contrastWarnings(skin.colors);
+            {themes.map((theme) => {
+              const warnings = customWarnings.get(theme.id) ?? [];
               return (
-                <div key={skin.id} className="appearance-custom-skin-row">
+                <div key={theme.id} className="appearance-custom-skin-row">
                   <label className="appearance-skin-option">
                     <input
                       type="radio"
                       name="appearance-skin"
-                      value={skin.id}
-                      checked={skinId === skin.id}
-                      onChange={() => setSkin(skin.id)}
+                      value={theme.id}
+                      checked={skinId === theme.id}
+                      onChange={() => setSkin(theme.id)}
                     />
-                    <SkinOptionContent skin={skin} />
-                    {skinId === skin.id && <Badge tone="success">✓ 적용 중</Badge>}
+                    <SkinOptionContent skin={theme} />
+                    {skinId === theme.id && <Badge tone="success">✓ 적용 중</Badge>}
                   </label>
                   <div className="appearance-custom-skin-actions">
-                    <Button size="sm" variant="ghost" onClick={() => startEdit(skin)}>
-                      {skin.id} 수정
+                    <Button size="sm" variant="ghost" onClick={() => startEdit(theme)}>
+                      {theme.id} 수정
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => removeCustomSkin(skin)}>
-                      {skin.id} 삭제
+                    <Button size="sm" variant="ghost" onClick={() => removeCustomSkin(theme)}>
+                      {theme.id} 삭제
                     </Button>
                   </div>
                   {warnings.length > 0 && (
@@ -386,7 +487,7 @@ export function AppearanceSettings() {
                     value={form.scheme}
                     aria-invalid={errors.scheme ? true : undefined}
                     aria-describedby={errors.scheme ? "custom-skin-scheme-error" : undefined}
-                    onChange={(event) => updateField("scheme", event.target.value)}
+                    onChange={(event) => updateNameField("scheme", event.target.value)}
                   />
                   {errors.scheme && (
                     <p id="custom-skin-scheme-error" className="appearance-field-error" role="alert">
@@ -401,7 +502,7 @@ export function AppearanceSettings() {
                     value={form.palette}
                     aria-invalid={errors.palette ? true : undefined}
                     aria-describedby={errors.palette ? "custom-skin-palette-error" : undefined}
-                    onChange={(event) => updateField("palette", event.target.value)}
+                    onChange={(event) => updateNameField("palette", event.target.value)}
                   />
                   {errors.palette && (
                     <p id="custom-skin-palette-error" className="appearance-field-error" role="alert">
@@ -416,7 +517,9 @@ export function AppearanceSettings() {
                     value={form.brightness}
                     aria-invalid={errors.brightness ? true : undefined}
                     aria-describedby={errors.brightness ? "custom-skin-brightness-error" : undefined}
-                    onChange={(event) => updateField("brightness", event.target.value)}
+                    onChange={(event) =>
+                      updateBrightness(event.target.value === "dark" ? "dark" : "light")
+                    }
                   >
                     <option value="light">light (밝은 팔레트)</option>
                     <option value="dark">dark (어두운 팔레트)</option>
@@ -431,36 +534,182 @@ export function AppearanceSettings() {
                     </p>
                   )}
                 </div>
+                <div className="appearance-form-field">
+                  <label htmlFor="theme-editor-preset">내장 컬러 스킴에서 채우기</label>
+                  <select
+                    id="theme-editor-preset"
+                    value={presetId}
+                    onChange={(event) => applyBuiltinPreset(event.target.value)}
+                  >
+                    <option value="">선택 안 함</option>
+                    {builtinSkins.map((skin) => (
+                      <option key={skin.id} value={skin.id}>
+                        {skin.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <fieldset className="appearance-color-grid">
-                <legend>팔레트 26색 값 (6자리 16진수)</legend>
-                {PALETTE_COLOR_KEYS.map((key) => {
-                  const error = errors.colors?.[key];
-                  return (
-                    <div key={key} className="appearance-color-field">
-                      <label htmlFor={`custom-color-${key}`}>{key}</label>
-                      <input
-                        id={`custom-color-${key}`}
-                        value={form.colors[key] ?? ""}
-                        placeholder="#rrggbb"
-                        aria-invalid={error ? true : undefined}
-                        aria-describedby={error ? `custom-color-${key}-error` : undefined}
-                        onChange={(event) => updateColor(key, event.target.value)}
-                      />
-                      {error && (
-                        <p
-                          id={`custom-color-${key}-error`}
-                          className="appearance-field-error"
-                          role="alert"
-                        >
-                          {error}
-                        </p>
-                      )}
+              <div className="appearance-token-groups">
+                {TOKEN_GROUPS.map((group) => (
+                  <fieldset key={group.legend} className="appearance-token-group">
+                    <legend>{group.legend}</legend>
+                    <div className="appearance-token-grid">
+                      {group.keys.map((key) => {
+                        const error = errors.tokens?.[key];
+                        return (
+                          <div key={key} className="appearance-token-field">
+                            <label htmlFor={`theme-token-${key}`}>{key}</label>
+                            <input
+                              type="color"
+                              className="appearance-token-picker"
+                              aria-label={`${key} 색상 선택기`}
+                              value={colorPickerValue(form.tokens[key])}
+                              onChange={(event) => updateToken(key, event.target.value)}
+                            />
+                            <input
+                              id={`theme-token-${key}`}
+                              className="appearance-token-hex"
+                              value={form.tokens[key]}
+                              placeholder="#rrggbb"
+                              spellCheck={false}
+                              autoComplete="off"
+                              aria-invalid={error ? true : undefined}
+                              aria-describedby={error ? `theme-token-${key}-error` : undefined}
+                              onChange={(event) => updateToken(key, event.target.value)}
+                            />
+                            {error && (
+                              <p
+                                id={`theme-token-${key}-error`}
+                                className="appearance-field-error"
+                                role="alert"
+                              >
+                                {error}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
-              </fieldset>
+                  </fieldset>
+                ))}
+              </div>
+
+              <details className="appearance-advanced">
+                <summary>고급 설정</summary>
+                <fieldset>
+                  <legend>파생 토큰</legend>
+                  <div className="appearance-derived-list">
+                    {DERIVED_COLOR_TOKEN_KEYS.map((key) => {
+                      const overrideValue = form.overrides[key] ?? "";
+                      const hasOverride = overrideValue.trim().length > 0;
+                      const overrideError = errors.overrides?.[key];
+                      const computedValue = computedTheme?.[key];
+                      const normalizedOverride = hasOverride
+                        ? normalizeThemeColor(overrideValue, true)
+                        : null;
+                      const overrideApplied =
+                        normalizedOverride !== null &&
+                        computedValue !== undefined &&
+                        normalizedOverride !== computedValue;
+                      return (
+                        <div key={key} className="appearance-derived-row">
+                          <label htmlFor={`theme-override-${key}`}>{key}</label>
+                          <span id={`theme-derived-${key}`} className="appearance-derived-computed">
+                            {computedTheme?.[key] ?? ""}
+                          </span>
+                          <input
+                            id={`theme-override-${key}`}
+                            className="appearance-token-hex"
+                            value={overrideValue}
+                            placeholder="#rrggbb 또는 #rrggbbaa"
+                            spellCheck={false}
+                            autoComplete="off"
+                            aria-invalid={overrideError ? true : undefined}
+                            aria-describedby={`theme-derived-${key}${
+                              overrideError ? ` theme-override-${key}-error` : ""
+                            }`}
+                            onChange={(event) => updateOverride(key, event.target.value)}
+                          />
+                          {overrideApplied && (
+                            <span className="appearance-override-marker">오버라이드 적용됨</span>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`${key} 오버라이드 초기화`}
+                            disabled={!hasOverride}
+                            onClick={() => resetOverride(key)}
+                          >
+                            초기화
+                          </Button>
+                          {overrideError && (
+                            <p
+                              id={`theme-override-${key}-error`}
+                              className="appearance-field-error"
+                              role="alert"
+                            >
+                              {overrideError}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="appearance-actions">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={!hasAnyOverride}
+                      onClick={resetAllOverrides}
+                    >
+                      전체 오버라이드 초기화
+                    </Button>
+                  </div>
+                </fieldset>
+              </details>
+
+              <section className="appearance-preview" aria-label="미리보기">
+                <h3>미리보기</h3>
+                {previewTheme ? (
+                  <div
+                    className="theme-preview"
+                    style={resolvedThemeCssVariables(previewTheme) as CSSProperties}
+                  >
+                    <div className="theme-preview-card">
+                      <p>
+                        <strong>카드 제목</strong>
+                      </p>
+                      <p>본문 텍스트</p>
+                      <p className="theme-preview-muted">보조 텍스트</p>
+                    </div>
+                    <div className="theme-preview-row">
+                      <span className="theme-preview-button primary">주요</span>
+                      <span className="theme-preview-button secondary">보조</span>
+                      <span className="theme-preview-button ghost">고스트</span>
+                    </div>
+                    <div className="theme-preview-row">
+                      <span className="theme-preview-badge danger">오류</span>
+                      <span className="theme-preview-badge warning">경고</span>
+                      <span className="theme-preview-badge success">성공</span>
+                      <span className="theme-preview-badge info">정보</span>
+                    </div>
+                    <p className="theme-preview-input">입력 예시</p>
+                    <div className="theme-preview-row">
+                      <span className="theme-preview-button secondary theme-preview-focus">
+                        포커스
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p role="status">
+                    필수 토큰 15개를 올바른 색상 형식으로 입력하면 미리보기가 표시됩니다.
+                  </p>
+                )}
+              </section>
 
               {previewWarnings.length > 0 && (
                 <div className="appearance-contrast-warning" role="note">
