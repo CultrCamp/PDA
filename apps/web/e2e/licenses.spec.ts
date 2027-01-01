@@ -162,6 +162,26 @@ test("unauthenticated /licenses renders static notices without external requests
       await expect(visibleText(page, entry), entry).toBeVisible();
     }
 
+    await expect(
+      page.getByRole("heading", {
+        name: "서버 런타임 라이브러리",
+        level: 2,
+        exact: true,
+      }),
+    ).toBeVisible();
+    for (const entry of [
+      "fastapi",
+      "sqlalchemy",
+      "alembic",
+      "cryptography",
+      "fido2",
+    ]) {
+      await expect(
+        page.getByRole("heading", { name: entry, level: 3, exact: true }),
+        entry,
+      ).toBeVisible();
+    }
+
     const unauthenticatedBack = backLink(page);
     await expect(unauthenticatedBack).toBeVisible();
     await expect(unauthenticatedBack).toHaveAttribute("href", "/login");
@@ -237,6 +257,44 @@ test("unauthenticated /licenses renders static notices without external requests
     const allFilter = await categoryFilter(page, "전체");
     await allFilter.click();
     await expect(visibleText(page, "KaTeX")).toBeVisible();
+
+    // Server runtime filter narrows to server entries and "전체" restores all.
+    const serverFilter = await categoryFilter(page, "서버 런타임 라이브러리");
+    await serverFilter.click();
+    await expect(
+      page.getByRole("heading", { name: "fastapi", level: 3, exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "sqlalchemy", level: 3, exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/katex/i).filter({ visible: true })).toHaveCount(0);
+    await allFilter.click();
+    await expect(visibleText(page, "KaTeX")).toBeVisible();
+
+    // A server runtime card expands its verbatim license text.
+    const fastapiCard = page
+      .locator(".licenses-card")
+      .filter({
+        has: page.getByRole("heading", { name: "fastapi", level: 3, exact: true }),
+      })
+      .first();
+    await expect(fastapiCard).toBeVisible();
+    const fastapiToggle = fastapiCard.locator("button.licenses-toggle");
+    const fastapiTextPanel = fastapiCard.locator(".licenses-text-panel");
+    await expect(fastapiToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(fastapiTextPanel).toBeHidden();
+    await fastapiToggle.click();
+    await expect(fastapiToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(fastapiTextPanel).toBeVisible();
+    await expect(
+      fastapiCard.getByText("로컬 라이선스 원문 · 원문 무수정", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      visibleText(page, "Copyright (c) 2018 Sebastián Ramírez"),
+    ).toBeVisible();
+    await fastapiToggle.click();
+    await expect(fastapiToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(fastapiTextPanel).toBeHidden();
 
     expect(externalRequests).toEqual([]);
     expect(popups).toBe(0);

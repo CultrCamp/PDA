@@ -1,4 +1,5 @@
 import { PROJECT_ENTRIES } from "./entries/project.ts";
+import { SERVER_RUNTIME_ENTRIES } from "./entries/serverRuntime.ts";
 import { WEB_RUNTIME_ENTRIES } from "./entries/webRuntime.ts";
 import type { LicenseExclusion, LicenseManifest } from "./types.ts";
 
@@ -34,6 +35,47 @@ const DEV_DEPENDENCY_EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze(
   ),
 );
 
+export const PYTHON_DEV_DEPENDENCY_REASON =
+  "개발 전용 Python 의존성 (서버 배포 산출물 미포함)";
+
+// Runtime packages that are present in uv.lock only for the Python dev
+// dependency group (direct or transitive through pytest/fakeredis/ruff/ty).
+const PYTHON_DEV_DEPENDENCY_NAMES: readonly (readonly [string, string])[] =
+  Object.freeze([
+    ["dev-python-colorama", "colorama"],
+    ["dev-python-fakeredis", "fakeredis"],
+    ["dev-python-iniconfig", "iniconfig"],
+    ["dev-python-pluggy", "pluggy"],
+    ["dev-python-pytest", "pytest"],
+    ["dev-python-ruff", "ruff"],
+    ["dev-python-sortedcontainers", "sortedcontainers"],
+    ["dev-python-ty", "ty"],
+  ]);
+
+const PYTHON_DEV_DEPENDENCY_EXCLUSIONS: readonly LicenseExclusion[] =
+  Object.freeze(
+    PYTHON_DEV_DEPENDENCY_NAMES.map(([id, name]) =>
+      Object.freeze({ id, name, reason: PYTHON_DEV_DEPENDENCY_REASON }),
+    ),
+  );
+
+// uv.lock entries that are only selected on platforms other than the Linux
+// server target and therefore never ship in the server container.
+export const PLATFORM_EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze([
+  Object.freeze({
+    id: "platform-pywin32",
+    name: "pywin32",
+    reason:
+      "Windows 전용 플랫폼 조건부 의존성 (서버 배포 대상 Linux에서는 설치·포함되지 않음)",
+  }),
+  Object.freeze({
+    id: "platform-httpx2-jsfetch",
+    name: "httpx2-jsfetch",
+    reason:
+      "Emscripten 전용 플랫폼 조건부 의존성 (서버 배포 대상 Linux에서는 설치·포함되지 않음)",
+  }),
+]);
+
 const OTHER_EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze([
   Object.freeze({
     id: "excluded-user-character-packs",
@@ -56,12 +98,18 @@ const OTHER_EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze([
 
 const EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze([
   ...DEV_DEPENDENCY_EXCLUSIONS,
+  ...PYTHON_DEV_DEPENDENCY_EXCLUSIONS,
+  ...PLATFORM_EXCLUSIONS,
   ...OTHER_EXCLUSIONS,
 ]);
 
 export const LICENSE_MANIFEST: LicenseManifest = Object.freeze({
   schemaVersion: 1,
   updatedAt: "2027-01-02",
-  entries: Object.freeze([...PROJECT_ENTRIES, ...WEB_RUNTIME_ENTRIES]),
+  entries: Object.freeze([
+    ...PROJECT_ENTRIES,
+    ...WEB_RUNTIME_ENTRIES,
+    ...SERVER_RUNTIME_ENTRIES,
+  ]),
   excluded: EXCLUSIONS,
 });

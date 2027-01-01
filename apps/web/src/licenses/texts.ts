@@ -1,3 +1,4 @@
+import { SERVER_LICENSE_TEXTS } from "./serverTexts.ts";
 import agpl3 from "./texts/agpl-3.0.txt?raw";
 import apache2 from "./texts/apache-2.0.txt?raw";
 import mitCommander from "./texts/mit-commander.txt?raw";
@@ -16,4 +17,5 @@ export const LICENSE_TEXTS: Readonly<Record<string, string>> = Object.freeze({
   "mit-react": mitReact,
   "mit-react-dom": mitReactDom,
   "mit-scheduler": mitScheduler,
+  ...SERVER_LICENSE_TEXTS,
 });
