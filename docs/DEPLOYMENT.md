@@ -93,7 +93,21 @@ file_storage:
   root_dir: ./deploy/.smoke-secrets/files
 ```
 
-**파일 저장소(`file_storage`):** 선택적 최상위 `file_storage` 섹션은 서버 전체에 하나만 활성화하는 영속 Blob 저장소 `FileStorageProvider`를 정합니다. 기본값은 `adapter_type: system_file_io`, `root_dir: ./deploy/.smoke-secrets/files`입니다. `file_storage`가 없는 기존 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. `root_dir`은 서버 작업 디렉터리 기준 상대 경로 또는 절대 경로이며, 루트가 없으면 만들고 쓸 수 없으면 `root_unwritable`로 실패합니다. POSIX에서는 서버가 새로 만드는 디렉터리를 `0700`, 파일을 `0600`으로 제한하고 기존 부모 디렉터리의 권한은 바꾸지 않으며, Windows에서는 POSIX 권한 비트를 적용하지 않고 상속된 NTFS ACL을 따릅니다. 스키마는 `adapter_type: system_file_io`와 `adapter_type: s3_compatible`을 모두 허용하며, 선택한 어댑터의 필드만 받고 다른 어댑터 필드는 거부합니다(계획과 전체 필드는 [ADR-041](adrs/ADR-041.md)과 [스펙](specs/file-storage-provider-spec.md) 참고). `root_dir`은 영속 볼륨에 마운트해 재기동·재배포 후에도 남도록 하고, 다른 서버 데이터와 함께 백업·복원 대상에 포함합니다.
+S3 호환 저장소 선택 시 합성 예시(자리표시자만 사용):
+
+```yaml
+file_storage:
+  adapter_type: s3_compatible
+  endpoint: https://s3.example.test
+  region: us-east-1
+  bucket: example-bucket
+  prefix: pda
+  access_key_id: example-access-key-id
+  secret_access_key: example-secret-access-key
+  path_style: true
+```
+
+**파일 저장소(`file_storage`):** 선택적 최상위 `file_storage` 섹션은 서버 전체에 하나만 활성화하는 영속 Blob 저장소 `FileStorageProvider`를 정합니다. 기본값은 `adapter_type: system_file_io`, `root_dir: ./deploy/.smoke-secrets/files`입니다. `file_storage`가 없는 기존 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. `root_dir`은 서버 작업 디렉터리 기준 상대 경로 또는 절대 경로이며, 루트가 없으면 만들고 쓸 수 없으면 `root_unwritable`로 실패합니다. POSIX에서는 서버가 새로 만드는 디렉터리를 `0700`, 파일을 `0600`으로 제한하고 기존 부모 디렉터리의 권한은 바꾸지 않으며, Windows에서는 POSIX 권한 비트를 적용하지 않고 상속된 NTFS ACL을 따릅니다. 스키마는 `adapter_type: system_file_io`와 `adapter_type: s3_compatible`을 모두 허용하며, 선택한 어댑터의 필드만 받고 다른 어댑터 필드는 거부합니다(구현된 필드 계약은 아래 `s3_compatible` 필드 표와 [ADR-041](adrs/ADR-041.md), [스펙](specs/file-storage-provider-spec.md) 참고). `root_dir`은 영속 볼륨에 마운트해 재기동·재배포 후에도 남도록 하고, `s3_compatible`은 설정한 버킷·`prefix`를 사용하며, 두 경우 모두 다른 서버 데이터와 함께 백업·복원 대상에 포함합니다.
 
 **S3 호환 파일 저장소(`adapter_type: s3_compatible`):** S3 호환 오브젝트 API와 AWS Signature V4를 사용합니다. 필드는 다음과 같습니다.
 
@@ -192,7 +206,7 @@ uv run --locked python -m pda_persistence.attachment_migration --mode reverse
 **롤백:** 서버를 멈추고 직전에 백업한 YAML(또는 이전 버전 설정 파일)을 `--config`/`PDA_CONFIG_FILE`/기본 경로로 지정해 다시 기동한다. DB 스키마 변경이나 데이터 변환은 없다. 재기동 시 YAML의 Provider 값이 저장소의 기존 Provider 항목을 덮어쓰므로, 롤백 전 UI에서 수정한 Provider 설정을 유지하려면 대상 YAML 값을 먼저 갱신한다.
 
 ## 4. Illustrative configuration
-아래 예시는 장기 목표 구성 예시이며 현재 실행 가능한 설치용 YAML 스키마가 아니다. 현재 스키마(`schema_version`, `server`, `providers`)와 기동 방법은 위 §3과 README를 따른다.
+아래 예시는 장기 목표 구성 예시이며 현재 실행 가능한 설치용 YAML 스키마가 아니다. 현재 스키마(`schema_version`, `server`, `providers`, 선택적 `file_storage`)와 기동 방법은 위 §3과 README를 따른다.
 ```yaml
 schema_version: 1
 deployment:
@@ -326,7 +340,7 @@ The authenticated `/api/v1/ops/metrics` endpoint reports AI provider `ai_provide
 CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-audio, playback wait and barge-in-to-stop latency. Track feature application/approximation/omission, fallback, terminal outcomes and usage without text/audio in logs or high-cardinality character IDs as metric labels. Attach character/version/generation to authorized diagnostics/traces only as necessary. A healthy adapter does not establish character quality.
 
 ## 8. Backup and recovery
-- Emergency snapshot/journal is not full backup. Periodic PG logical/physical backup according to existing infrastructure and tested version, config encrypted export, asset manifests/permitted assets, credential key custody/recovery material separate. SQLite consistent backup via supported API rather than raw copy active DB. Redis transient state reconstructable from durable jobs/outbox.
+- Emergency snapshot/journal is not full backup. Periodic PG logical/physical backup according to existing infrastructure and tested version, config encrypted export, asset manifests/permitted assets, credential key custody/recovery material separate. SQLite consistent backup via supported API rather than raw copy active DB. Redis transient state reconstructable from durable jobs/outbox. Persistent file storage is also a backup/restore target: the `root_dir` volume for `system_file_io` or the configured S3 bucket and `prefix` for `s3_compatible`.
 - Encrypt at rest/in transit, least privileges, offline/offsite backup chosen by operator, integrity checksum, restore-test schedules. Time based retention/Tombstones deletion reapply. Do not restore user-deleted data into active system.
 - Restore into isolated environment; verify schema, auth recovery, identity mappings, secrets rotation, data version, index rebuild, job state and no duplicate external execution before switching ingress. Document RPO/RTO and recovery limitations.
 - 인증 상태 복원: [ADR-036](adrs/ADR-036.md)의 정규화 인증 저장소와 append-only 폐기 원장을 함께 백업·대조한다. 복원된 폐기 원장의 순번이 알려진 최신 값보다 낮거나 대조할 수 없으면 모든 세션·디바이스 신뢰를 무효화하는 복구 상태(`restore_guard`)로 진입하고, Owner는 기존 Passkey의 최근 UV 인증과 디바이스 재등록을 거쳐야 한다. 이전에 폐기한 세션·디바이스·Credential을 부활시키거나 인증을 우회하지 않는다. 정규화 인증 테이블이 유일 권위이며 기존 `auth_state` JSONB는 `0047` 마이그레이션에서 삭제된다. 삭제 이후 복원은 마이그레이션 전 PostgreSQL 백업으로만 수행한다.

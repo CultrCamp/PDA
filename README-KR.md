@@ -277,11 +277,12 @@ MCP 클라이언트와 서버는 MCP 2026-07-28 표준을 사용하고, 레거�
 
 선택적 `file_storage` 섹션은 서버 전체에 하나만 두는 영속 파일 저장소(`FileStorageProvider`)를 정합니다. 선택한 `adapter_type`의 필드만 허용하고 다른 어댑터의 필드는 거부합니다. `file_storage`가 없는 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. 지원하는 `adapter_type`은 `system_file_io`와 `s3_compatible`입니다. 초기 설정 1단계의 `파일 저장소` 영역에서 `system_file_io`와 `s3_compatible` 중 하나를 선택해 선택한 어댑터의 필드만 입력할 수 있으며, `secret_access_key`는 쓰기 전용으로 입력하고 별도 허용 목록·사설 네트워크 설정 UI는 두지 않습니다. 서버는 선택한 저장소를 검증(probe)한 뒤 서버 연결 설정과 함께 YAML에 원자적으로 저장하고, 2단계는 저장한 `file_storage` 설정과 S3 비밀값을 노출하지 않고 보존합니다.
 
+`adapter_type`은 두 어댑터를 구분하는 값입니다: `system_file_io`(기본값) 또는 `s3_compatible`. 선택한 어댑터의 필드만 허용합니다.
+
 `system_file_io` 필드:
 
 | 필드 | 기본값 | 필수 | 설명 |
 | --- | --- | --- | --- |
-| `adapter_type` | `system_file_io` | 아니오 | `system_file_io` 또는 `s3_compatible` |
 | `root_dir` | `./deploy/.smoke-secrets/files` | 아니오 | 루트 디렉터리. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다 |
 
 `s3_compatible` 필드:
@@ -320,7 +321,7 @@ flowchart LR
 - `apps/api`는 FastAPI BFF로 인증, REST·WebSocket 라우트, health 및 진단 엔드포인트를 담당합니다.
 - `apps/worker`는 채팅 워커와 단일 LLM 게이트웨이 슬롯을 소유합니다.
 - `apps/web`은 React, TypeScript, Vite 기반 클라이언트와 PWA 매니페스트, 서비스 워커, Playwright E2E 테스트 스위트로 구성됩니다.
-- `packages/`에는 Python 워크스페이스 패키지(`agent-runtime`, `decision-providers`, `emotion`, `mail`, `memory`, `notifications`, `persistence`, `providers`, `security`)와 TypeScript `live2d-adapter`가 포함됩니다.
+- `packages/`에는 Python 워크스페이스 패키지(`agent-runtime`, `decision-providers`, `emotion`, `file-storage`, `mail`, `memory`, `notifications`, `persistence`, `providers`, `security`)와 TypeScript `live2d-adapter`가 포함됩니다.
 - `migrations/`에는 비동기 Alembic 리비전이 있으며, API 시작 시 `apply_migrations`가 적용합니다.
 - `vendor/langcore-live2d-studio`는 고정된 upstream 서브모듈입니다. 패치와 자산 매니페스트는 `vendor/` 아래에 있습니다.
 

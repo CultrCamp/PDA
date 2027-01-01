@@ -231,11 +231,12 @@ The optional `providers` list holds Provider sources (`provider_key`, `adapter_t
 
 The optional `file_storage` section selects the single server-wide persistent file store (`FileStorageProvider`). Only the fields of the selected `adapter_type` are accepted; fields of the other adapter are rejected. A YAML without `file_storage` runs with `system_file_io` and the default root; `schema_version` stays `1`, and the next YAML save records the defaults explicitly. Supported `adapter_type` values are `system_file_io` and `s3_compatible`. In bootstrap step 1, the `파일 저장소` section lets the operator select either `system_file_io` or `s3_compatible`, enters only the selected adapter's fields (with `secret_access_key` as a write-only input and no allowlist/private-network controls), probes the store, and atomically saves it with the server settings; step 2 preserves the saved `file_storage` settings and S3 secrets without exposing them.
 
+`adapter_type` is the discriminator for both adapters: `system_file_io` (default) or `s3_compatible`. Only the selected adapter's fields are accepted.
+
 `system_file_io` fields:
 
 | Field | Default | Required | Description |
 | --- | --- | --- | --- |
-| `adapter_type` | `system_file_io` | No | `system_file_io` or `s3_compatible` |
 | `root_dir` | `./deploy/.smoke-secrets/files` | No | Root directory; relative paths resolve from the server working directory |
 
 `s3_compatible` fields:
@@ -322,7 +323,7 @@ flowchart LR
 - `apps/api` is the FastAPI BFF: authentication, REST and WebSocket routes, health and diagnostics endpoints.
 - `apps/worker` owns the chat worker and the single LLM gateway slot.
 - `apps/web` is the React + TypeScript + Vite client, PWA manifest, service worker, and Playwright E2E suites.
-- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
+- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `file-storage`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
 - `migrations/` contains async Alembic revisions, applied at API startup by `apply_migrations`.
 - `vendor/langcore-live2d-studio` is a pinned upstream submodule; patches and the asset manifest are under `vendor/`.
 
