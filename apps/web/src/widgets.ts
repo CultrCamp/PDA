@@ -95,22 +95,71 @@ export function activeCompletedTurnSnapshot(
   return hasSucceededAssistantReply(messages, snapshot.turnId) ? null : snapshot;
 }
 
-export function resolveWidgetRailParts(
+/** Content signature used when a widget set has no turn id to identify it. */
+export function widgetSetSignature(parts: readonly WidgetPart[]): string {
+  let hash = 0x811c9dc5;
+  let length = 0;
+  const write = (value: string) => {
+    length += value.length;
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 0x01000193);
+  };
+  for (const part of parts) {
+    write(part.widget_id ?? "");
+    write(part.mode);
+    write(part.template_hash);
+    write(String(part.widget_version));
+    write(part.html);
+  }
+  return `${parts.length}:${length}:${(hash >>> 0).toString(16)}`;
+}
+
+export interface WidgetRailResolution {
+  readonly parts: readonly WidgetPart[];
+  readonly setKey: string | null;
+}
+
+export function resolveWidgetRail(
   messages: readonly WidgetRailMessage[],
   partialWidgetList?: readonly WidgetPart[],
   completedTurn?: CompletedTurnSnapshot | null,
-): WidgetPart[] {
+  partialTurnId?: string | null,
+): WidgetRailResolution {
   const partial = widgetParts(partialWidgetList);
-  if (partial.length > 0) return partial;
+  if (partial.length > 0) {
+    return {
+      parts: partial,
+      setKey: partialTurnId ? `turn:${partialTurnId}` : widgetSetSignature(partial),
+    };
+  }
   if (completedTurn && !hasSucceededAssistantReply(messages, completedTurn.turnId)) {
     const snapshotWidgets = widgetParts(completedTurn.widgetParts);
-    if (snapshotWidgets.length > 0) return snapshotWidgets;
+    if (snapshotWidgets.length > 0) {
+      return { parts: snapshotWidgets, setKey: `turn:${completedTurn.turnId}` };
+    }
   }
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.role !== "assistant" || message.state !== "succeeded") continue;
     const widgets = widgetParts(message.parts);
-    if (widgets.length > 0) return widgets;
+    if (widgets.length > 0) {
+      return {
+        parts: widgets,
+        setKey: message.turn_id ? `turn:${message.turn_id}` : widgetSetSignature(widgets),
+      };
+    }
   }
-  return [];
+  return { parts: [], setKey: null };
+}
+
+export function resolveWidgetRailParts(
+  messages: readonly WidgetRailMessage[],
+  partialWidgetList?: readonly WidgetPart[],
+  completedTurn?: CompletedTurnSnapshot | null,
+): readonly WidgetPart[] {
+  return resolveWidgetRail(messages, partialWidgetList, completedTurn).parts;
 }

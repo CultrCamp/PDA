@@ -299,6 +299,57 @@ test("single placement-free generated widget renders only in WidgetRail", async 
   }
 });
 
+test("manual widget close hides one or all widgets until a new widget set arrives", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startOwnerPage(page);
+    child = harness.child;
+    meta = harness.meta;
+    await send(page, "/widget");
+    const rail = page.locator(".widget-rail .widget-screen");
+    await expect(rail.locator(".widget-frame")).toHaveCount(2);
+
+    await page.getByRole("button", { name: "모두 닫기" }).click();
+    await expect(page.locator(".widget-rail .widget-frame")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "모두 닫기" })).toHaveCount(0);
+
+    // A new turn is a new widget set even when the rendered widgets are identical.
+    await send(page, "/widget");
+    await expect(rail.locator(".widget-frame")).toHaveCount(2);
+
+    await page.getByRole("button", { name: "위젯 1 닫기" }).click();
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
+    await expect(
+      page
+        .frameLocator(".widget-rail .widget-screen .widget-frame iframe")
+        .locator(".screen-widget"),
+    ).toHaveText("전용 화면 데이터");
+
+    // A text-only follow-up keeps the sticky widget set and its dismissed state.
+    await send(page, "후속 메시지");
+    await expect(
+      page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
+    ).toBeVisible();
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
+
+    // A newer widget set replaces the rail and clears manual dismissal.
+    await send(page, "/widget-single");
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
+    await expect(
+      page
+        .frameLocator(".widget-rail .widget-screen .widget-frame iframe")
+        .locator(".single-widget"),
+    ).toHaveText("단일 위젯 데이터");
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 test("legacy placement widget parts render only in WidgetRail", async ({ page }) => {
   let child: ChildProcess | undefined;
   let meta: RealServerMeta | undefined;
