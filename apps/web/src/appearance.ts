@@ -2756,6 +2756,133 @@ export function themeContrastWarnings(theme: ResolvedTheme): string[] {
 }
 
 // ---------------------------------------------------------------------------
+// Theme schema v2: Rosé Pine built-in Theme Definition presets (#133).
+// Palette checked 2027-01-01 against https://rosepinetheme.com/palette/ and
+// rose-pine/rose-pine-palette dist/css/rose-pine.css.
+// Tokens map directly to the Rosé Pine palette (no Catppuccin hop).
+//
+// Official Rosé Pine colors that already pass docs/COLOR_SCHEME.md §7.1 are
+// kept untouched: bg, base, surface, surface-2, text, on-primary, border
+// (highlight-med), border-strong (highlight-high), and every accent not
+// listed below. Only the failing tokens are adjusted, staying in the original
+// hue family (HSL lightness only) with the smallest change that passes. The
+// ratios are WCAG 2.2 contrast measured through resolveThemeTokens, and the
+// full §7.1 text/status/focus pair matrix is asserted in appearance.test.ts.
+//
+// Adjusted tokens (official hex -> adjusted hex, reason/ratio):
+//   Dawn text-muted  subtle #797593 -> #6a6685
+//                    text-muted/surface-2 4.22 (#6f6b8b) -> 4.55; base 4.99,
+//                    surface 5.25 (minimum 4.5)
+//   Dawn primary     iris #907aa9 -> #8260a9
+//                    primary/base 3.47 -> 4.58; on-primary/primary 4.58,
+//                    on-primary/primary-hover 6.35, /primary-active 6.11 (min 4.5)
+//   Dawn focus       foam #56949f -> #4d848e
+//                    focus/surface-2 2.86 -> 3.50, focus/primary-soft 2.50 ->
+//                    3.06; base 3.84, surface 4.04 (minimum 3)
+//   Dawn info        foam #56949f -> #3c6870
+//                    info/info-bg 2.68 -> 4.55; on-info/info 5.64 (min 4.5)
+//   Dawn danger      love #b4637a -> #95485d
+//                    danger/danger-bg 3.20 -> 4.55; on-danger/danger 5.72 (min 4.5)
+//   Dawn warning     gold #ea9d34 -> #7f4f0d
+//                    warning/warning-bg 1.76 -> 4.59; on-warning/warning 6.35 (min 4.5)
+//   Dawn success     pine #286983 -> #27657e
+//                    success/success-bg 4.35 -> 4.56; on-success/success 5.92 (min 4.5)
+//   Main success     pine #31748f -> #4a9fc1
+//                    success/success-bg 2.85 -> 4.53; on-success/success 5.90 (min 4.5)
+//   Moon text-muted  subtle #908caa -> #a29fb8
+//                    text-muted/surface 4.46 -> 5.61, /surface-2 3.61 -> 4.54;
+//                    base 6.10 (minimum 4.5)
+//   Moon danger      love #eb6f92 -> #ed7b9b
+//                    danger/danger-bg 4.25 -> 4.56; on-danger/danger 5.89 (min 4.5)
+//   Moon success     pine #3e8fb0 -> #67adc9
+//                    success/success-bg 3.38 -> 4.56; on-success/success 6.26 (min 4.5)
+//
+// Known pre-existing Catppuccin-wide §7.1 gaps for border, border-strong, and
+// text-subtle are tracked in #137; Rosé Pine keeps the official highlight-med
+// and highlight-high for border/border-strong.
+// ---------------------------------------------------------------------------
+
+export const ROSE_PINE_SCHEME = "Rosé Pine";
+export const ROSE_PINE_SOURCE_URL = "https://rosepinetheme.com/palette/";
+export const ROSE_PINE_LICENSE_NOTICE =
+  "Palette source: https://rosepinetheme.com/palette/ · MIT License · Copyright (c) 2023 Rosé Pine";
+export const ROSE_PINE_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: ROSE_PINE_SCHEME,
+  license: "MIT",
+  attribution: "Copyright (c) 2023 Rosé Pine",
+});
+
+function rosePineThemePreset(
+  palette: string,
+  brightness: Brightness,
+  tokens: Readonly<Record<RequiredTokenKey, string>>,
+): ThemeDefinition {
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(ROSE_PINE_SCHEME, palette),
+    scheme: ROSE_PINE_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze({ ...tokens }),
+    source: ROSE_PINE_SOURCE_METADATA,
+  });
+}
+
+export const ROSE_PINE_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  rosePineThemePreset("Dawn", "light", {
+    bg: "#faf4ed",
+    base: "#faf4ed",
+    surface: "#fffaf3",
+    "surface-2": "#f2e9e1",
+    text: "#575279",
+    "text-muted": "#6a6685",
+    "on-primary": "#faf4ed",
+    primary: "#8260a9",
+    focus: "#4d848e",
+    danger: "#95485d",
+    warning: "#7f4f0d",
+    success: "#27657e",
+    info: "#3c6870",
+    border: "#dfdad9",
+    "border-strong": "#cecacd",
+  }),
+  rosePineThemePreset("Main", "dark", {
+    bg: "#191724",
+    base: "#191724",
+    surface: "#1f1d2e",
+    "surface-2": "#26233a",
+    text: "#e0def4",
+    "text-muted": "#908caa",
+    "on-primary": "#191724",
+    primary: "#c4a7e7",
+    focus: "#9ccfd8",
+    danger: "#eb6f92",
+    warning: "#f6c177",
+    success: "#4a9fc1",
+    info: "#9ccfd8",
+    border: "#403d52",
+    "border-strong": "#524f67",
+  }),
+  rosePineThemePreset("Moon", "dark", {
+    bg: "#232136",
+    base: "#232136",
+    surface: "#2a273f",
+    "surface-2": "#393552",
+    text: "#e0def4",
+    "text-muted": "#a29fb8",
+    "on-primary": "#232136",
+    primary: "#c4a7e7",
+    focus: "#9ccfd8",
+    danger: "#ed7b9b",
+    warning: "#f6c177",
+    success: "#67adc9",
+    info: "#9ccfd8",
+    border: "#44415a",
+    "border-strong": "#56526e",
+  }),
+]);
+
+// ---------------------------------------------------------------------------
 // Theme schema v2: Catppuccin built-in Theme Definition presets (#132).
 // Purely additive: the v1 `BUILTIN_SKINS` palette contract above stays
 // unchanged, and the v2 presets resolve to the same tokens as the adapted v1
@@ -2791,6 +2918,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
   catppuccinThemePreset("Frappé", "dark", FRAPPE_COLORS),
   catppuccinThemePreset("Macchiato", "dark", MACCHIATO_COLORS),
   catppuccinThemePreset("Mocha", "dark", MOCHA_COLORS),
+  ...ROSE_PINE_THEME_PRESETS,
 ]);
 
 // Deduplicated union of the built-in skins, preferring the v2 presets over the

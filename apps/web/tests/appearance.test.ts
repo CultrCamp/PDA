@@ -38,6 +38,11 @@ import {
   PROTOTYPE_POLLUTION_KEYS,
   REQUIRED_TOKEN_KEYS,
   RESERVED_SCHEME_NAMES,
+  ROSE_PINE_LICENSE_NOTICE,
+  ROSE_PINE_SCHEME,
+  ROSE_PINE_SOURCE_METADATA,
+  ROSE_PINE_SOURCE_URL,
+  ROSE_PINE_THEME_PRESETS,
   SEMANTIC_TOKEN_KEYS,
   SUPPORTED_THEME_SCHEMA_VERSIONS,
   THEME_SCHEMA_POLICY,
@@ -3691,8 +3696,11 @@ test("AppearanceSettings uses the v2 theme editor and no longer imports PALETTE_
 // ---------------------------------------------------------------------------
 
 test("BUILTIN_THEME_PRESETS exposes the four frozen Catppuccin v2 presets", () => {
+  const catppuccinPresets = BUILTIN_THEME_PRESETS.filter(
+    (preset) => preset.scheme === "Catppuccin",
+  );
   assert.deepEqual(
-    BUILTIN_THEME_PRESETS.map((preset) => preset.id),
+    catppuccinPresets.map((preset) => preset.id),
     [
       "Catppuccin/Latte",
       "Catppuccin/Frappé",
@@ -3701,7 +3709,7 @@ test("BUILTIN_THEME_PRESETS exposes the four frozen Catppuccin v2 presets", () =
     ],
   );
   assert.deepEqual(
-    BUILTIN_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    catppuccinPresets.map((preset) => [preset.palette, preset.brightness]),
     [
       ["Latte", "light"],
       ["Frappé", "dark"],
@@ -3711,7 +3719,7 @@ test("BUILTIN_THEME_PRESETS exposes the four frozen Catppuccin v2 presets", () =
   );
   assert.equal(Object.isFrozen(BUILTIN_THEME_PRESETS), true);
 
-  for (const preset of BUILTIN_THEME_PRESETS) {
+  for (const preset of catppuccinPresets) {
     assert.equal(Object.isFrozen(preset), true, preset.id);
     assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
     assert.equal(preset.scheme, "Catppuccin", preset.id);
@@ -3751,7 +3759,7 @@ test("every BUILTIN_THEME_PRESET passes parseThemeDefinition round-trip", () => 
 });
 
 test("BUILTIN_THEME_PRESETS resolve to the same 41 tokens as the adapted v1 skins", () => {
-  for (const preset of BUILTIN_THEME_PRESETS) {
+  for (const preset of BUILTIN_THEME_PRESETS.filter((item) => item.scheme === "Catppuccin")) {
     const resolved = resolveSkinTheme(preset);
     const legacySkin = getSkinById(preset.id);
     assert.deepEqual(resolved, resolveSkinTheme(legacySkin), preset.id);
@@ -3814,15 +3822,21 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
       "Catppuccin/Frappé",
       "Catppuccin/Macchiato",
       "Catppuccin/Mocha",
+      "Rosé Pine/Dawn",
+      "Rosé Pine/Main",
+      "Rosé Pine/Moon",
       "Affection/Dark",
     ],
   );
-  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 5);
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 8);
   for (const id of [
     "Catppuccin/Latte",
     "Catppuccin/Frappé",
     "Catppuccin/Macchiato",
     "Catppuccin/Mocha",
+    "Rosé Pine/Dawn",
+    "Rosé Pine/Main",
+    "Rosé Pine/Moon",
   ]) {
     const entry = ALL_BUILTIN_SKINS.find((skin) => skin.id === id);
     assert.ok(entry, id);
@@ -3836,7 +3850,8 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
 
   assert.equal(RESERVED_SCHEME_NAMES.includes("Catppuccin"), true);
   assert.equal(RESERVED_SCHEME_NAMES.includes("Affection"), true);
-  assert.deepEqual([...RESERVED_SCHEME_NAMES], ["Catppuccin", "Affection"]);
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Rosé Pine"), true);
+  assert.equal(new Set(RESERVED_SCHEME_NAMES).size, RESERVED_SCHEME_NAMES.length);
 
   const editor = themeEditorInputFromBuiltin("Catppuccin/Mocha");
   assert.ok(editor);
@@ -3853,4 +3868,236 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
   });
   assert.equal(themeEditorInputFromBuiltin("Affection/Dark")?.brightness, "dark");
   assert.equal(themeEditorInputFromBuiltin("Missing/Theme"), null);
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Rosé Pine built-in Theme Definition presets (#133)
+// ---------------------------------------------------------------------------
+
+const ROSE_PINE_EXPECTED_TOKENS: Readonly<
+  Record<"Dawn" | "Main" | "Moon", Readonly<Record<RequiredTokenKey, string>>>
+> = {
+  Dawn: {
+    bg: "#faf4ed",
+    base: "#faf4ed",
+    surface: "#fffaf3",
+    "surface-2": "#f2e9e1",
+    text: "#575279",
+    "text-muted": "#6a6685",
+    "on-primary": "#faf4ed",
+    primary: "#8260a9",
+    focus: "#4d848e",
+    danger: "#95485d",
+    warning: "#7f4f0d",
+    success: "#27657e",
+    info: "#3c6870",
+    border: "#dfdad9",
+    "border-strong": "#cecacd",
+  },
+  Main: {
+    bg: "#191724",
+    base: "#191724",
+    surface: "#1f1d2e",
+    "surface-2": "#26233a",
+    text: "#e0def4",
+    "text-muted": "#908caa",
+    "on-primary": "#191724",
+    primary: "#c4a7e7",
+    focus: "#9ccfd8",
+    danger: "#eb6f92",
+    warning: "#f6c177",
+    success: "#4a9fc1",
+    info: "#9ccfd8",
+    border: "#403d52",
+    "border-strong": "#524f67",
+  },
+  Moon: {
+    bg: "#232136",
+    base: "#232136",
+    surface: "#2a273f",
+    "surface-2": "#393552",
+    text: "#e0def4",
+    "text-muted": "#a29fb8",
+    "on-primary": "#232136",
+    primary: "#c4a7e7",
+    focus: "#9ccfd8",
+    danger: "#ed7b9b",
+    warning: "#f6c177",
+    success: "#67adc9",
+    info: "#9ccfd8",
+    border: "#44415a",
+    "border-strong": "#56526e",
+  },
+};
+
+// docs/COLOR_SCHEME.md §7.1 text, status, and focus contrast pairs that the
+// built-in Rosé Pine presets must satisfy. border/border-strong/text-subtle
+// are pre-existing Catppuccin-wide gaps tracked in #137.
+const ROSE_PINE_REQUIRED_CONTRAST_PAIRS: ReadonlyArray<{
+  readonly foreground: SemanticTokenKey;
+  readonly background: SemanticTokenKey;
+  readonly minimum: number;
+}> = [
+  { foreground: "text", background: "base", minimum: 4.5 },
+  { foreground: "text", background: "surface", minimum: 4.5 },
+  { foreground: "text", background: "surface-2", minimum: 4.5 },
+  { foreground: "text-muted", background: "base", minimum: 4.5 },
+  { foreground: "text-muted", background: "surface", minimum: 4.5 },
+  { foreground: "text-muted", background: "surface-2", minimum: 4.5 },
+  { foreground: "primary", background: "base", minimum: 4.5 },
+  { foreground: "on-primary", background: "primary", minimum: 4.5 },
+  { foreground: "on-primary", background: "primary-hover", minimum: 4.5 },
+  { foreground: "on-primary", background: "primary-active", minimum: 4.5 },
+  { foreground: "focus", background: "base", minimum: 3 },
+  { foreground: "focus", background: "surface", minimum: 3 },
+  { foreground: "focus", background: "surface-2", minimum: 3 },
+  { foreground: "focus", background: "primary-soft", minimum: 3 },
+  { foreground: "danger", background: "danger-bg", minimum: 4.5 },
+  { foreground: "warning", background: "warning-bg", minimum: 4.5 },
+  { foreground: "success", background: "success-bg", minimum: 4.5 },
+  { foreground: "info", background: "info-bg", minimum: 4.5 },
+  { foreground: "on-danger", background: "danger", minimum: 4.5 },
+  { foreground: "on-warning", background: "warning", minimum: 4.5 },
+  { foreground: "on-success", background: "success", minimum: 4.5 },
+  { foreground: "on-info", background: "info", minimum: 4.5 },
+];
+
+test("ROSE_PINE_THEME_PRESETS exposes the three frozen Rosé Pine v2 presets with provenance", () => {
+  assert.equal(ROSE_PINE_SCHEME, "Rosé Pine");
+  assert.equal(ROSE_PINE_SOURCE_URL, "https://rosepinetheme.com/palette/");
+  assert.ok(ROSE_PINE_LICENSE_NOTICE.includes(ROSE_PINE_SOURCE_URL));
+  assert.ok(ROSE_PINE_LICENSE_NOTICE.includes("MIT License"));
+  assert.ok(ROSE_PINE_LICENSE_NOTICE.includes("Copyright (c) 2023 Rosé Pine"));
+  assert.deepEqual(ROSE_PINE_SOURCE_METADATA, {
+    scheme: "Rosé Pine",
+    license: "MIT",
+    attribution: "Copyright (c) 2023 Rosé Pine",
+  });
+  assert.equal(Object.isFrozen(ROSE_PINE_SOURCE_METADATA), true);
+
+  assert.equal(Object.isFrozen(ROSE_PINE_THEME_PRESETS), true);
+  assert.deepEqual(
+    ROSE_PINE_THEME_PRESETS.map((preset) => preset.id),
+    ["Rosé Pine/Dawn", "Rosé Pine/Main", "Rosé Pine/Moon"],
+  );
+  assert.deepEqual(
+    ROSE_PINE_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    [
+      ["Dawn", "light"],
+      ["Main", "dark"],
+      ["Moon", "dark"],
+    ],
+  );
+
+  for (const preset of ROSE_PINE_THEME_PRESETS) {
+    assert.equal(Object.isFrozen(preset), true, preset.id);
+    assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
+    assert.equal(preset.scheme, ROSE_PINE_SCHEME, preset.id);
+    assert.equal(preset.id, `${preset.scheme}/${preset.palette}`, preset.id);
+    assert.equal(Object.isFrozen(preset.tokens), true, preset.id);
+    assert.deepEqual(Object.keys(preset.tokens), [...REQUIRED_TOKEN_KEYS], preset.id);
+    assert.deepEqual(
+      preset.tokens,
+      ROSE_PINE_EXPECTED_TOKENS[preset.palette as keyof typeof ROSE_PINE_EXPECTED_TOKENS],
+      preset.id,
+    );
+    assert.deepEqual(preset.source, ROSE_PINE_SOURCE_METADATA, preset.id);
+    // Direct 15-token mapping, so no Catppuccin legacy input-border override.
+    assert.equal(preset.overrides, undefined, preset.id);
+    assert.equal(Object.hasOwn(preset, "overrides"), false, preset.id);
+  }
+
+  // Appended after the four Catppuccin presets so existing order is preserved.
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.slice(-ROSE_PINE_THEME_PRESETS.length),
+    ROSE_PINE_THEME_PRESETS,
+  );
+});
+
+test("every ROSE_PINE_THEME_PRESET passes parseThemeDefinition round-trip", () => {
+  for (const preset of ROSE_PINE_THEME_PRESETS) {
+    const result = parseThemeDefinition(preset, { allowReservedScheme: true });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    assert.deepEqual(result.theme, preset, preset.id);
+    assert.equal(
+      serializeThemeDefinition(result.theme),
+      serializeThemeDefinition(preset),
+      preset.id,
+    );
+  }
+});
+
+test("ROSE_PINE_THEME_PRESETS resolve to all 41 tokens", () => {
+  for (const preset of ROSE_PINE_THEME_PRESETS) {
+    const resolution = resolveThemeTokens(preset);
+    assert.equal(resolution.ok, true, preset.id);
+    if (!resolution.ok) continue;
+    const resolved = resolution.theme;
+    assert.equal(Object.keys(resolved).length, 41, preset.id);
+    assert.deepEqual(Object.keys(resolved), [...SEMANTIC_TOKEN_KEYS], preset.id);
+    assert.deepEqual(resolveSkinTheme(preset), resolved, preset.id);
+    for (const token of SEMANTIC_TOKEN_KEYS) {
+      assert.equal(typeof resolved[token], "string", `${preset.id}: ${token}`);
+      assert.ok(resolved[token].length > 0, `${preset.id}: ${token}`);
+    }
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(resolved[key], preset.tokens[key], `${preset.id}: ${key}`);
+    }
+  }
+});
+
+test("ROSE_PINE_THEME_PRESETS resolve without theme contrast warnings", () => {
+  for (const preset of ROSE_PINE_THEME_PRESETS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+  }
+});
+
+test("ROSE_PINE_THEME_PRESETS satisfy every §7.1 text, status, and focus contrast pair", () => {
+  assert.equal(ROSE_PINE_REQUIRED_CONTRAST_PAIRS.length, 22);
+  for (const preset of ROSE_PINE_THEME_PRESETS) {
+    const resolved = resolveSkinTheme(preset);
+    for (const pair of ROSE_PINE_REQUIRED_CONTRAST_PAIRS) {
+      const ratio = contrastRatio(resolved[pair.foreground], resolved[pair.background]);
+      assert.ok(
+        ratio >= pair.minimum,
+        `${preset.id}: ${pair.foreground}/${pair.background} contrast ${ratio.toFixed(2)}:1 is below ${pair.minimum}:1`,
+      );
+    }
+  }
+});
+
+test("Rosé Pine is reserved for built-in presets and rejected for custom themes", () => {
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Rosé Pine"), true);
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "Rosé Pine", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "rosé pine", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  const result = validateCustomSkin(customInput({ scheme: "Rosé Pine" }), BUILTIN_SKINS);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.errors.scheme ?? "", /내장 스킴 이름/);
+});
+
+test("Rosé Pine presets resolve through built-in lookups and the theme editor", () => {
+  const moon = getSkinForId("Rosé Pine/Moon");
+  assert.equal(moon.id, "Rosé Pine/Moon");
+  assert.equal(isLegacyColorSkin(moon), false);
+  assert.equal((moon as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(Object.isFrozen(moon), true);
+  assert.equal(moon.brightness, "dark");
+
+  const editor = themeEditorInputFromBuiltin("Rosé Pine/Dawn");
+  assert.ok(editor);
+  if (!editor) return;
+  assert.equal(editor.scheme, "");
+  assert.equal(editor.palette, "");
+  assert.equal(editor.brightness, "light");
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(editor.tokens[key], ROSE_PINE_EXPECTED_TOKENS.Dawn[key], key);
+  }
+  assert.deepEqual(editor.overrides, {});
 });
