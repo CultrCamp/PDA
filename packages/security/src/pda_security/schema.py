@@ -1,9 +1,13 @@
-"""Bounded JSON Schema validation for untrusted MCP tool schemas (FR-11).
+"""Bounded JSON Schema instance validation for MCP tool schemas (FR-11, ADR-017).
 
-The validator supports a practical subset of JSON Schema 2020-12 and fails
-closed on validation keywords it cannot enforce. It never resolves network or
-external references; only local JSON Pointers inside the same schema document
-are allowed. Every traversal is bounded by size, depth, node and error limits.
+The schema document is an external spec, like an OpenAPI document: it is
+stored and used as-is for best-effort instance validation. It is never
+validated or rejected as a condition for using the tool (ADR-017): keywords
+this validator does not implement, malformed constraints and unresolvable
+references are ignored, not treated as errors. Network and external ``$ref``
+values are never resolved; only local JSON Pointers inside the same schema
+document are followed. Every traversal is bounded by depth, node and error
+limits; exceeding a limit stops validation instead of rejecting the data.
 """
 
 from __future__ import annotations
@@ -18,81 +22,18 @@ from typing import TypeGuard, cast
 from urllib.parse import unquote
 
 MAX_SCHEMA_BYTES = 32768
-MAX_SCHEMA_DEPTH = 32
-MAX_SCHEMA_NODES = 5000
 MAX_INSTANCE_DEPTH = 64
 MAX_VALIDATION_NODES = 20000
 MAX_VALIDATION_ERRORS = 20
 MAX_REF_DEPTH = 32
-MAX_PATTERN_LENGTH = 256
 
 _TYPES = frozenset(
     {"object", "array", "string", "number", "integer", "boolean", "null"}
 )
-_ANNOTATIONS = frozenset(
-    {
-        "$schema",
-        "$id",
-        "$comment",
-        "$anchor",
-        "title",
-        "description",
-        "default",
-        "examples",
-        "deprecated",
-        "readOnly",
-        "writeOnly",
-        "format",
-    }
-)
-_SUPPORTED_KEYWORDS = frozenset(
-    {
-        "$schema",
-        "$id",
-        "$comment",
-        "$anchor",
-        "$defs",
-        "definitions",
-        "$ref",
-        "title",
-        "description",
-        "default",
-        "examples",
-        "deprecated",
-        "readOnly",
-        "writeOnly",
-        "format",
-        "type",
-        "enum",
-        "const",
-        "properties",
-        "additionalProperties",
-        "required",
-        "items",
-        "prefixItems",
-        "anyOf",
-        "oneOf",
-        "allOf",
-        "not",
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-        "multipleOf",
-        "minLength",
-        "maxLength",
-        "minItems",
-        "maxItems",
-        "minProperties",
-        "maxProperties",
-        "pattern",
-        "uniqueItems",
-    }
-)
 
 
 class SchemaError(ValueError):
-    """A tool schema is malformed, too large, or uses unsupported keywords."""
+    """A schema value is not plain JSON."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -123,6 +64,17 @@ def _canonical_json(value: object) -> str:
 def schema_fingerprint(schema: Mapping[str, object]) -> str:
     encoded = _canonical_json(dict(schema)).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def accept_tool_schema(raw: object) -> dict[str, object] | None:
+    """Return the schema mapping exactly as the MCP server sent it, or None.
+
+    The schema is never validated or rejected (ADR-017); validation only ever
+    happens between an instance and the parts of this schema it understands.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    return dict(cast(Mapping[str, object], raw))
 
 
 def _is_number(value: object) -> TypeGuard[int | float]:
@@ -187,141 +139,6 @@ def _compile_pattern(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern)
 
 
-class _SchemaValidator:
-    def __init__(self) -> None:
-        self._nodes = 0
-        self._visited: set[int] = set()
-
-    def _tick(self) -> None:
-        self._nodes += 1
-        if self._nodes > MAX_SCHEMA_NODES:
-            raise SchemaError("schema_too_complex")
-
-    def walk(self, node: object, depth: int, root: object) -> None:
-        self._tick()
-        if depth > MAX_SCHEMA_DEPTH:
-            raise SchemaError("schema_too_deep")
-        if isinstance(node, bool):
-            return
-        if not isinstance(node, Mapping):
-            raise SchemaError("schema_invalid")
-        node_id = id(node)
-        if node_id in self._visited:
-            return
-        self._visited.add(node_id)
-        schema = cast(Mapping[str, object], node)
-        if any(key not in _SUPPORTED_KEYWORDS for key in schema):
-            raise SchemaError("schema_unsupported")
-        ref = schema.get("$ref")
-        if ref is not None:
-            if not isinstance(ref, str) or not ref:
-                raise SchemaError("schema_ref_invalid")
-            target = _resolve_pointer(root, ref)
-            self.walk(target, depth + 1, root)
-        if "type" in schema:
-            self._check_type_keyword(schema["type"])
-        if "properties" in schema:
-            properties = schema["properties"]
-            if not isinstance(properties, Mapping):
-                raise SchemaError("schema_invalid")
-            for name, child in properties.items():
-                if not isinstance(name, str):
-                    raise SchemaError("schema_invalid")
-                self.walk(child, depth + 1, root)
-        if "additionalProperties" in schema:
-            additional = schema["additionalProperties"]
-            if not isinstance(additional, bool):
-                self.walk(additional, depth + 1, root)
-        if "required" in schema:
-            required = schema["required"]
-            if not isinstance(required, list) or any(
-                not isinstance(item, str) for item in required
-            ):
-                raise SchemaError("schema_invalid")
-            if len(set(required)) != len(required):
-                raise SchemaError("schema_invalid")
-        if "items" in schema:
-            items = schema["items"]
-            if not isinstance(items, bool):
-                self.walk(items, depth + 1, root)
-        if "prefixItems" in schema:
-            prefix = schema["prefixItems"]
-            if not isinstance(prefix, list):
-                raise SchemaError("schema_invalid")
-            for child in prefix:
-                self.walk(child, depth + 1, root)
-        for keyword in ("anyOf", "oneOf", "allOf"):
-            if keyword in schema:
-                branches = schema[keyword]
-                if not isinstance(branches, list) or not branches:
-                    raise SchemaError("schema_invalid")
-                for child in branches:
-                    self.walk(child, depth + 1, root)
-        if "not" in schema:
-            self.walk(schema["not"], depth + 1, root)
-        if "enum" in schema:
-            values = schema["enum"]
-            if not isinstance(values, list):
-                raise SchemaError("schema_invalid")
-        for keyword in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
-            if keyword in schema and not _is_number(schema[keyword]):
-                raise SchemaError("schema_invalid")
-        if "multipleOf" in schema:
-            multiple = schema["multipleOf"]
-            if not _is_number(multiple) or multiple <= 0:
-                raise SchemaError("schema_invalid")
-        for keyword in ("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"):
-            if keyword in schema:
-                value = schema[keyword]
-                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-                    raise SchemaError("schema_invalid")
-        if "pattern" in schema:
-            pattern = schema["pattern"]
-            if not isinstance(pattern, str) or len(pattern) > MAX_PATTERN_LENGTH:
-                raise SchemaError("schema_invalid")
-            try:
-                _compile_pattern(pattern)
-            except re.error as exc:
-                raise SchemaError("schema_invalid") from exc
-        if "uniqueItems" in schema and not isinstance(schema["uniqueItems"], bool):
-            raise SchemaError("schema_invalid")
-        for keyword in ("$defs", "definitions"):
-            if keyword in schema:
-                definitions = schema[keyword]
-                if not isinstance(definitions, Mapping):
-                    raise SchemaError("schema_invalid")
-                for child in definitions.values():
-                    self.walk(child, depth + 1, root)
-
-    @staticmethod
-    def _check_type_keyword(value: object) -> None:
-        if isinstance(value, str):
-            if value not in _TYPES:
-                raise SchemaError("schema_invalid")
-            return
-        if isinstance(value, list) and value:
-            if any(not isinstance(item, str) or item not in _TYPES for item in value):
-                raise SchemaError("schema_invalid")
-            if len(set(value)) != len(value):
-                raise SchemaError("schema_invalid")
-            return
-        raise SchemaError("schema_invalid")
-
-
-def validate_tool_schema(raw: object) -> dict[str, object]:
-    """Validate one MCP tool schema (inputSchema or outputSchema)."""
-    if not isinstance(raw, dict):
-        raise SchemaError("schema_invalid")
-    schema = cast(dict[str, object], raw)
-    encoded = _canonical_json(schema)
-    if len(encoded.encode("utf-8")) > MAX_SCHEMA_BYTES:
-        raise SchemaError("schema_too_large")
-    if schema.get("type") != "object":
-        raise SchemaError("schema_invalid")
-    _SchemaValidator().walk(schema, 0, schema)
-    return schema
-
-
 class _LimitExceeded(Exception):
     pass
 
@@ -347,11 +164,8 @@ class _InstanceValidator:
         errors: list[str],
     ) -> None:
         self._tick()
-        if depth > MAX_INSTANCE_DEPTH:
-            errors.append(f"{path}: too deep")
-            return
-        if ref_depth > MAX_REF_DEPTH:
-            errors.append(f"{path}: schema ref cycle")
+        if depth > MAX_INSTANCE_DEPTH or ref_depth > MAX_REF_DEPTH:
+            # Stop walking instead of rejecting the data for a limit.
             return
         if len(errors) >= MAX_VALIDATION_ERRORS:
             return
@@ -360,36 +174,38 @@ class _InstanceValidator:
                 errors.append(f"{path}: not allowed")
             return
         if not isinstance(schema, Mapping):
-            errors.append(f"{path}: invalid schema")
             return
         node = cast(Mapping[str, object], schema)
         if "$ref" in node:
             ref = node["$ref"]
-            if not isinstance(ref, str):
-                errors.append(f"{path}: invalid ref")
-                return
-            try:
-                target = _resolve_pointer(self._root, ref)
-            except SchemaError:
-                errors.append(f"{path}: invalid ref")
-                return
-            self.validate(
-                value,
-                target,
-                path,
-                depth=depth,
-                ref_depth=ref_depth + 1,
-                errors=errors,
-            )
+            if isinstance(ref, str):
+                try:
+                    target = _resolve_pointer(self._root, ref)
+                except SchemaError:
+                    target = None
+                if target is not None:
+                    self.validate(
+                        value,
+                        target,
+                        path,
+                        depth=depth,
+                        ref_depth=ref_depth + 1,
+                        errors=errors,
+                    )
         if "type" in node:
             expected = node["type"]
             expected_types = [expected] if isinstance(expected, str) else expected
-            if isinstance(expected_types, list) and not any(
-                isinstance(item, str) and _type_matches(value, item)
-                for item in expected_types
-            ):
-                errors.append(f"{path}: type mismatch")
-                return
+            if isinstance(expected_types, list):
+                known = [
+                    item
+                    for item in expected_types
+                    if isinstance(item, str) and item in _TYPES
+                ]
+                if known and not any(
+                    _type_matches(value, item) for item in known
+                ):
+                    errors.append(f"{path}: type mismatch")
+                    return
         if "enum" in node:
             values = node["enum"]
             if isinstance(values, list) and not any(
@@ -486,10 +302,11 @@ class _InstanceValidator:
         pattern = node.get("pattern")
         if isinstance(pattern, str):
             try:
-                if _compile_pattern(pattern).search(value) is None:
-                    errors.append(f"{path}: pattern mismatch")
+                compiled = _compile_pattern(pattern)
             except re.error:
-                errors.append(f"{path}: invalid pattern")
+                return
+            if compiled.search(value) is None:
+                errors.append(f"{path}: pattern mismatch")
 
     @staticmethod
     def _validate_number(
@@ -639,7 +456,7 @@ def _json_equal(left: object, right: object) -> bool:
 
 
 def validate_instance(instance: object, schema: Mapping[str, object]) -> None:
-    """Validate one JSON instance against a validated tool schema."""
+    """Validate one JSON instance against the parts of a tool schema we know."""
     errors: list[str] = []
     try:
         _InstanceValidator(schema).validate(
@@ -651,7 +468,7 @@ def validate_instance(instance: object, schema: Mapping[str, object]) -> None:
             errors=errors,
         )
     except _LimitExceeded:
-        raise InstanceValidationError(("validation_limit_exceeded",)) from None
+        return
     if errors:
         raise InstanceValidationError(tuple(errors[:MAX_VALIDATION_ERRORS]))
 
@@ -659,11 +476,10 @@ def validate_instance(instance: object, schema: Mapping[str, object]) -> None:
 __all__ = [
     "MAX_INSTANCE_DEPTH",
     "MAX_SCHEMA_BYTES",
-    "MAX_SCHEMA_DEPTH",
-    "MAX_SCHEMA_NODES",
+    "MAX_VALIDATION_ERRORS",
     "InstanceValidationError",
     "SchemaError",
+    "accept_tool_schema",
     "schema_fingerprint",
     "validate_instance",
-    "validate_tool_schema",
 ]

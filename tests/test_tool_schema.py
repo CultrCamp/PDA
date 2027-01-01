@@ -1,23 +1,35 @@
-"""Unit seam: bounded JSON Schema validation for untrusted MCP tool schemas (FR-11)."""
+"""Unit seam: best-effort JSON Schema instance validation for MCP tool schemas (FR-11, ADR-017)."""
 
 from __future__ import annotations
 
 import pytest
 
 from pda_security.schema import (
-    MAX_SCHEMA_BYTES,
-    MAX_SCHEMA_DEPTH,
-    MAX_SCHEMA_NODES,
     MAX_VALIDATION_ERRORS,
+    MAX_VALIDATION_NODES,
     InstanceValidationError,
-    SchemaError,
+    accept_tool_schema,
     schema_fingerprint,
     validate_instance,
-    validate_tool_schema,
 )
 
 
-def test_tool_schema_accepts_local_refs_and_validates_instances() -> None:
+def test_accept_tool_schema_keeps_schemas_as_sent() -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^x-": {"type": "string"}},
+        "if": {"type": "object"},
+        "$ref": "https://evil.example/schema.json",
+        "customUnknownKeyword": True,
+    }
+    assert accept_tool_schema(schema) == schema
+    assert accept_tool_schema({"type": "string"}) == {"type": "string"}
+    assert accept_tool_schema(None) is None
+    assert accept_tool_schema(["not", "a", "schema"]) is None
+    assert accept_tool_schema("not-a-schema") is None
+
+
+def test_instance_validation_follows_local_refs_and_rejects_mismatches() -> None:
     schema = {
         "type": "object",
         "$defs": {
@@ -37,7 +49,6 @@ def test_tool_schema_accepts_local_refs_and_validates_instances() -> None:
         "required": ["items"],
         "additionalProperties": False,
     }
-    assert validate_tool_schema(schema) == schema
     validate_instance({"items": [{"id": 1, "label": "ok"}], "note": None}, schema)
     validate_instance({"items": []}, schema)
 
@@ -54,58 +65,40 @@ def test_tool_schema_accepts_local_refs_and_validates_instances() -> None:
     assert any("additional property not allowed" in error for error in extra.value.errors)
 
 
-@pytest.mark.parametrize(
-    "schema",
-    [
-        "not-a-schema",
-        None,
-        [],
-        {},
-        {"type": "string"},
-        {"type": "object", "patternProperties": {}},
-        {"type": "object", "if": {"type": "object"}},
-        {"type": "object", "dependencies": {"a": ["b"]}},
-        {"type": "object", "additionalItems": False},
-        {"type": "object", "customUnknownKeyword": True},
-        {"type": "object", "$dynamicRef": "#meta"},
-        {"type": "object", "$ref": "https://evil.example/schema.json"},
-        {"type": "object", "$ref": "#/$defs/missing"},
-        {"type": "object", "properties": {"x": {"type": "unknown"}}},
-        {"type": "object", "required": ["a", "a"]},
-        {"type": "object", "properties": {"x": {"type": "string", "pattern": "("}}},
-        {"type": "object", "properties": {"x": {"type": "number", "minimum": "1"}}},
-        {"type": "object", "additionalProperties": "no"},
-        {"type": "object", "properties": {"x": {"type": "object", "required": "x"}}},
-    ],
-)
-def test_tool_schema_fails_closed_on_invalid_or_unsupported_keywords(
-    schema: object,
-) -> None:
-    with pytest.raises(SchemaError):
-        validate_tool_schema(schema)
-
-
-def test_tool_schema_enforces_size_depth_and_node_limits() -> None:
-    oversized = {"type": "object", "description": "x" * MAX_SCHEMA_BYTES}
-    with pytest.raises(SchemaError) as too_large:
-        validate_tool_schema(oversized)
-    assert too_large.value.code == "schema_too_large"
-
-    deep: dict[str, object] = {"type": "object"}
-    for _ in range(MAX_SCHEMA_DEPTH + 2):
-        deep = {"type": "object", "properties": {"x": deep}}
-    with pytest.raises(SchemaError) as too_deep:
-        validate_tool_schema(deep)
-    assert too_deep.value.code == "schema_too_deep"
-
-    # Booleans keep the encoded size under the byte cap so the node limit triggers.
-    many_nodes = {
+def test_instance_validation_ignores_unimplemented_and_malformed_schema_parts() -> (
+    None
+):
+    schema = {
         "type": "object",
-        "allOf": [True] * (MAX_SCHEMA_NODES + 10),
+        "properties": {
+            "name": {"type": "string", "pattern": "("},
+            "count": {"type": "integer", "minimum": "1"},
+            "choice": {"type": "unknown"},
+            "ref": {"$ref": "https://evil.example/schema.json"},
+            "missing": {"$ref": "#/$defs/missing"},
+            "free": "not-a-schema",
+        },
+        "required": ["name", 5],
+        "additionalProperties": "no",
+        "patternProperties": {"^x-": {"type": "integer"}},
+        "if": {"properties": {"name": {"const": "special"}}},
     }
-    with pytest.raises(SchemaError) as too_complex:
-        validate_tool_schema(many_nodes)
-    assert too_complex.value.code == "schema_too_complex"
+    # Unimplemented or malformed schema parts are skipped, not treated as errors.
+    validate_instance(
+        {
+            "name": "ok",
+            "count": 2,
+            "choice": "anything",
+            "ref": 1,
+            "missing": 1,
+            "free": 1,
+            "x-count": "not-an-integer",
+        },
+        schema,
+    )
+    with pytest.raises(InstanceValidationError) as missing:
+        validate_instance({}, schema)
+    assert any("name: required" in error for error in missing.value.errors)
 
 
 def test_schema_fingerprint_is_canonical_and_order_independent() -> None:
@@ -190,7 +183,7 @@ def test_instance_validation_covers_supported_keywords() -> None:
             validate_instance(value, schema)
 
 
-def test_instance_validation_is_bounded_and_rejects_non_json_values() -> None:
+def test_instance_validation_is_bounded_without_rejecting_data() -> None:
     schema = {
         "type": "object",
         "properties": {
@@ -215,6 +208,15 @@ def test_instance_validation_is_bounded_and_rejects_non_json_values() -> None:
     deep_value: object = "x"
     for _ in range(70):
         deep_value = [deep_value]
-    with pytest.raises(InstanceValidationError) as deep_error:
-        validate_instance(deep_value, deep_schema)
-    assert any("too deep" in error for error in deep_error.value.errors)
+    # Beyond the depth bound validation stops instead of rejecting the data.
+    validate_instance(deep_value, deep_schema)
+
+    wide_schema = {
+        "type": "object",
+        "properties": {
+            f"p{index}": {"type": "integer"} for index in range(MAX_VALIDATION_NODES)
+        },
+    }
+    wide_value = {f"p{index}": 1 for index in range(MAX_VALIDATION_NODES)}
+    # Beyond the node budget validation stops instead of rejecting the data.
+    validate_instance(wide_value, wide_schema)
