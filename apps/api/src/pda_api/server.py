@@ -1465,12 +1465,22 @@ def _handle_boot_config_error(exc: InstallConfigError, path: Path) -> None:
 
 
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
+DEFAULT_PORT = 9444
 
 
-def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int]:
+def _listen_address(
+    origin: str,
+    bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
+) -> tuple[str, int]:
     parsed = urlsplit(origin)
-    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
-    return host, 9444
+    if bind_host is not None:
+        host = bind_host
+    else:
+        host = (
+            "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+        )
+    return host, port
 
 
 def create_server_app_from_config() -> FastAPI:
@@ -1500,6 +1510,7 @@ def _run_bootstrap_setup(
     key_path: Path,
     cert_path: Path,
     bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
 ) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
     _configure_bootstrap_logging()
@@ -1521,7 +1532,7 @@ def _run_bootstrap_setup(
     )
     if isinstance(app, FastAPI):
         app.user_middleware.append(Middleware(RequestLoggingMiddleware))
-    host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
+    host, port = _listen_address(DEFAULT_ORIGIN, bind_host, port)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -1554,9 +1565,16 @@ def main(argv: list[str] | None = None) -> None:
             "Bind host (defaults to 127.0.0.1 for localhost origins, otherwise 0.0.0.0)"
         ),
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help="Bind port (default: 9444)",
+    )
     args = parser.parse_args(argv)
     yaml_path = resolve_config_path(args.config)
     bind_host = args.host
+    bind_port = args.port
     key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
     while True:
         install: InstallConfig | None
@@ -1566,12 +1584,14 @@ def main(argv: list[str] | None = None) -> None:
             _handle_boot_config_error(exc, yaml_path)
             install = None
         if install is None:
-            if not _run_bootstrap_setup(yaml_path, key_path, cert_path, bind_host):
+            if not _run_bootstrap_setup(
+                yaml_path, key_path, cert_path, bind_host, bind_port
+            ):
                 return
             continue
         config = install.server
         debug = config.debug
-        host, port = _listen_address(config.origin, bind_host)
+        host, port = _listen_address(config.origin, bind_host, bind_port)
         if debug:
             # The reloader parent must not open the log file: the spawned
             # factory child owns the file writer. Two processes rotating
