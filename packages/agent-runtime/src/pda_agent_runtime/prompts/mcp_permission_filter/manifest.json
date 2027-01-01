@@ -1,0 +1,10 @@
+{
+  "role": "mcp_permission_filter",
+  "prompt_version": 1,
+  "prompt_file": "prompt.md",
+  "prompt_sha256": "920bb9366a9c6c15dc3d3d197f79eecad39e8a5c77065e8ca91222a88032ebd4",
+  "input_schema": "MCPPermissionRequest",
+  "output_schema": "MCPPermissionVerdict",
+  "allowed_tool_classes": [],
+  "execution_mode": "llm"
+}
