@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ALL_BUILTIN_SKINS,
   APPEARANCE_EVENT,
   APPEARANCE_STORAGE_KEY,
-  BUILTIN_SKINS,
   DEFAULT_APPEARANCE_V2,
   colorSchemeFor,
   getSkinForId,
@@ -64,7 +64,7 @@ export function useAppearance() {
   const skin = getSkinForId(skinId, customSkins);
   const resolvedTheme = useMemo<ResolvedTheme>(() => resolveSkinTheme(skin), [skin]);
   const skins = useMemo<readonly ThemeSkin[]>(
-    () => [...BUILTIN_SKINS, ...customSkins],
+    () => [...ALL_BUILTIN_SKINS, ...customSkins],
     [customSkins],
   );
 
@@ -125,7 +125,7 @@ export function useAppearance() {
     skinId,
     skins,
     customSkins,
-    builtinSkins: BUILTIN_SKINS,
+    builtinSkins: ALL_BUILTIN_SKINS,
     setLayout,
     setSkin,
     saveCustomTheme,

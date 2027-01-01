@@ -254,10 +254,6 @@ export const BUILTIN_SKINS: readonly ColorSkin[] = [
 
 export const DEFAULT_SKIN: ColorSkin = BUILTIN_SKINS[0];
 
-export const RESERVED_SCHEME_NAMES: readonly string[] = [
-  ...new Set(BUILTIN_SKINS.map((skin) => skin.scheme)),
-];
-
 export function resolveLayoutId(candidate: unknown): LayoutId {
   if (typeof candidate === "string" && (LAYOUT_IDS as readonly string[]).includes(candidate)) {
     return candidate as LayoutId;
@@ -382,7 +378,10 @@ export function contrastWarnings(colors: PaletteColors): string[] {
 }
 
 export function isBuiltinSkinId(id: string): boolean {
-  return BUILTIN_SKINS.some((skin) => skin.id === id);
+  return (
+    BUILTIN_THEME_PRESETS.some((theme) => theme.id === id) ||
+    BUILTIN_SKINS.some((skin) => skin.id === id)
+  );
 }
 
 export function allSkins(customSkins: readonly ColorSkin[] = []): ColorSkin[] {
@@ -1397,8 +1396,6 @@ export const DEFAULT_APPEARANCE_V2: AppearanceStateV2 = {
 export interface AppearanceRecordV2Options {
   readonly builtinSkinIds?: readonly string[];
 }
-
-const BUILTIN_SKIN_IDS: readonly string[] = BUILTIN_SKINS.map((skin) => skin.id);
 
 function defaultAppearanceV2(): AppearanceStateV2 {
   return { layout: DEFAULT_LAYOUT_ID, skinId: DEFAULT_SKIN_ID, customSkins: [] };
@@ -2513,6 +2510,8 @@ export function getSkinForId(
 ): ThemeSkin {
   const custom = customThemes.find((theme) => theme.id === id);
   if (custom) return custom;
+  const preset = BUILTIN_THEME_PRESETS.find((theme) => theme.id === id);
+  if (preset) return preset;
   const builtin = BUILTIN_SKINS.find((skin) => skin.id === id);
   if (builtin) return builtin;
   return DEFAULT_SKIN;
@@ -2606,6 +2605,11 @@ export function nonEmptyOverrides(
 }
 
 export function themeEditorInputFromBuiltin(builtinId: string): ThemeEditorInput | null {
+  const preset = BUILTIN_THEME_PRESETS.find((theme) => theme.id === builtinId);
+  if (preset) {
+    const input = themeEditorInputFromTheme(preset);
+    return { ...input, scheme: "", palette: "" };
+  }
   const skin = BUILTIN_SKINS.find((item) => item.id === builtinId);
   if (!skin) return null;
   const adaptation = adaptLegacyColorSkinToV2(skin, { allowReservedScheme: true });
@@ -2750,3 +2754,57 @@ export function themeContrastWarnings(theme: ResolvedTheme): string[] {
   }
   return warnings;
 }
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Catppuccin built-in Theme Definition presets (#132).
+// Purely additive: the v1 `BUILTIN_SKINS` palette contract above stays
+// unchanged, and the v2 presets resolve to the same tokens as the adapted v1
+// palettes. The v1-derived id/scheme lists live here because they now cover
+// both the v2 presets and the remaining v1 skins.
+// ---------------------------------------------------------------------------
+
+function catppuccinThemePreset(
+  palette: string,
+  brightness: Brightness,
+  colors: PaletteColors,
+): ThemeDefinition {
+  const tokens = {} as Record<RequiredTokenKey, string>;
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    tokens[key] = colors[LEGACY_PALETTE_TOKEN_MAP[key]];
+  }
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(CATPPUCCIN_SCHEME, palette),
+    scheme: CATPPUCCIN_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze(tokens),
+    overrides: Object.freeze({
+      "input-border": `${colors.overlay0}${LEGACY_INPUT_BORDER_ALPHA_HEX}`,
+    }),
+    source: CATPPUCCIN_SOURCE_METADATA,
+  });
+}
+
+export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  catppuccinThemePreset("Latte", "light", LATTE_COLORS),
+  catppuccinThemePreset("Frappé", "dark", FRAPPE_COLORS),
+  catppuccinThemePreset("Macchiato", "dark", MACCHIATO_COLORS),
+  catppuccinThemePreset("Mocha", "dark", MOCHA_COLORS),
+]);
+
+// Deduplicated union of the built-in skins, preferring the v2 presets over the
+// v1 palettes so every built-in id resolves to a Theme Definition when one
+// exists (`Affection/Dark` has no v2 preset yet and stays a v1 ColorSkin).
+export const ALL_BUILTIN_SKINS: readonly ThemeSkin[] = Object.freeze([
+  ...BUILTIN_THEME_PRESETS,
+  ...BUILTIN_SKINS.filter(
+    (skin) => !BUILTIN_THEME_PRESETS.some((preset) => preset.id === skin.id),
+  ),
+]);
+
+export const BUILTIN_SKIN_IDS: readonly string[] = ALL_BUILTIN_SKINS.map((skin) => skin.id);
+
+export const RESERVED_SCHEME_NAMES: readonly string[] = [
+  ...new Set(ALL_BUILTIN_SKINS.map((skin) => skin.scheme)),
+];

@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  ALL_BUILTIN_SKINS,
   APPEARANCE_STORAGE_KEY,
   APPEARANCE_STORAGE_VERSION,
   APPEARANCE_STORAGE_VERSION_V2,
   APPEARANCE_V1_BACKUP_KEY,
   BUILTIN_SKINS,
+  BUILTIN_THEME_PRESETS,
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SOURCE_METADATA,
   CATPPUCCIN_SOURCE_URL,
@@ -35,6 +37,7 @@ import {
   PALETTE_COLOR_KEYS,
   PROTOTYPE_POLLUTION_KEYS,
   REQUIRED_TOKEN_KEYS,
+  RESERVED_SCHEME_NAMES,
   SEMANTIC_TOKEN_KEYS,
   SUPPORTED_THEME_SCHEMA_VERSIONS,
   THEME_SCHEMA_POLICY,
@@ -52,6 +55,7 @@ import {
   contrastWarnings,
   deriveColorTokens,
   getSkinById,
+  getSkinForId,
   initializeStoredAppearanceV2,
   isLegacyColorSkin,
   migrateAppearanceRecordToV2,
@@ -3680,4 +3684,173 @@ test("AppearanceSettings uses the v2 theme editor and no longer imports PALETTE_
   assert.equal(source.includes("PALETTE_COLOR_KEYS"), false);
   assert.match(source, /REQUIRED_TOKEN_KEYS/);
   assert.match(source, /themeContrastWarnings/);
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Catppuccin built-in Theme Definition presets (#132)
+// ---------------------------------------------------------------------------
+
+test("BUILTIN_THEME_PRESETS exposes the four frozen Catppuccin v2 presets", () => {
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.map((preset) => preset.id),
+    [
+      "Catppuccin/Latte",
+      "Catppuccin/Frappé",
+      "Catppuccin/Macchiato",
+      "Catppuccin/Mocha",
+    ],
+  );
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    [
+      ["Latte", "light"],
+      ["Frappé", "dark"],
+      ["Macchiato", "dark"],
+      ["Mocha", "dark"],
+    ],
+  );
+  assert.equal(Object.isFrozen(BUILTIN_THEME_PRESETS), true);
+
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    assert.equal(Object.isFrozen(preset), true, preset.id);
+    assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
+    assert.equal(preset.scheme, "Catppuccin", preset.id);
+    assert.equal(preset.id, `${preset.scheme}/${preset.palette}`, preset.id);
+    assert.deepEqual(Object.keys(preset.tokens), [...REQUIRED_TOKEN_KEYS], preset.id);
+    assert.deepEqual(preset.source, CATPPUCCIN_SOURCE_METADATA, preset.id);
+
+    const colors = getSkinById(preset.id).colors;
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(
+        preset.tokens[key],
+        colors[LEGACY_PALETTE_TOKEN_MAP[key]],
+        `${preset.id}: ${key}`,
+      );
+    }
+    assert.equal(LEGACY_INPUT_BORDER_ALPHA_HEX, "99");
+    assert.deepEqual(
+      preset.overrides,
+      { "input-border": `${colors.overlay0}${LEGACY_INPUT_BORDER_ALPHA_HEX}` },
+      preset.id,
+    );
+  }
+});
+
+test("every BUILTIN_THEME_PRESET passes parseThemeDefinition round-trip", () => {
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    const result = parseThemeDefinition(preset, { allowReservedScheme: true });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    assert.deepEqual(result.theme, preset, preset.id);
+    assert.equal(
+      serializeThemeDefinition(result.theme),
+      serializeThemeDefinition(preset),
+      preset.id,
+    );
+  }
+});
+
+test("BUILTIN_THEME_PRESETS resolve to the same 41 tokens as the adapted v1 skins", () => {
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    const resolved = resolveSkinTheme(preset);
+    const legacySkin = getSkinById(preset.id);
+    assert.deepEqual(resolved, resolveSkinTheme(legacySkin), preset.id);
+    assert.equal(Object.keys(resolved).length, 41, preset.id);
+
+    const legacyTokens = deriveColorTokens(legacySkin.colors);
+    assert.equal(Object.keys(legacyTokens).length, 32, preset.id);
+    let exactMatches = 0;
+    let semanticMatches = 0;
+    for (const [cssVar, legacyValue] of Object.entries(legacyTokens)) {
+      const token = cssVar.slice(TOKEN_CSS_VAR_PREFIX.length) as SemanticTokenKey;
+      if (token === "input-border") {
+        // The preset keeps v1 rgba(overlay0, 0.6) as the #rrggbb99 override.
+        assert.equal(resolved[token], `${legacySkin.colors.overlay0}99`, preset.id);
+        assert.deepEqual(
+          parseCssColorChannels(resolved[token]),
+          parseCssColorChannels(legacyValue),
+          preset.id,
+        );
+        semanticMatches += 1;
+      } else {
+        assert.equal(resolved[token], legacyValue, `${preset.id}: ${token}`);
+        exactMatches += 1;
+      }
+    }
+    assert.equal(exactMatches, 31, preset.id);
+    assert.equal(semanticMatches, 1, preset.id);
+  }
+});
+
+test("BUILTIN_THEME_PRESETS resolve without theme contrast warnings", () => {
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+  }
+});
+
+test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserved names", () => {
+  assert.equal(DEFAULT_SKIN_ID, "Catppuccin/Latte");
+
+  const mocha = getSkinForId("Catppuccin/Mocha");
+  assert.equal(mocha.id, "Catppuccin/Mocha");
+  assert.equal(isLegacyColorSkin(mocha), false);
+  assert.equal((mocha as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(Object.isFrozen(mocha), true);
+
+  const custom = parsedTheme(validThemeInput({ scheme: "Mine", palette: "Dusk" }));
+  assert.equal(getSkinForId("Mine/Dusk", [custom]), custom);
+
+  const affection = getSkinForId("Affection/Dark");
+  assert.equal(affection.id, "Affection/Dark");
+  assert.equal(isLegacyColorSkin(affection), true);
+  assert.equal(getSkinForId("Missing/Skin"), DEFAULT_SKIN);
+  assert.equal(getSkinForId(null), DEFAULT_SKIN);
+
+  assert.equal(Object.isFrozen(ALL_BUILTIN_SKINS), true);
+  assert.deepEqual(
+    ALL_BUILTIN_SKINS.map((skin) => skin.id),
+    [
+      "Catppuccin/Latte",
+      "Catppuccin/Frappé",
+      "Catppuccin/Macchiato",
+      "Catppuccin/Mocha",
+      "Affection/Dark",
+    ],
+  );
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 5);
+  for (const id of [
+    "Catppuccin/Latte",
+    "Catppuccin/Frappé",
+    "Catppuccin/Macchiato",
+    "Catppuccin/Mocha",
+  ]) {
+    const entry = ALL_BUILTIN_SKINS.find((skin) => skin.id === id);
+    assert.ok(entry, id);
+    if (!entry) continue;
+    assert.equal(isLegacyColorSkin(entry), false, id);
+    assert.equal((entry as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION, id);
+  }
+  const affectionEntry = ALL_BUILTIN_SKINS.find((skin) => skin.id === "Affection/Dark");
+  assert.ok(affectionEntry);
+  if (affectionEntry) assert.equal(isLegacyColorSkin(affectionEntry), true);
+
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Catppuccin"), true);
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Affection"), true);
+  assert.deepEqual([...RESERVED_SCHEME_NAMES], ["Catppuccin", "Affection"]);
+
+  const editor = themeEditorInputFromBuiltin("Catppuccin/Mocha");
+  assert.ok(editor);
+  if (!editor) return;
+  assert.equal(editor.scheme, "");
+  assert.equal(editor.palette, "");
+  assert.equal(editor.brightness, "dark");
+  const mochaColors = getSkinById("Catppuccin/Mocha").colors;
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(editor.tokens[key], mochaColors[LEGACY_PALETTE_TOKEN_MAP[key]], key);
+  }
+  assert.deepEqual(editor.overrides, {
+    "input-border": `${mochaColors.overlay0}${LEGACY_INPUT_BORDER_ALPHA_HEX}`,
+  });
+  assert.equal(themeEditorInputFromBuiltin("Affection/Dark")?.brightness, "dark");
+  assert.equal(themeEditorInputFromBuiltin("Missing/Theme"), null);
 });
