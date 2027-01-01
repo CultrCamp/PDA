@@ -48,7 +48,8 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PDA_CONFIG_FILE=/app/deploy/config.yaml
+    PDA_CONFIG_FILE=/app/deploy/config.yaml \
+    PORT=9444
 
 WORKDIR /app
 
@@ -68,7 +69,7 @@ RUN mkdir -p /app/deploy \
 
 USER 10001:10001
 VOLUME ["/app/deploy"]
-# The server listens on the port of server.origin (default 9444). The image
-# passes --host 0.0.0.0 so published ports reach the server for any origin.
+# The server listens on the port in PORT (default 9444). The image passes
+# --host 0.0.0.0 so published ports reach the server for any origin.
 EXPOSE 9444
-CMD ["python", "-m", "pda_api.server", "--host", "0.0.0.0"]
+CMD ["sh", "-c", "exec python -m pda_api.server --host 0.0.0.0 --port \"${PORT}\""]

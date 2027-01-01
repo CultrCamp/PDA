@@ -1589,6 +1589,54 @@ def test_chat_tool_session_execute_wires_filter_and_context_for_user_mcp_tool() 
     asyncio.run(exercise())
 
 
+def test_user_mcp_result_keeps_its_own_fields_under_server_policy() -> None:
+    async def exercise() -> None:
+        from pda_api.server import server_result_allowlist
+
+        owner = uuid4()
+        payload = {
+            "server": "mio",
+            "exit_code": 0,
+            "data": {
+                "devices": [{"devid": 1, "path": "/dev/sda"}],
+                "label": None,
+            },
+            "token": "SYNTHETIC-TOKEN",
+        }
+        manager, _transport = await _user_mcp_manager(owner, results={"status": payload})
+        service, _ = _service(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_agent_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+            result_allowlists=server_result_allowlist,
+            permission_filter=_RecordingPermissionFilter(),
+        )
+        assert session is not None
+
+        result = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("monitoring.status"),
+                arguments="{}",
+            ),
+            request_id=uuid4(),
+        )
+
+        # User-registered MCP results keep their own shape (ADR-017); only
+        # sensitive keys are stripped and the result stays untrusted data.
+        assert '"devices":[{"devid":1,"path":"/dev/sda"}]' in result
+        assert '"label":null' in result
+        assert '"server":"mio"' in result
+        assert "SYNTHETIC-TOKEN" not in result
+        assert '"token"' not in result
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     ("case", "expected_code"),
     [

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import JsonValue
 
 from pda_agent_runtime.specialist.tools import (
+    MAX_TOOL_RESULT_BYTES,
     UNTRUSTED_TOOL_RESULT_PREFIX,
     RoleToolBridge,
     ToolCheckpoint,
@@ -482,7 +483,7 @@ def test_oversized_result_returns_compact_digest_metadata_only() -> None:
         registered, _ = _registered(
             "cal.read",
             Effect.CALENDAR_READ,
-            result={"data": "x" * 20_000},
+            result={"data": "x" * (MAX_TOOL_RESULT_BYTES + 1024)},
         )
         service, _ = _service([registered])
         bridge = RoleToolBridge(
@@ -498,11 +499,11 @@ def test_oversized_result_returns_compact_digest_metadata_only() -> None:
         )
 
         assert content.startswith(UNTRUSTED_TOOL_RESULT_PREFIX)
-        assert len(content.encode("utf-8")) <= 16_384
+        assert len(content.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
         assert "x" * 100 not in content
         payload = json.loads(content[len(UNTRUSTED_TOOL_RESULT_PREFIX) :])
         assert payload["truncated"] is True
-        assert payload["result_bytes"] > 16_384
+        assert payload["result_bytes"] > MAX_TOOL_RESULT_BYTES
         assert len(payload["result_sha256"]) == 64
         assert "result" not in payload
 

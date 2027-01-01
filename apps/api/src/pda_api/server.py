@@ -360,12 +360,19 @@ def server_tool_class(definition: ToolDefinition) -> str | None:
 
 def server_result_allowlist(
     definition: ToolDefinition, _tool_class: str | None
-) -> frozenset[str]:
-    """Resolve the server-owned result allowlist; unknown tools fail closed."""
+) -> frozenset[str] | None:
+    """Resolve the server-owned result allowlist; unknown tools fail closed.
+
+    ``None`` means no fixed field-name allowlist: user-registered MCP tools
+    define their own result shape, so the result keeps its fields and only
+    sensitive keys are stripped (ADR-017). It still travels as untrusted data.
+    """
     if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
         return frozenset()
     if definition.tool_id == "widget.render":
         return WIDGET_RESULT_FIELDS
+    if definition.effect is Effect.USER_MCP:
+        return None
     return _SERVER_SAFE_RESULT_FIELDS
 
 
@@ -718,9 +725,14 @@ def create_server_app(
                         initialize_missing_slots=True,
                     )
                 except Exception:  # noqa: BLE001 - widget generation is optional.
-                    logger.info(
-                        "tool_widget_generator_unavailable integration_id=%s",
-                        integration.id,
+                    emit(
+                        "widget",
+                        "widget.template.generator_unavailable",
+                        level="warning",
+                        message="tool widget generator unavailable",
+                        outcome="failed",
+                        reason="generator_unavailable",
+                        fields={"integration_id": str(integration.id)},
                     )
                     return None
                 from pda_agent_runtime.tool_widget import (
@@ -1464,14 +1476,21 @@ def _handle_boot_config_error(exc: InstallConfigError, path: Path) -> None:
 
 
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
+DEFAULT_PORT = 9444
 
 
-def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int]:
+def _listen_address(
+    origin: str,
+    bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
+) -> tuple[str, int]:
     parsed = urlsplit(origin)
-    port = parsed.port or 443
     if bind_host is not None:
-        return bind_host, port
-    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+        host = bind_host
+    else:
+        host = (
+            "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+        )
     return host, port
 
 
@@ -1502,6 +1521,7 @@ def _run_bootstrap_setup(
     key_path: Path,
     cert_path: Path,
     bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
 ) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
     _configure_bootstrap_logging()
@@ -1523,7 +1543,7 @@ def _run_bootstrap_setup(
     )
     if isinstance(app, FastAPI):
         app.user_middleware.append(Middleware(RequestLoggingMiddleware))
-    host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
+    host, port = _listen_address(DEFAULT_ORIGIN, bind_host, port)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -1556,9 +1576,16 @@ def main(argv: list[str] | None = None) -> None:
             "Bind host (defaults to 127.0.0.1 for localhost origins, otherwise 0.0.0.0)"
         ),
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help="Bind port (default: 9444)",
+    )
     args = parser.parse_args(argv)
     yaml_path = resolve_config_path(args.config)
     bind_host = args.host
+    bind_port = args.port
     key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
     while True:
         install: InstallConfig | None
@@ -1568,12 +1595,14 @@ def main(argv: list[str] | None = None) -> None:
             _handle_boot_config_error(exc, yaml_path)
             install = None
         if install is None:
-            if not _run_bootstrap_setup(yaml_path, key_path, cert_path, bind_host):
+            if not _run_bootstrap_setup(
+                yaml_path, key_path, cert_path, bind_host, bind_port
+            ):
                 return
             continue
         config = install.server
         debug = config.debug
-        host, port = _listen_address(config.origin, bind_host)
+        host, port = _listen_address(config.origin, bind_host, bind_port)
         if debug:
             # The reloader parent must not open the log file: the spawned
             # factory child owns the file writer. Two processes rotating

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -16,6 +18,8 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_agent_runtime.tool_widget import ToolWidgetTemplate
+from pda_logging import LoggingRuntimeConfig, configure_logging, shutdown_logging
+from pda_logging.testing import MemoryCaptureSink
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
@@ -211,13 +215,7 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
         assert widget.version == 1
         assert widget.params_schema == OUTPUT_SCHEMA
         assert widget.template == "<p>{{ state }}v1</p>"
-        assert widget.schema_fingerprint == canonical_hash(
-            {
-                "description": "Read status",
-                "input": INPUT_SCHEMA,
-                "output": OUTPUT_SCHEMA,
-            }
-        )
+        assert widget.schema_fingerprint == canonical_hash({"output": OUTPUT_SCHEMA})
 
         # Refresh with the same schema reuses the existing matched widget.
         await manager.update(owner, created.id, IntegrationUpdate(enabled=True))
@@ -230,7 +228,38 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
         assert [w.version for w in unchanged] == [1]
         assert unchanged[0].template_hash == widget.template_hash
 
-        # Schema change regenerates and bumps the widget version.
+        # Description or inputSchema changes alone keep the existing widget.
+        async def discover_description_changed(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status renamed",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"target": {"type": "string"}},
+                    },
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+                {
+                    "name": "plain",
+                    "description": "Read plain",
+                    "inputSchema": {"type": "object"},
+                },
+            ]
+
+        manager.discover = discover_description_changed
+        await manager.update(owner, created.id, IntegrationUpdate(enabled=True))
+        assert len(generated) == 1
+        reused = [
+            w
+            for w in await manager.list_widgets(owner, created.id)
+            if w.origin is WidgetOrigin.NEUTRAL
+        ]
+        assert [w.version for w in reused] == [1]
+        assert reused[0].template_hash == widget.template_hash
+
+        # outputSchema change regenerates and bumps the widget version.
         changed_output = {
             "type": "object",
             "properties": {
@@ -276,6 +305,16 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
 
         manager.widget_generator = failing
 
+        changed_output_again = {
+            "type": "object",
+            "properties": {
+                "state": {"type": "string"},
+                "count": {"type": "integer"},
+                "note": {"type": "string"},
+            },
+            "required": ["state"],
+        }
+
         async def discover_failed(integration, config):
             del integration, config
             return [
@@ -283,7 +322,7 @@ def test_manager_stores_schemas_and_refreshes_neutral_matched_widgets() -> None:
                     "name": "status",
                     "description": "Read status changed again",
                     "inputSchema": INPUT_SCHEMA,
-                    "outputSchema": changed_output,
+                    "outputSchema": changed_output_again,
                 },
                 {
                     "name": "plain",
@@ -365,13 +404,7 @@ def test_manager_records_sanitized_widget_generation_audit() -> None:
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
         )
-        fingerprint = canonical_hash(
-            {
-                "description": "SENSITIVE_DESCRIPTION_SENTINEL",
-                "input": {"type": "object"},
-                "output": output_schema,
-            }
-        )
+        fingerprint = canonical_hash({"output": output_schema})
         assert len(audits) == 1
         audit = audits[0]
         assert audit.namespace == "widget"
@@ -1020,7 +1053,7 @@ def test_matched_widget_render_cancellation_emits_no_widget(
     asyncio.run(exercise())
 
 
-def test_refresh_logs_manifest_steps_and_raw_template_with_tool_name(
+def test_refresh_logs_manifest_steps(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def exercise() -> None:
@@ -1071,25 +1104,88 @@ def test_refresh_logs_manifest_steps_and_raw_template_with_tool_name(
             and "plain" in message
             for message in messages
         )
-        assert any(
-            "monitoring list of auto widget gerater available tools:" in message
-            and "status" in message
-            and "plain" not in message
-            for message in messages
-        )
-        assert any(
-            "raw template" in message
-            and "tool='status'" in message
-            and "widget_id=tool.status" in message
-            and f"template_len={len(template)}" in message
-            for message in messages
-        )
-        # LOG-20: the raw model-generated template body must not reach logs.
-        assert all(template not in message for message in messages)
         assert "monitoring save complete" in messages
         assert "monitoring refresh complete" in messages
 
     asyncio.run(exercise())
+
+
+def test_widget_template_generation_logs_are_widget_component_events() -> None:
+    sink = MemoryCaptureSink()
+    stream = io.StringIO()
+    template = "<p>{{ state }}</p>"
+
+    async def exercise() -> None:
+        store = InMemoryIntegrationStore()
+        manager = MCPManager(
+            store,
+            widget_generator=lambda integration, tool: template,
+        )
+
+        async def discover(integration, config):
+            del integration, config
+            return [
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "inputSchema": INPUT_SCHEMA,
+                    "outputSchema": OUTPUT_SCHEMA,
+                },
+                {
+                    "name": "plain",
+                    "description": "Read plain",
+                    "inputSchema": {"type": "object"},
+                },
+            ]
+
+        async def widgets(integration, config):
+            del integration, config
+            return []
+
+        manager.discover = discover
+        manager.discover_widgets = widgets
+        await manager.register(
+            uuid4(),
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint=f"https://{HTTP_HOST}/mcp",
+            ),
+        )
+
+    shutdown_logging(timeout=2.0)
+    configure_logging(LoggingRuntimeConfig(stream=stream, extra_sinks=[sink]))
+    try:
+        asyncio.run(exercise())
+    finally:
+        shutdown_logging(timeout=2.0)
+
+    candidates = sink.find(event="widget.template.candidates")
+    assert len(candidates) == 1
+    assert candidates[0].component == "widget"
+    assert candidates[0].fields["integration"] == "monitoring"
+    assert candidates[0].fields["tools"] == ["status"]
+
+    received = sink.find(event="widget.template.received")
+    assert len(received) == 1
+    assert received[0].component == "widget"
+    assert received[0].fields["tool"] == "status"
+    assert received[0].fields["widget_id"] == "tool.status"
+    assert received[0].fields["template_len"] == len(template)
+
+    generated = sink.find(event="widget.template.generated")
+    assert len(generated) == 1
+    assert generated[0].component == "widget"
+    assert generated[0].fields["tool"] == "status"
+    assert generated[0].fields["widget_id"] == "tool.status"
+    assert generated[0].fields["template_hash"] == template_hash(template)[:12]
+
+    # LOG-20: the raw model-generated template body must not reach logs.
+    serialized = "\n".join(
+        json.dumps(item, ensure_ascii=False) for item in sink.dicts
+    )
+    assert template not in serialized
+    assert template not in stream.getvalue()
 
 
 def test_neutral_widget_ids_are_readable_and_rename_legacy_hashes() -> None:

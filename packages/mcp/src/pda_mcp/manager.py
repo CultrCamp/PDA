@@ -21,6 +21,7 @@ from weakref import WeakValueDictionary
 import httpx2
 from pydantic import JsonValue, ValidationError
 
+from pda_logging import LogLevel, get_logger
 from pda_logging.redaction import (
     classify_exception,
     redact_path,
@@ -162,16 +163,23 @@ def _tool_widget_id(tool_name: str) -> str:
 
 
 def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
-    return canonical_hash(
-        {
-            "description": tool.description,
-            "input": tool.input_schema,
-            "output": tool.output_schema,
-        }
-    )
+    """Fingerprint the outputSchema signature a matched widget renders.
+
+    Regeneration depends only on the tool's outputSchema: the template
+    context is the validated output object, so description or inputSchema
+    changes keep the existing matched widget and its version.
+    """
+    return canonical_hash({"output": tool.output_schema})
 
 
 logger = logging.getLogger(__name__)
+_WIDGET_LOGGER = get_logger("widget")
+_WIDGET_TEMPLATE_CANDIDATES_EVENT = "widget.template.candidates"
+_WIDGET_TEMPLATE_RECEIVED_EVENT = "widget.template.received"
+_WIDGET_TEMPLATE_GENERATED_EVENT = "widget.template.generated"
+_WIDGET_TEMPLATE_FAILED_EVENT = "widget.template.generation_failed"
+_WIDGET_TEMPLATE_AUDIT_FAILED_EVENT = "widget.template.audit_failed"
+_TEMPLATE_HASH_LOG_CHARS = 12
 
 
 def _safe_exception_code(exc: BaseException) -> str:
@@ -2242,10 +2250,14 @@ class MCPManager:
             and tool.input_schema is not None
             and tool.output_schema is not None
         ]
-        logger.info(
-            "%s list of auto widget gerater available tools: %s",
-            _safe_log_text(integration.label),
-            [_safe_log_text(tool.name) for tool in eligible],
+        _WIDGET_LOGGER.emit(
+            _WIDGET_TEMPLATE_CANDIDATES_EVENT,
+            level=LogLevel.INFO,
+            message="list of auto widget generator available tools",
+            fields={
+                "integration": _safe_log_text(integration.label),
+                "tools": [_safe_log_text(tool.name) for tool in eligible],
+            },
         )
         result: list[WidgetSpec] = []
         for tool in tools:
@@ -2288,13 +2300,18 @@ class MCPManager:
             except Exception as exc:  # noqa: BLE001 - generation is best effort.
                 exception_class, reason = classify_exception(exc)
                 code = exception_class[:64]
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "exception_class=%s reason=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    exception_class,
-                    reason,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=reason,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                        "exception_class": exception_class,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2306,12 +2323,16 @@ class MCPManager:
                 continue
             template, usage = _widget_template_result(raw)
             if template is not None:
-                logger.info(
-                    "%s raw template tool=%r widget_id=%s template_len=%d",
-                    _safe_log_text(integration.label),
-                    _safe_log_text(tool.name),
-                    widget_id,
-                    len(template),
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_RECEIVED_EVENT,
+                    level=LogLevel.INFO,
+                    message="raw template received",
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "widget_id": widget_id,
+                        "template_len": len(template),
+                    },
                 )
             if template is None or not template.strip():
                 code = (
@@ -2321,12 +2342,17 @@ class MCPManager:
                     if isinstance(raw, str)
                     else "invalid_result"
                 )
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "code=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    code,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=code,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2367,13 +2393,19 @@ class MCPManager:
                     if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", message)
                     else reason
                 )
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "exception_class=%s reason=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    exception_class,
-                    reason,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=code,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                        "exception_class": exception_class,
+                        "exception_reason": reason,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2394,13 +2426,16 @@ class MCPManager:
                 template_hash=spec.template_hash,
                 usage=usage,
             )
-            logger.info(
-                "mcp_tool_widget_generated integration_id=%s tool=%r widget_id=%s "
-                "template_hash=%s",
-                integration.id,
-                _safe_log_text(tool.name),
-                spec.widget_id,
-                spec.template_hash,
+            _WIDGET_LOGGER.emit(
+                _WIDGET_TEMPLATE_GENERATED_EVENT,
+                level=LogLevel.INFO,
+                message="tool widget template generated",
+                fields={
+                    "integration_id": str(integration.id),
+                    "tool": _safe_log_text(tool.name),
+                    "widget_id": spec.widget_id,
+                    "template_hash": spec.template_hash[:_TEMPLATE_HASH_LOG_CHARS],
+                },
             )
         return result
 
@@ -2454,8 +2489,14 @@ class MCPManager:
             if inspect.isawaitable(recorded):
                 await recorded
         except Exception:  # noqa: BLE001 - audit failure must not fail refresh.
-            logger.warning(
-                "mcp_tool_widget_audit_failed integration_id=%s tool=%r",
-                integration.id,
-                _safe_log_text(tool.name),
+            _WIDGET_LOGGER.emit(
+                _WIDGET_TEMPLATE_AUDIT_FAILED_EVENT,
+                level=LogLevel.WARNING,
+                message="tool widget audit failed",
+                outcome="failed",
+                reason="audit_write_failed",
+                fields={
+                    "integration_id": str(integration.id),
+                    "tool": _safe_log_text(tool.name),
+                },
             )

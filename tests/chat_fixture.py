@@ -64,6 +64,30 @@ def scenario_deltas(scenario: str) -> tuple[str, ...]:
             "$$\\zeta(2)=\\frac{\\pi^2}{6}$$",
             " 로 알려져 있습니다.",
         )
+    if scenario == "/markdown":
+        reply = (
+            "# 점검 결과\n\n"
+            "## 요약\n"
+            "- **굵게** 항목과 `인라인 코드`\n"
+            "- 두 번째 항목\n"
+            "  - 중첩 항목\n\n"
+            "---\n\n"
+            "| 항목 | 값 | 상태 | 비고 | 담당 | 주기 | 경로 |\n"
+            "| --- | ---: | --- | --- | --- | --- | --- |\n"
+            "| CPU | 12% | 정상 | 부하 낮음 | infra | 매일 | /srv/storage |\n"
+            "| 메모리 | 48% | 정상 | 여유 충분 | infra | 매일 | /srv/storage |\n"
+            "| 디스크 | 71% | 주의 | 정리 필요 | storage | 주간 | /srv/storage |\n\n"
+            "```python\n"
+            "def scrub_status(name: str) -> str:\n"
+            '    return f"{name}: ok"\n'
+            "```\n\n"
+            "```mermaid\n"
+            "flowchart LR\n"
+            "  A[수집] --> B[검증] --> C[저장] --> D[백업] --> E[모니터링] --> F[알림]\n"
+            "```\n"
+        )
+        split = len(reply) // 2
+        return (reply[:split], reply[split:])
     if scenario == "/slow":
         return ("응답 중… ",) * 18
     if scenario == "/delayed":

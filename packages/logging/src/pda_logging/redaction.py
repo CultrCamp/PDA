@@ -265,7 +265,7 @@ _SENSITIVE_ASSIGNMENT_RE = re.compile(
     r")\b[ \t]*[:=][ \t]*(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
 )
 _HASH_FIELD_RE = re.compile(
-    r"(?i)\b([a-z0-9_]*sha256[a-z0-9_]*)\b[ \t]*[:=][ \t]*[^\s,;&]+"
+    r"(?i)\b([a-z0-9_]*sha256[a-z0-9_]*)\b([ \t]*[:=][ \t]*)([^\s,;&]+)"
 )
 _HEX_HASH_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 _BASE64_BLOB_RE = re.compile(
@@ -339,10 +339,30 @@ def _looks_like_base64(candidate: str) -> bool:
     has_upper = any("A" <= character <= "Z" for character in core)
     has_lower = any("a" <= character <= "z" for character in core)
     has_digit = any("0" <= character <= "9" for character in core)
+    if _looks_like_separated_identifier(core):
+        return False
     if has_upper and has_lower and has_digit:
         return True
     has_separator = "-" in core or "_" in core
     return has_upper and not has_lower and not has_separator
+
+
+def _looks_like_separated_identifier(candidate: str) -> bool:
+    """Return whether a ``-``/``_`` separated value is an identifier.
+
+    Tool names such as ``Context7-get-upgrade-guide`` share the Base64 alphabet
+    (mixed case and digits) but are kebab/snake identifiers, not encoded data.
+    """
+
+    if "-" not in candidate and "_" not in candidate:
+        return False
+    segments = re.split(r"[-_]", candidate)
+    if any(not segment.isascii() or not segment.isalnum() for segment in segments):
+        return False
+    lowercase_words = sum(
+        1 for segment in segments if segment.isalpha() and segment.islower()
+    )
+    return lowercase_words >= 1 and lowercase_words * 2 >= len(segments)
 
 
 def _redact_base64_match(match: re.Match[str]) -> str:
@@ -350,6 +370,15 @@ def _redact_base64_match(match: re.Match[str]) -> str:
     if _looks_like_base64(candidate):
         return "<redacted-base64>"
     return candidate
+
+
+def _redact_hash_field(match: re.Match[str]) -> str:
+    value = match.group(3)
+    if value == "-" or value.startswith("<"):
+        # Fixed placeholders such as ``result_sha256=-`` are not hashes and
+        # stay readable for debugging.
+        return match.group(0)
+    return f"{match.group(1)}=<redacted-hash>"
 
 
 def _normalize_key(key: str) -> str:
@@ -597,7 +626,7 @@ def redact_sensitive_text(text: str) -> str:
     redacted = _JWT_RE.sub("<redacted-token>", redacted)
     redacted = _KNOWN_TOKEN_RE.sub("<redacted-token>", redacted)
     redacted = _SENSITIVE_ASSIGNMENT_RE.sub(r"\1=<redacted>", redacted)
-    redacted = _HASH_FIELD_RE.sub(r"\1=<redacted-hash>", redacted)
+    redacted = _HASH_FIELD_RE.sub(_redact_hash_field, redacted)
     redacted = _HEX_HASH_RE.sub("<redacted-hash>", redacted)
     redacted = _redact_embedded_paths(redacted)
     redacted = _BASE64_BLOB_RE.sub(_redact_base64_match, redacted)

@@ -198,7 +198,7 @@ class SpecialistWorker:
         tool_service: ToolService | None = None,
         principal_mode: Literal["enforce", "disabled"] = "enforce",
         tool_classes: Mapping[str, str] | None = None,
-        result_allowlists: Mapping[str, Collection[str]] | None = None,
+        result_allowlists: Mapping[str, Collection[str] | None] | None = None,
         persona_binding: PersonaBindingResolver | None = None,
     ) -> None:
         self._scheduler = scheduler
