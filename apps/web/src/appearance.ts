@@ -1,3 +1,9 @@
+import { APACHE_2_0_LICENSE_TEXT } from "./themeLicenses.ts";
+
+// Re-exported so theme consumers can reach the verbatim license text through
+// the appearance module alongside the preset provenance constants.
+export { APACHE_2_0_LICENSE_TEXT };
+
 // Layout packs are selectable as a whole app shell. Affection is the only pack for now;
 // new packs can be added to LAYOUT_IDS without changing the storage contract.
 export const LAYOUT_IDS = ["affection"] as const;
@@ -2995,6 +3001,134 @@ export const FLEXOKI_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
 ]);
 
 // ---------------------------------------------------------------------------
+// Theme schema v2: Tokyo Night built-in Theme Definition presets (#135).
+// Palette checked 2027-01-01 against https://github.com/folke/tokyonight.nvim
+// (main @ 5909510, Apache-2.0 License, Copyright (c) Folke Lemaitre, ported
+// from enkia/tokyo-night-vscode-theme). Tokens map directly to the Tokyo Night
+// palette (no Catppuccin hop). Night keeps the official upstream palette
+// verbatim (0 adjustments); the other three variants carry 9 WCAG 2.2 AA
+// adjustments in total so every docs/COLOR_SCHEME.md §7.1 text, status, and
+// focus pair reaches its target ratio through resolveThemeTokens:
+//   Day (7):
+//     text: fg #3760bf (3.52:1 on surface-2) -> #24478f
+//     text-muted: fg_dark #6172b0 (2.78:1 on surface-2) -> #3f4f82
+//     primary: blue #2e7de9 (3.11:1 on base) -> #0b4fb5
+//     danger: red #f52a65 (2.30:1 on danger-bg) -> #9e1a34
+//     warning: yellow #8c6c3e (2.68:1 on warning-bg) -> #5e4620
+//     success: green #587539 (3.10:1 on success-bg) -> #3d5626
+//     info: cyan #007197 (3.35:1 on info-bg) -> #005a68
+//   Storm (1):
+//     danger: red #f7768e (4.10:1 on danger-bg) -> #ff899d (upstream
+//     terminal.red_bright, derived via Util.brighten(red) under upstream
+//     defaults)
+//   Moon (1):
+//     text-muted: fg_dark #828bb8 (3.72:1 on surface-2) -> #9aa5ce
+// The §7.1 checks on border, border-strong, text-subtle, and *-border remain
+// tracked alongside Catppuccin in #137. The full §7.1 pair matrix is asserted
+// in appearance.test.ts.
+// ---------------------------------------------------------------------------
+
+export const TOKYO_NIGHT_SCHEME = "Tokyo Night";
+export const TOKYO_NIGHT_SOURCE_URL = "https://github.com/folke/tokyonight.nvim";
+export const TOKYO_NIGHT_ATTRIBUTION =
+  "Copyright (c) Folke Lemaitre (ported from enkia/tokyo-night-vscode-theme)";
+export const TOKYO_NIGHT_LICENSE_NOTICE =
+  "Palette source: https://github.com/folke/tokyonight.nvim · Apache-2.0 License · Copyright (c) Folke Lemaitre";
+export const TOKYO_NIGHT_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: TOKYO_NIGHT_SCHEME,
+  reference: "folke/tokyonight.nvim",
+  license: "Apache-2.0",
+  attribution: "Copyright (c) Folke Lemaitre",
+});
+
+function tokyoNightThemePreset(
+  palette: string,
+  brightness: Brightness,
+  tokens: Readonly<Record<RequiredTokenKey, string>>,
+): ThemeDefinition {
+  return Object.freeze({
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: canonicalSkinId(TOKYO_NIGHT_SCHEME, palette),
+    scheme: TOKYO_NIGHT_SCHEME,
+    palette,
+    brightness,
+    tokens: Object.freeze({ ...tokens }),
+    source: TOKYO_NIGHT_SOURCE_METADATA,
+  });
+}
+
+export const TOKYO_NIGHT_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
+  tokyoNightThemePreset("Day", "light", {
+    bg: "#c1c9df",
+    base: "#e1e2e7",
+    surface: "#d0d5e3",
+    "surface-2": "#c4c8da",
+    text: "#24478f",
+    "text-muted": "#3f4f82",
+    "on-primary": "#e1e2e7",
+    primary: "#0b4fb5",
+    focus: "#007197",
+    danger: "#9e1a34",
+    warning: "#5e4620",
+    success: "#3d5626",
+    info: "#005a68",
+    border: "#8990b3",
+    "border-strong": "#68709a",
+  }),
+  tokyoNightThemePreset("Night", "dark", {
+    bg: "#0c0e14",
+    base: "#1a1b26",
+    surface: "#16161e",
+    "surface-2": "#292e42",
+    text: "#c0caf5",
+    "text-muted": "#a9b1d6",
+    "on-primary": "#1a1b26",
+    primary: "#7aa2f7",
+    focus: "#7dcfff",
+    danger: "#f7768e",
+    warning: "#e0af68",
+    success: "#9ece6a",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  }),
+  tokyoNightThemePreset("Storm", "dark", {
+    bg: "#1b1e2d",
+    base: "#24283b",
+    surface: "#1f2335",
+    "surface-2": "#292e42",
+    text: "#c0caf5",
+    "text-muted": "#a9b1d6",
+    "on-primary": "#24283b",
+    primary: "#7aa2f7",
+    focus: "#7dcfff",
+    danger: "#ff899d",
+    warning: "#e0af68",
+    success: "#9ece6a",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  }),
+  tokyoNightThemePreset("Moon", "dark", {
+    bg: "#191b29",
+    base: "#222436",
+    surface: "#1e2030",
+    "surface-2": "#2f334d",
+    text: "#c8d3f5",
+    "text-muted": "#9aa5ce",
+    "on-primary": "#222436",
+    primary: "#82aaff",
+    focus: "#86e1fc",
+    danger: "#ff757f",
+    warning: "#ffc777",
+    success: "#c3e88d",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  }),
+]);
+
+// ---------------------------------------------------------------------------
 // Theme schema v2: Catppuccin built-in Theme Definition presets (#132).
 // Purely additive: the v1 `BUILTIN_SKINS` palette contract above stays
 // unchanged, and the v2 presets resolve to the same tokens as the adapted v1
@@ -3032,6 +3166,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemeDefinition[] = Object.freeze([
   catppuccinThemePreset("Mocha", "dark", MOCHA_COLORS),
   ...ROSE_PINE_THEME_PRESETS,
   ...FLEXOKI_THEME_PRESETS,
+  ...TOKYO_NIGHT_THEME_PRESETS,
 ]);
 
 // Deduplicated union of the built-in skins, preferring the v2 presets over the

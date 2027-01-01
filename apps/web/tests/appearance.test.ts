@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   ALL_BUILTIN_SKINS,
+  APACHE_2_0_LICENSE_TEXT,
   APPEARANCE_STORAGE_KEY,
   APPEARANCE_STORAGE_VERSION,
   APPEARANCE_STORAGE_VERSION_V2,
@@ -55,6 +56,12 @@ import {
   THEME_SOURCE_KEYS,
   TOKEN_CSS_VAR_NAMES,
   TOKEN_CSS_VAR_PREFIX,
+  TOKYO_NIGHT_ATTRIBUTION,
+  TOKYO_NIGHT_LICENSE_NOTICE,
+  TOKYO_NIGHT_SCHEME,
+  TOKYO_NIGHT_SOURCE_METADATA,
+  TOKYO_NIGHT_SOURCE_URL,
+  TOKYO_NIGHT_THEME_PRESETS,
   adaptLegacyColorSkinToV2,
   classifyThemeSchemaVersion,
   clearAppearanceMemory,
@@ -122,6 +129,7 @@ import type {
   ThemeTokenInput,
   ThemeTokenOverrides,
 } from "../src/appearance.ts";
+import { APACHE_2_0_LICENSE_TEXT as DIRECT_APACHE_2_0_LICENSE_TEXT } from "../src/themeLicenses.ts";
 
 const LATTE_COLORS = getSkinById("Catppuccin/Latte").colors;
 
@@ -3832,10 +3840,14 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
       "Rosé Pine/Moon",
       "Flexoki/Light",
       "Flexoki/Dark",
+      "Tokyo Night/Day",
+      "Tokyo Night/Night",
+      "Tokyo Night/Storm",
+      "Tokyo Night/Moon",
       "Affection/Dark",
     ],
   );
-  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 10);
+  assert.equal(new Set(ALL_BUILTIN_SKINS.map((skin) => skin.id)).size, 14);
   for (const id of [
     "Catppuccin/Latte",
     "Catppuccin/Frappé",
@@ -3846,6 +3858,10 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
     "Rosé Pine/Moon",
     "Flexoki/Light",
     "Flexoki/Dark",
+    "Tokyo Night/Day",
+    "Tokyo Night/Night",
+    "Tokyo Night/Storm",
+    "Tokyo Night/Moon",
   ]) {
     const entry = ALL_BUILTIN_SKINS.find((skin) => skin.id === id);
     assert.ok(entry, id);
@@ -3860,6 +3876,7 @@ test("built-in lookups prefer v2 presets while keeping Affection/Dark and reserv
   assert.equal(RESERVED_SCHEME_NAMES.includes("Catppuccin"), true);
   assert.equal(RESERVED_SCHEME_NAMES.includes("Affection"), true);
   assert.equal(RESERVED_SCHEME_NAMES.includes("Rosé Pine"), true);
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Tokyo Night"), true);
   assert.equal(new Set(RESERVED_SCHEME_NAMES).size, RESERVED_SCHEME_NAMES.length);
 
   const editor = themeEditorInputFromBuiltin("Catppuccin/Mocha");
@@ -4203,8 +4220,12 @@ test("FLEXOKI_THEME_PRESETS exposes the two frozen Flexoki v2 presets with prove
   }
 
   // Appended after the Catppuccin and Rosé Pine presets so existing order is preserved.
+  const flexokiStart = BUILTIN_THEME_PRESETS.findIndex(
+    (preset) => preset.scheme === FLEXOKI_SCHEME,
+  );
+  assert.equal(flexokiStart, 7);
   assert.deepEqual(
-    BUILTIN_THEME_PRESETS.slice(-FLEXOKI_THEME_PRESETS.length),
+    BUILTIN_THEME_PRESETS.slice(flexokiStart, flexokiStart + FLEXOKI_THEME_PRESETS.length),
     FLEXOKI_THEME_PRESETS,
   );
 });
@@ -4293,6 +4314,254 @@ test("Flexoki presets resolve through built-in lookups and the theme editor", ()
   assert.equal(editor.brightness, "light");
   for (const key of REQUIRED_TOKEN_KEYS) {
     assert.equal(editor.tokens[key], FLEXOKI_EXPECTED_TOKENS.Light[key], key);
+  }
+  assert.deepEqual(editor.overrides, {});
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: Tokyo Night built-in Theme Definition presets (#135)
+// ---------------------------------------------------------------------------
+
+const TOKYO_NIGHT_EXPECTED_TOKENS: Readonly<
+  Record<"Day" | "Night" | "Storm" | "Moon", Readonly<Record<RequiredTokenKey, string>>>
+> = {
+  Day: {
+    bg: "#c1c9df",
+    base: "#e1e2e7",
+    surface: "#d0d5e3",
+    "surface-2": "#c4c8da",
+    text: "#24478f",
+    "text-muted": "#3f4f82",
+    "on-primary": "#e1e2e7",
+    primary: "#0b4fb5",
+    focus: "#007197",
+    danger: "#9e1a34",
+    warning: "#5e4620",
+    success: "#3d5626",
+    info: "#005a68",
+    border: "#8990b3",
+    "border-strong": "#68709a",
+  },
+  Night: {
+    bg: "#0c0e14",
+    base: "#1a1b26",
+    surface: "#16161e",
+    "surface-2": "#292e42",
+    text: "#c0caf5",
+    "text-muted": "#a9b1d6",
+    "on-primary": "#1a1b26",
+    primary: "#7aa2f7",
+    focus: "#7dcfff",
+    danger: "#f7768e",
+    warning: "#e0af68",
+    success: "#9ece6a",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  },
+  Storm: {
+    bg: "#1b1e2d",
+    base: "#24283b",
+    surface: "#1f2335",
+    "surface-2": "#292e42",
+    text: "#c0caf5",
+    "text-muted": "#a9b1d6",
+    "on-primary": "#24283b",
+    primary: "#7aa2f7",
+    focus: "#7dcfff",
+    danger: "#ff899d",
+    warning: "#e0af68",
+    success: "#9ece6a",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  },
+  Moon: {
+    bg: "#191b29",
+    base: "#222436",
+    surface: "#1e2030",
+    "surface-2": "#2f334d",
+    text: "#c8d3f5",
+    "text-muted": "#9aa5ce",
+    "on-primary": "#222436",
+    primary: "#82aaff",
+    focus: "#86e1fc",
+    danger: "#ff757f",
+    warning: "#ffc777",
+    success: "#c3e88d",
+    info: "#0db9d7",
+    border: "#545c7e",
+    "border-strong": "#737aa2",
+  },
+};
+
+test("TOKYO_NIGHT_THEME_PRESETS exposes the four frozen Tokyo Night v2 presets with provenance", () => {
+  assert.equal(TOKYO_NIGHT_SCHEME, "Tokyo Night");
+  assert.equal(TOKYO_NIGHT_SOURCE_URL, "https://github.com/folke/tokyonight.nvim");
+  assert.equal(
+    TOKYO_NIGHT_ATTRIBUTION,
+    "Copyright (c) Folke Lemaitre (ported from enkia/tokyo-night-vscode-theme)",
+  );
+  assert.ok(TOKYO_NIGHT_LICENSE_NOTICE.includes(TOKYO_NIGHT_SOURCE_URL));
+  assert.ok(TOKYO_NIGHT_LICENSE_NOTICE.includes("Apache-2.0 License"));
+  assert.ok(TOKYO_NIGHT_LICENSE_NOTICE.includes("Copyright (c) Folke Lemaitre"));
+  assert.deepEqual(TOKYO_NIGHT_SOURCE_METADATA, {
+    scheme: "Tokyo Night",
+    reference: "folke/tokyonight.nvim",
+    license: "Apache-2.0",
+    attribution: "Copyright (c) Folke Lemaitre",
+  });
+  assert.equal(Object.isFrozen(TOKYO_NIGHT_SOURCE_METADATA), true);
+
+  // Verbatim Apache-2.0 text is shared with #139 through themeLicenses.ts.
+  assert.equal(APACHE_2_0_LICENSE_TEXT, DIRECT_APACHE_2_0_LICENSE_TEXT);
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("Apache License"));
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("Version 2.0, January 2004"));
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("http://www.apache.org/licenses/"));
+  assert.ok(
+    APACHE_2_0_LICENSE_TEXT.includes("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"),
+  );
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("1. Definitions."));
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("9. Accepting Warranty or Additional Liability."));
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("END OF TERMS AND CONDITIONS"));
+  assert.ok(APACHE_2_0_LICENSE_TEXT.includes("Copyright [yyyy] [name of copyright owner]"));
+
+  assert.equal(Object.isFrozen(TOKYO_NIGHT_THEME_PRESETS), true);
+  assert.deepEqual(
+    TOKYO_NIGHT_THEME_PRESETS.map((preset) => preset.id),
+    [
+      "Tokyo Night/Day",
+      "Tokyo Night/Night",
+      "Tokyo Night/Storm",
+      "Tokyo Night/Moon",
+    ],
+  );
+  assert.deepEqual(
+    TOKYO_NIGHT_THEME_PRESETS.map((preset) => [preset.palette, preset.brightness]),
+    [
+      ["Day", "light"],
+      ["Night", "dark"],
+      ["Storm", "dark"],
+      ["Moon", "dark"],
+    ],
+  );
+
+  for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
+    assert.equal(Object.isFrozen(preset), true, preset.id);
+    assert.equal(preset.schemaVersion, THEME_SCHEMA_VERSION, preset.id);
+    assert.equal(preset.scheme, TOKYO_NIGHT_SCHEME, preset.id);
+    assert.equal(preset.id, `${preset.scheme}/${preset.palette}`, preset.id);
+    assert.equal(Object.isFrozen(preset.tokens), true, preset.id);
+    assert.deepEqual(Object.keys(preset.tokens), [...REQUIRED_TOKEN_KEYS], preset.id);
+    assert.deepEqual(
+      preset.tokens,
+      TOKYO_NIGHT_EXPECTED_TOKENS[preset.palette as keyof typeof TOKYO_NIGHT_EXPECTED_TOKENS],
+      preset.id,
+    );
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(preset.tokens[key], preset.tokens[key].toLowerCase(), `${preset.id}: ${key}`);
+    }
+    assert.deepEqual(preset.source, TOKYO_NIGHT_SOURCE_METADATA, preset.id);
+    // Direct 15-token mapping, so no Catppuccin legacy input-border override.
+    assert.equal(preset.overrides, undefined, preset.id);
+    assert.equal(Object.hasOwn(preset, "overrides"), false, preset.id);
+  }
+
+  // Appended after the Catppuccin, Rosé Pine and Flexoki presets.
+  const tokyoNightStart = BUILTIN_THEME_PRESETS.findIndex(
+    (preset) => preset.scheme === TOKYO_NIGHT_SCHEME,
+  );
+  assert.equal(tokyoNightStart, 9);
+  assert.deepEqual(
+    BUILTIN_THEME_PRESETS.slice(tokyoNightStart, tokyoNightStart + TOKYO_NIGHT_THEME_PRESETS.length),
+    TOKYO_NIGHT_THEME_PRESETS,
+  );
+});
+
+test("every TOKYO_NIGHT_THEME_PRESET passes parseThemeDefinition round-trip", () => {
+  for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
+    const result = parseThemeDefinition(preset, { allowReservedScheme: true });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    assert.deepEqual(result.theme, preset, preset.id);
+    assert.equal(
+      serializeThemeDefinition(result.theme),
+      serializeThemeDefinition(preset),
+      preset.id,
+    );
+  }
+});
+
+test("TOKYO_NIGHT_THEME_PRESETS resolve to all 41 tokens", () => {
+  for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
+    const resolution = resolveThemeTokens(preset);
+    assert.equal(resolution.ok, true, preset.id);
+    if (!resolution.ok) continue;
+    const resolved = resolution.theme;
+    assert.equal(Object.keys(resolved).length, 41, preset.id);
+    assert.deepEqual(Object.keys(resolved), [...SEMANTIC_TOKEN_KEYS], preset.id);
+    assert.deepEqual(resolveSkinTheme(preset), resolved, preset.id);
+    for (const token of SEMANTIC_TOKEN_KEYS) {
+      assert.equal(typeof resolved[token], "string", `${preset.id}: ${token}`);
+      assert.ok(resolved[token].length > 0, `${preset.id}: ${token}`);
+    }
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      assert.equal(resolved[key], preset.tokens[key], `${preset.id}: ${key}`);
+    }
+  }
+});
+
+test("TOKYO_NIGHT_THEME_PRESETS resolve without theme contrast warnings", () => {
+  for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
+    assert.deepEqual(themeContrastWarnings(resolveSkinTheme(preset)), [], preset.id);
+  }
+});
+
+test("TOKYO_NIGHT_THEME_PRESETS satisfy every §7.1 text, status, and focus contrast pair", () => {
+  assert.equal(BUILTIN_REQUIRED_CONTRAST_PAIRS.length, 22);
+  for (const preset of TOKYO_NIGHT_THEME_PRESETS) {
+    const resolved = resolveSkinTheme(preset);
+    for (const pair of BUILTIN_REQUIRED_CONTRAST_PAIRS) {
+      const ratio = contrastRatio(resolved[pair.foreground], resolved[pair.background]);
+      assert.ok(
+        ratio >= pair.minimum,
+        `${preset.id}: ${pair.foreground}/${pair.background} contrast ${ratio.toFixed(2)}:1 is below ${pair.minimum}:1`,
+      );
+    }
+  }
+});
+
+test("Tokyo Night is reserved for built-in presets and rejected for custom themes", () => {
+  assert.equal(RESERVED_SCHEME_NAMES.includes("Tokyo Night"), true);
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "Tokyo Night", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ scheme: "tokyo night", palette: "Custom" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  const result = validateCustomSkin(customInput({ scheme: "Tokyo Night" }), BUILTIN_SKINS);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.errors.scheme ?? "", /내장 스킴 이름/);
+});
+
+test("Tokyo Night presets resolve through built-in lookups and the theme editor", () => {
+  const storm = getSkinForId("Tokyo Night/Storm");
+  assert.equal(storm.id, "Tokyo Night/Storm");
+  assert.equal(isLegacyColorSkin(storm), false);
+  assert.equal((storm as ThemeDefinition).schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(Object.isFrozen(storm), true);
+  assert.equal(storm.brightness, "dark");
+
+  const editor = themeEditorInputFromBuiltin("Tokyo Night/Day");
+  assert.ok(editor);
+  if (!editor) return;
+  assert.equal(editor.scheme, "");
+  assert.equal(editor.palette, "");
+  assert.equal(editor.brightness, "light");
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(editor.tokens[key], TOKYO_NIGHT_EXPECTED_TOKENS.Day[key], key);
   }
   assert.deepEqual(editor.overrides, {});
 });
