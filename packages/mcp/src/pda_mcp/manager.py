@@ -1455,15 +1455,21 @@ class MCPManager:
 
     async def complete_oauth(
         self,
-        owner_id: UUID,
         state: str,
         code: str,
         *,
         issuer_claim: str | None = None,
     ) -> Integration:
+        """Finish a pending authorization from its single-use state.
+
+        The owner comes from the server-side pending authorization, not from a
+        request session: the callback is reached by a cross-site IdP redirect
+        that cannot carry the SameSite=strict owner session.
+        """
         pending = self._oauth_states.consume(state)
-        if pending is None or pending.owner_id != owner_id:
+        if pending is None:
             raise IntegrationTransportDenied("oauth_state_invalid")
+        owner_id = pending.owner_id
         if pending.issuer is not None:
             if pending.issuer_required and issuer_claim is None:
                 raise IntegrationTransportDenied("oauth_state_invalid")

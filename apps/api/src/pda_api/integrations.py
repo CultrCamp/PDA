@@ -288,6 +288,9 @@ def install_integrations(
             application_type=application_type,
         )
 
+    # The browser arrives here from the external IdP without the SameSite=strict
+    # owner session, so this route is public and the single-use pending state
+    # binds the callback to its owner, PKCE verifier and issuer.
     @app.get("/api/v1/integrations/oauth/callback")
     async def oauth_callback(
         request: Request,
@@ -295,14 +298,16 @@ def install_integrations(
         state: str | None = None,
         error: str | None = None,
         iss: str | None = None,
-        owner_id: UUID = Owner,
     ) -> RedirectResponse:
         target = "/settings/integrations"
         if error or not code or not state:
             return RedirectResponse(url=f"{target}?oauth=error", status_code=303)
         try:
-            await _manager(request).complete_oauth(
-                owner_id, state, code, issuer_claim=iss
+            await _manager(request).complete_oauth(state, code, issuer_claim=iss)
+        except IntegrationMissing:
+            return RedirectResponse(
+                url=f"{target}?oauth=error&reason=integration_missing",
+                status_code=303,
             )
         except (IntegrationTransportDenied, MCPServerUnavailable) as exc:
             reason = quote(getattr(exc, "code", "oauth_exchange_failed"))
@@ -374,7 +379,9 @@ def install_integrations(
     async def start_oauth(
         request: Request, integration_id: UUID, owner_id: UUID = Owner
     ) -> OAuthAuthorization:
-        origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+        origin = getattr(request.app.state, "origin", None)
+        if not isinstance(origin, str) or not origin:
+            origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
         redirect_uri = f"{origin.rstrip('/')}/api/v1/integrations/oauth/callback"
         url = await _manager(request).start_oauth(
             owner_id, integration_id, redirect_uri
