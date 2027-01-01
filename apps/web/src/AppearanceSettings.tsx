@@ -3,9 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { useAppearance } from "./useAppearance";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import {
-  CATPPUCCIN_LICENSE_NOTICE,
-  CATPPUCCIN_SCHEME,
-  CATPPUCCIN_SOURCE_URL,
+  BUILTIN_THEME_LICENSE_NOTICES,
   DERIVED_COLOR_TOKEN_KEYS,
   LAYOUT_IDS,
   REQUIRED_TOKEN_KEYS,
@@ -21,6 +19,7 @@ import {
   themeContrastWarnings,
   themeEditorInputFromBuiltin,
   themeEditorInputFromTheme,
+  themeLicenseNoticeForScheme,
 } from "./appearance";
 import type {
   Brightness,
@@ -368,29 +367,34 @@ export function AppearanceSettings() {
             +
           </Button>
         </div>
-        {builtinGroups.map(([scheme, skins]) => (
-          <fieldset key={scheme} className="appearance-skin-options">
-            <legend>
-              {scheme} ({skins.length})
-              {scheme === CATPPUCCIN_SCHEME && (
-                <span className="appearance-scheme-tag">출처·라이선스: Catppuccin · MIT</span>
-              )}
-            </legend>
-            {skins.map((skin) => (
-              <label key={skin.id} className="appearance-skin-option">
-                <input
-                  type="radio"
-                  name="appearance-skin"
-                  value={skin.id}
-                  checked={skinId === skin.id}
-                  onChange={() => setSkin(skin.id)}
-                />
-                <SkinOptionContent skin={skin} />
-                {skinId === skin.id && <Badge tone="success">✓ 적용 중</Badge>}
-              </label>
-            ))}
-          </fieldset>
-        ))}
+        {builtinGroups.map(([scheme, skins]) => {
+          const notice = themeLicenseNoticeForScheme(scheme);
+          return (
+            <fieldset key={scheme} className="appearance-skin-options">
+              <legend>
+                {scheme} ({skins.length})
+                {notice && (
+                  <span className="appearance-scheme-tag">
+                    출처·라이선스: {notice.scheme} · {notice.license}
+                  </span>
+                )}
+              </legend>
+              {skins.map((skin) => (
+                <label key={skin.id} className="appearance-skin-option">
+                  <input
+                    type="radio"
+                    name="appearance-skin"
+                    value={skin.id}
+                    checked={skinId === skin.id}
+                    onChange={() => setSkin(skin.id)}
+                  />
+                  <SkinOptionContent skin={skin} />
+                  {skinId === skin.id && <Badge tone="success">✓ 적용 중</Badge>}
+                </label>
+              ))}
+            </fieldset>
+          );
+        })}
         {customGroups.map(([scheme, themes]) => (
           <fieldset key={scheme} className="appearance-skin-options">
             <legend>{scheme} (커스텀)</legend>
@@ -432,13 +436,24 @@ export function AppearanceSettings() {
         <p className="provider-meta" role="status">
           현재 컬러 스킴: <strong>{skinId}</strong>
         </p>
-        <p className="appearance-attribution">
-          팔레트 출처:{" "}
-          <a href={CATPPUCCIN_SOURCE_URL} target="_blank" rel="noreferrer noopener">
-            catppuccin.com/palette
-          </a>{" "}
-          · {CATPPUCCIN_LICENSE_NOTICE}
-        </p>
+        <div className="appearance-attribution" aria-label="컬러 스킴 출처 및 라이선스">
+          {BUILTIN_THEME_LICENSE_NOTICES.map((notice) => (
+            <div key={notice.scheme} className="appearance-license-notice">
+              <p>
+                <a href={notice.sourceUrl} target="_blank" rel="noreferrer noopener">
+                  {notice.scheme}
+                </a>{" "}
+                — {notice.notice}
+              </p>
+              {notice.licenseText && (
+                <details className="appearance-license-text">
+                  <summary>{notice.scheme} Apache-2.0 라이선스 전문</summary>
+                  <pre>{notice.licenseText}</pre>
+                </details>
+              )}
+            </div>
+          ))}
+        </div>
       </section>
 
       </div>

@@ -3589,3 +3589,67 @@ export const BUILTIN_SKIN_IDS: readonly string[] = ALL_BUILTIN_SKINS.map((skin) 
 export const RESERVED_SCHEME_NAMES: readonly string[] = [
   ...new Set(ALL_BUILTIN_SKINS.map((skin) => skin.scheme)),
 ];
+
+// ---------------------------------------------------------------------------
+// Built-in theme license notices (#139). One entry per built-in scheme in
+// preset order (Affection is project-defined and has no external notice).
+// The per-scheme constants above stay unchanged and are reused here.
+// ---------------------------------------------------------------------------
+
+export interface BuiltinThemeLicenseNotice {
+  readonly scheme: string;
+  readonly sourceUrl: string;
+  readonly license: string;
+  readonly attribution: string;
+  readonly notice: string;
+  readonly licenseText?: string;
+  readonly source: ThemeSourceMetadata;
+}
+
+export const BUILTIN_THEME_LICENSE_NOTICES: readonly BuiltinThemeLicenseNotice[] = Object.freeze([
+  Object.freeze({
+    scheme: CATPPUCCIN_SCHEME,
+    sourceUrl: CATPPUCCIN_SOURCE_URL,
+    license: "MIT",
+    attribution: "Copyright (c) 2021 Catppuccin",
+    notice: CATPPUCCIN_LICENSE_NOTICE,
+    source: CATPPUCCIN_SOURCE_METADATA,
+  }),
+  Object.freeze({
+    scheme: ROSE_PINE_SCHEME,
+    sourceUrl: ROSE_PINE_SOURCE_URL,
+    license: "MIT",
+    attribution: "Copyright (c) 2023 Rosé Pine",
+    notice: ROSE_PINE_LICENSE_NOTICE,
+    source: ROSE_PINE_SOURCE_METADATA,
+  }),
+  Object.freeze({
+    scheme: FLEXOKI_SCHEME,
+    sourceUrl: FLEXOKI_SOURCE_URL,
+    license: "MIT",
+    attribution: "Copyright (c) 2023 Steph Ango",
+    notice: FLEXOKI_LICENSE_NOTICE,
+    source: FLEXOKI_SOURCE_METADATA,
+  }),
+  Object.freeze({
+    scheme: TOKYO_NIGHT_SCHEME,
+    sourceUrl: TOKYO_NIGHT_SOURCE_URL,
+    license: "Apache-2.0",
+    attribution: TOKYO_NIGHT_ATTRIBUTION,
+    notice: TOKYO_NIGHT_LICENSE_NOTICE,
+    licenseText: APACHE_2_0_LICENSE_TEXT,
+    source: TOKYO_NIGHT_SOURCE_METADATA,
+  }),
+  Object.freeze({
+    scheme: KANAGAWA_SCHEME,
+    sourceUrl: KANAGAWA_SOURCE_URL,
+    license: "MIT",
+    attribution: "Copyright (c) 2021 Tommaso Laurenzi",
+    notice: KANAGAWA_LICENSE_NOTICE,
+    source: KANAGAWA_SOURCE_METADATA,
+  }),
+]);
+
+export function themeLicenseNoticeForScheme(scheme: string): BuiltinThemeLicenseNotice | null {
+  return BUILTIN_THEME_LICENSE_NOTICES.find((notice) => notice.scheme === scheme) ?? null;
+}

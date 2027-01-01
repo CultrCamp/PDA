@@ -923,6 +923,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .appearance-custom-skin-row { display: flex; flex-direction: column; gap: 6px; }
 .appearance-custom-skin-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .appearance-attribution { font-size: 11px; color: var(--color-text-muted); }
+.appearance-license-notice { display: flex; flex-direction: column; gap: 4px; }
+.appearance-license-text { font-size: 11px; color: var(--color-text-muted); }
+.appearance-license-text > summary { cursor: pointer; color: var(--color-primary); }
+.appearance-license-text > pre { margin: 6px 0 0; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--color-text); }
 .appearance-contrast-warning {
   padding: 8px 12px; border-radius: 10px; background: var(--color-warning-bg);
   border: 1px solid var(--color-warning-border); color: var(--color-text); font-size: 12px;

@@ -10,8 +10,10 @@ import {
   APPEARANCE_STORAGE_VERSION_V2,
   APPEARANCE_V1_BACKUP_KEY,
   BUILTIN_SKINS,
+  BUILTIN_THEME_LICENSE_NOTICES,
   BUILTIN_THEME_PRESETS,
   CATPPUCCIN_LICENSE_NOTICE,
+  CATPPUCCIN_SCHEME,
   CATPPUCCIN_SOURCE_METADATA,
   CATPPUCCIN_SOURCE_URL,
   COMPOSITE_TOKEN_KEYS,
@@ -109,6 +111,7 @@ import {
   themeContrastWarnings,
   themeEditorInputFromBuiltin,
   themeEditorInputFromTheme,
+  themeLicenseNoticeForScheme,
   tokenCssVarName,
   validateCustomSkin,
   validateThemeEditorInput,
@@ -6018,4 +6021,127 @@ test("#138 G4 unsafe CSS, URL, HTML, script, and control characters are rejected
   });
   assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// Built-in theme license notices (#139)
+// ---------------------------------------------------------------------------
+
+test("#139 BUILTIN_THEME_LICENSE_NOTICES lists the 5 built-in schemes in preset order", () => {
+  assert.equal(Object.isFrozen(BUILTIN_THEME_LICENSE_NOTICES), true);
+  const presetOrder = [...new Set(BUILTIN_THEME_PRESETS.map((preset) => preset.scheme))];
+  assert.deepEqual(
+    BUILTIN_THEME_LICENSE_NOTICES.map((notice) => notice.scheme),
+    [CATPPUCCIN_SCHEME, ROSE_PINE_SCHEME, FLEXOKI_SCHEME, TOKYO_NIGHT_SCHEME, KANAGAWA_SCHEME],
+  );
+  assert.deepEqual(
+    BUILTIN_THEME_LICENSE_NOTICES.map((notice) => notice.scheme),
+    presetOrder,
+  );
+  for (const notice of BUILTIN_THEME_LICENSE_NOTICES) {
+    assert.equal(Object.isFrozen(notice), true, notice.scheme);
+  }
+  assert.equal(
+    BUILTIN_THEME_LICENSE_NOTICES.some((notice) => notice.scheme === "Affection"),
+    false,
+  );
+});
+
+test("#139 built-in license notices reuse scheme constants and source metadata", () => {
+  const expected = [
+    {
+      scheme: CATPPUCCIN_SCHEME,
+      sourceUrl: CATPPUCCIN_SOURCE_URL,
+      notice: CATPPUCCIN_LICENSE_NOTICE,
+      source: CATPPUCCIN_SOURCE_METADATA,
+      attribution: CATPPUCCIN_SOURCE_METADATA.attribution,
+    },
+    {
+      scheme: ROSE_PINE_SCHEME,
+      sourceUrl: ROSE_PINE_SOURCE_URL,
+      notice: ROSE_PINE_LICENSE_NOTICE,
+      source: ROSE_PINE_SOURCE_METADATA,
+      attribution: ROSE_PINE_SOURCE_METADATA.attribution,
+    },
+    {
+      scheme: FLEXOKI_SCHEME,
+      sourceUrl: FLEXOKI_SOURCE_URL,
+      notice: FLEXOKI_LICENSE_NOTICE,
+      source: FLEXOKI_SOURCE_METADATA,
+      attribution: FLEXOKI_SOURCE_METADATA.attribution,
+    },
+    {
+      scheme: TOKYO_NIGHT_SCHEME,
+      sourceUrl: TOKYO_NIGHT_SOURCE_URL,
+      notice: TOKYO_NIGHT_LICENSE_NOTICE,
+      source: TOKYO_NIGHT_SOURCE_METADATA,
+      attribution: TOKYO_NIGHT_ATTRIBUTION,
+    },
+    {
+      scheme: KANAGAWA_SCHEME,
+      sourceUrl: KANAGAWA_SOURCE_URL,
+      notice: KANAGAWA_LICENSE_NOTICE,
+      source: KANAGAWA_SOURCE_METADATA,
+      attribution: KANAGAWA_SOURCE_METADATA.attribution,
+    },
+  ];
+  assert.equal(BUILTIN_THEME_LICENSE_NOTICES.length, expected.length);
+  for (let index = 0; index < expected.length; index += 1) {
+    const notice = BUILTIN_THEME_LICENSE_NOTICES[index];
+    const want = expected[index];
+    assert.equal(notice.scheme, want.scheme);
+    assert.equal(notice.sourceUrl, want.sourceUrl);
+    assert.equal(notice.notice, want.notice);
+    assert.equal(notice.source, want.source);
+    assert.equal(notice.license, want.source.license);
+    assert.equal(notice.attribution, want.attribution);
+  }
+  const tokyoNight = BUILTIN_THEME_LICENSE_NOTICES.find(
+    (notice) => notice.scheme === TOKYO_NIGHT_SCHEME,
+  );
+  assert.ok(tokyoNight);
+  assert.equal(tokyoNight.attribution, TOKYO_NIGHT_ATTRIBUTION);
+});
+
+test("#139 only Tokyo Night carries the Apache-2.0 license text", () => {
+  const tokyoNight = BUILTIN_THEME_LICENSE_NOTICES.find(
+    (notice) => notice.scheme === TOKYO_NIGHT_SCHEME,
+  );
+  assert.ok(tokyoNight);
+  assert.equal(tokyoNight.license, "Apache-2.0");
+  assert.equal(tokyoNight.licenseText, APACHE_2_0_LICENSE_TEXT);
+  for (const notice of BUILTIN_THEME_LICENSE_NOTICES) {
+    if (notice.scheme === TOKYO_NIGHT_SCHEME) continue;
+    assert.equal(Object.hasOwn(notice, "licenseText"), false, notice.scheme);
+    assert.equal(notice.license, "MIT", notice.scheme);
+  }
+});
+
+test("#139 themeLicenseNoticeForScheme resolves built-in schemes and returns null otherwise", () => {
+  for (const notice of BUILTIN_THEME_LICENSE_NOTICES) {
+    assert.equal(themeLicenseNoticeForScheme(notice.scheme), notice);
+  }
+  assert.equal(themeLicenseNoticeForScheme("Affection"), null);
+  assert.equal(themeLicenseNoticeForScheme("Unknown"), null);
+  assert.equal(themeLicenseNoticeForScheme(""), null);
+  assert.equal(themeLicenseNoticeForScheme("catppuccin"), null);
+  assert.equal(themeLicenseNoticeForScheme("Catppuccin "), null);
+});
+
+test("#139 AppearanceSettings renders license notices from BUILTIN_THEME_LICENSE_NOTICES", () => {
+  const source = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/AppearanceSettings.tsx"),
+    "utf8",
+  );
+  assert.ok(source.includes("BUILTIN_THEME_LICENSE_NOTICES"));
+  assert.ok(source.includes("themeLicenseNoticeForScheme"));
+  assert.ok(source.includes('aria-label="컬러 스킴 출처 및 라이선스"'));
+  assert.ok(source.includes('className="appearance-license-notice"'));
+  assert.ok(source.includes('<details className="appearance-license-text">'));
+  assert.ok(source.includes("<pre>{notice.licenseText}</pre>"));
+  assert.ok(source.includes("notice.licenseText &&"));
+  assert.ok(source.includes("notice.scheme} Apache-2.0 라이선스 전문"));
+  assert.equal(source.includes("CATPPUCCIN_LICENSE_NOTICE"), false);
+  assert.equal(source.includes("CATPPUCCIN_SCHEME"), false);
+  assert.equal(source.includes("CATPPUCCIN_SOURCE_URL"), false);
 });
