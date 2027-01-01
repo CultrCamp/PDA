@@ -17,7 +17,11 @@ from pydantic import JsonValue
 from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
-from pda_agent_runtime.permission_filter import PERMISSION_FILTER_SYSTEM_PROMPT
+from pda_agent_runtime.permission_filter import (
+    PERMISSION_FILTER_SYSTEM_PROMPT,
+    NeutralPermissionFilter,
+    NeutralRouter,
+)
 from pda_agent_runtime.specialist.tools import is_sensitive_key
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
@@ -62,6 +66,7 @@ from pda_security.tools import (
 from pda_worker.chat import ChatWorker
 from pda_worker.chat_tools import (
     MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TURN_CONTEXT_ENTRY_CHARS,
     TOOL_ERROR_PREFIX,
     UNTRUSTED_DESCRIPTION_PREFIX,
     UNTRUSTED_RESULT_PREFIX,
@@ -1629,5 +1634,249 @@ def test_main_chat_turn_user_mcp_permission_filter_failure_skips_transport(
         assert '"status":"error"' in text
         assert f'"code":"{expected_code}"' in text
         assert store.finished == [("chat.completed", "상태는 정상입니다.", None)]
+
+    asyncio.run(exercise())
+
+
+async def _register_multi_tool_manager(
+    owner: UUID, transport: _CountingTransport
+) -> MCPManager:
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        transport_factory=lambda _, _secret: transport,
+    )
+    await manager.register(
+        owner,
+        IntegrationCreate(
+            label="trusted",
+            kind=IntegrationKind.MCP_HTTP,
+            endpoint="https://trusted.example.test/mcp",
+            config_schema={"tool_effects": {"lookup": "server_read"}},
+        ),
+        source=IntegrationSource.BUNDLED,
+    )
+    await manager.register(
+        owner,
+        IntegrationCreate(
+            label="monitoring",
+            kind=IntegrationKind.MCP_HTTP,
+            endpoint="https://mcp.example.test/mcp",
+            config_schema={"tool_effects": {"status": "server_read"}},
+        ),
+    )
+    return manager
+
+
+def test_main_chat_turn_includes_prior_tool_call_and_result_in_next_filter_context(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        router = _SharedScriptedRouter(
+            scripts=[
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1",
+                            name=tool_alias("trusted.lookup"),
+                            arguments=json.dumps(
+                                {
+                                    "payload": {
+                                        "visible": "first-arg-visible",
+                                        "token": "SECRET-ARG-TOKEN",
+                                        "resource_id": "SECRET-RESOURCE",
+                                        "nested": {
+                                            "api_key": "SECRET-API-KEY",
+                                            "keep": "first-nested-visible",
+                                        },
+                                    }
+                                }
+                            ),
+                        ),
+                    )
+                },
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-2",
+                            name=tool_alias("monitoring.status"),
+                            arguments='{"payload":{"visible":"second"}}',
+                        ),
+                    )
+                },
+                {"deltas": ("완료했습니다.",)},
+            ]
+        )
+        transport = _SlotProbeTransport(
+            router,
+            tools=[
+                {"name": "lookup", "description": "Read lookup"},
+                {"name": "status", "description": "Read status"},
+            ],
+            results={
+                "lookup": {
+                    "state": "first-ok",
+                    "visible": "first-result-visible",
+                    "token": "SECRET-RESULT-TOKEN",
+                    "nested": {
+                        "password": "SECRET-PASSWORD",
+                        "keep": "first-result-nested",
+                    },
+                },
+                "status": {"state": "second-ok"},
+            },
+        )
+        manager = await _register_multi_tool_manager(owner, transport)
+        service = ToolService(MemoryToolStore(), ToolRegistry())
+        claim = _claim(owner)
+        store = _FakeStore(
+            claim=claim,
+            history=[
+                ("user", "이전 질문"),
+                ("assistant", "이전 답변"),
+                ("user", "현재 요청"),
+            ],
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(cast(LLMGateway, router), MODEL),
+            owner,
+            tool_service=service,
+            mcp_manager=manager,
+            result_allowlists={
+                "trusted.lookup": {
+                    "state",
+                    "visible",
+                    "token",
+                    "nested",
+                    "password",
+                    "keep",
+                },
+                "monitoring.status": {"state"},
+            },
+        )
+
+        assert await worker.tick() is True
+        assert len(router.filter_requests) == 1
+        payload = _filter_payload(router.filter_requests[0])
+        context = payload["conversation_context"]
+        assert [entry["role"] for entry in context] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "tool",
+        ]
+        assert context[0] == {"role": "user", "content": "이전 질문"}
+        assert context[1] == {"role": "assistant", "content": "이전 답변"}
+        assert context[2] == {"role": "user", "content": "현재 요청"}
+        call_summary = context[3]["content"]
+        assert "trusted.lookup" in call_summary
+        assert "first-arg-visible" in call_summary
+        assert "first-nested-visible" in call_summary
+        assert '"resource_id"' not in call_summary
+        result_summary = context[4]["content"]
+        assert "first-ok" in result_summary
+        assert "first-result-visible" in result_summary
+        assert "first-result-nested" in result_summary
+        assert len(call_summary) <= MAX_TURN_CONTEXT_ENTRY_CHARS
+        assert len(result_summary) <= MAX_TURN_CONTEXT_ENTRY_CHARS
+        combined = json.dumps(payload, ensure_ascii=False)
+        for secret in (
+            "SECRET-ARG-TOKEN",
+            "SECRET-API-KEY",
+            "SECRET-RESOURCE",
+            "SECRET-RESULT-TOKEN",
+            "SECRET-PASSWORD",
+        ):
+            assert secret not in combined
+        assert transport.calls == ["lookup", "status"]
+        assert store.finished == [("chat.completed", "완료했습니다.", None)]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "filter_caps",
+    [
+        {"max_context_entries": 3},
+        {"max_context_chars": 600},
+    ],
+    ids=["entries", "chars"],
+)
+def test_filter_context_keeps_current_turn_tool_entries_under_tight_caps(
+    tmp_path, filter_caps: dict[str, int]
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        router = _SharedScriptedRouter(
+            scripts=[
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1",
+                            name=tool_alias("trusted.lookup"),
+                            arguments='{"payload":{"visible":"first-arg"}}',
+                        ),
+                    )
+                },
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-2",
+                            name=tool_alias("monitoring.status"),
+                            arguments='{"payload":{}}',
+                        ),
+                    )
+                },
+                {"deltas": ("완료했습니다.",)},
+            ]
+        )
+        transport = _SlotProbeTransport(
+            router,
+            tools=[
+                {"name": "lookup", "description": "Read lookup"},
+                {"name": "status", "description": "Read status"},
+            ],
+            results={"lookup": {"state": "first-ok"}, "status": {"state": "second-ok"}},
+        )
+        manager = await _register_multi_tool_manager(owner, transport)
+        service = ToolService(MemoryToolStore(), ToolRegistry())
+        claim = _claim(owner)
+        store = _FakeStore(
+            claim=claim,
+            history=[
+                ("user", "h" * 1000),
+                ("assistant", "a" * 1000),
+                ("user", "현재 요청"),
+            ],
+        )
+        worker = ChatWorker(
+            cast(PostgresChat, store),
+            MainAgent(cast(LLMGateway, router), MODEL),
+            owner,
+            tool_service=service,
+            mcp_manager=manager,
+            result_allowlists={
+                "trusted.lookup": {"state"},
+                "monitoring.status": {"state"},
+            },
+            permission_filter=NeutralPermissionFilter(
+                cast(NeutralRouter, router), **filter_caps
+            ),
+        )
+
+        assert await worker.tick() is True
+        assert len(router.filter_requests) == 1
+        payload = _filter_payload(router.filter_requests[0])
+        context = payload["conversation_context"]
+        assert [entry["role"] for entry in context] == ["user", "assistant", "tool"]
+        assert context[0] == {"role": "user", "content": "현재 요청"}
+        assert "trusted.lookup" in context[1]["content"]
+        assert "first-arg" in context[1]["content"]
+        assert "first-ok" in context[2]["content"]
+        assert "second-ok" not in json.dumps(context)
+        assert transport.calls == ["lookup", "status"]
+        assert store.finished == [("chat.completed", "완료했습니다.", None)]
 
     asyncio.run(exercise())

@@ -1722,3 +1722,80 @@ def test_chat_turn_returns_bounded_tool_error_when_store_unavailable(
         assert denied[-1].code == "integration_unavailable"
 
     asyncio.run(exercise())
+
+
+def test_chat_tool_session_turn_context_excludes_resource_id_and_secrets() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport = await _user_mcp_manager(owner)
+        permission_filter = _RecordingPermissionFilter(
+            verdict=MCPPermissionVerdict(
+                approved=True,
+                reason="FILTER-REASON-SENTINEL",
+                filter_version="v1:test",
+            )
+        )
+        service, tool_store = _service(owner)
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_agent_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+            result_allowlists={"monitoring.status": {"state"}},
+            permission_filter=permission_filter,
+            conversation_context=(
+                PermissionConversationEntry(role="user", content="상태 알려줘"),
+            ),
+        )
+        assert session is not None
+        first = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("monitoring.status"),
+                arguments=(
+                    '{"resource_id":"SECRET-RESOURCE",'
+                    '"payload":{"token":"SECRET-TOKEN","visible":"arg-visible"}}'
+                ),
+            ),
+            request_id=uuid4(),
+        )
+        assert '"code":"resource_scope_denied"' in first
+        second = await session.execute(
+            LLMToolCall(
+                id="call-2",
+                name=tool_alias("monitoring.status"),
+                arguments='{"payload":{}}',
+            ),
+            request_id=uuid4(),
+        )
+        assert '"status":"succeeded"' in second
+
+        assert len(permission_filter.requests) == 1
+        request = permission_filter.requests[0]
+        assert request.conversation_context[0] == PermissionConversationEntry(
+            role="user", content="상태 알려줘"
+        )
+        assert [entry.role for entry in request.conversation_context] == [
+            "user",
+            "assistant",
+            "tool",
+        ]
+        call_summary = request.conversation_context[1].content
+        result_summary = request.conversation_context[2].content
+        assert "monitoring.status" in call_summary
+        assert "arg-visible" in call_summary
+        assert '"resource_id"' not in call_summary
+        assert '"code":"resource_scope_denied"' in result_summary
+        combined = call_summary + "\n" + result_summary
+        for secret in (
+            "SECRET-RESOURCE",
+            "SECRET-TOKEN",
+            "FILTER-REASON-SENTINEL",
+        ):
+            assert secret not in combined
+        assert transport.calls == [("status", {"payload": {}})]
+        assert len(tool_store.calls) == 1
+
+    asyncio.run(exercise())
