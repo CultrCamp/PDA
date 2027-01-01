@@ -198,3 +198,13 @@ Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정�
 - 검증 결과: 문서 링크·목록 행 수 정합성 확인만 수행했다. 코드·테스트·실제 LLM/MCP 검증은 미착수다.
 - 미검증: Permission filter 구현·단위·통합 검증, 실제 등록 LLM·외부 MCP 대상 검증.
 - Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
+
+## 2027-01-01·2027-01-02 MCP 스키마 소비와 사용자 MCP 결과 전달 (ADR-042·ADR-046·ADR-050 추가 승인)
+
+- 범위: 2027-01-01 사용자 지시 — "허용 목록 밖 키워드가 있으면 schema_unsupported로 거부 -> ADR-017 직접 위반", "스키마대로 안오는게 문제지 … 스키마 자체를 검사하는건 … OpenAPI spec도 안쓸거냐?" / 2027-01-02 사용자 지시 — "아직도 안되는데? 그리고 로깅을 이지랄을 쳐 놓으면 씨발 디버깅을 어떻게 하라는거지?" 상세 스펙은 [MCP 스키마 소비와 사용자 MCP 결과 전달 스펙](specs/mcp-schema-consume-result-delivery-spec.md), 사용자 스토리는 [US-31](user_story/US-31.md)을 따른다.
+- 변경(구현): MCP 스키마 문서 검사·거부(`schema_unsupported`) 제거, 스키마는 받은 그대로 저장하고 이해하는 제약만 인스턴스 검증(모르는 키워드·깨진 제약·원격/미해결 `$ref` 무시, 한도 초과 시 검증 중단, `inputSchema` 없으면 `{"type":"object"}` 기본값). USER_MCP 결과에 서버 소유 고정 필드 allowlist 적용 제거(민감 키 제거·`untrusted_data` 래핑 유지), 모델 전달 상한 16KB→64KB·서비스 하드 상한 32KB→128KB. 로그 마스킹 오탐 수정(케밥/스네이크 식별자 Base64 오인 방지, `result_sha256=-` 플레이스홀더 유지).
+- 변경(문서만): FR-11 스키마 MUST 갱신·USER_MCP 결과 전달 MUST 추가, SECURITY.md·AGENT_SPEC.md·mcp-schema-widget-spec·mcp-permission-filter-spec·mcp-prompts-resources-spec 갱신, ADR-042·ADR-046·ADR-050 추가 승인 섹션 추가, US-20.36·US-30.27·US-30.29 대체 표시와 US-31 추가, SRS 버전 1.19.
+- 구현 PR: #587(스키마 문서 게이트 제거) · #588(사용자 MCP 결과 전달·로그 마스킹) — 둘 다 `develop` 머지.
+- 검증 결과: PR #587 관련 Python 테스트 248 passed·212 passed(2 skipped, PGlite 환경 오류 3)·60 passed(PGlite 환경 오류 4), ruff·ty 통과. PR #588 329 passed·398 passed·213 passed, ruff·ty 통과. PGlite 기반 테스트는 이 환경에 Node/npm ci가 없어 실행하지 못했다.
+- 미검증: 실제 Bifrost 연동에서 `podman_ps` 등 22개 도구 결과가 전체 필드로 모델에 도착하는지 서버 재시작·Refresh 후 수동 확인 필요.
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.

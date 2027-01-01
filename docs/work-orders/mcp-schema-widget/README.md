@@ -75,3 +75,7 @@
 - 번호 충돌 해소: `develop`의 ADR-039(MCP HTTP endpoint allowlist 제거)·ADR-040(Preflight Request)·ADR-041(FileStorageProvider)과 겹쳐 이 작업의 결정을 **ADR-042**, 사용자 스토리를 **US-20**으로 재번호했다. 기존 `docs/adrs/ADR-039.md`와 `docs/user_story/US-17.md`는 `develop` 내용을 유지했고, 인덱스·FR-06·FR-11·IA·SECURITY·ADR-015/016·DATA_MODEL·AGENT_SPEC·ROADMAP의 참조를 갱신했다.
 - `develop`이 제거한 `MCPManager.http_allowlist` 인자에 맞춰 신규 테스트를 조정했다. IA의 Integrations 화면 서술은 자동 판단된 위젯 지원과 `widget_enabled` 제거에 맞게 정리했다.
 - 병합 후 표적 검증: `uv run --offline pytest -q`(MCP 스키마·위젯·API·Postgres·브리지·채팅 루프·소스 도구 관련 11개 파일) → 147 passed. PR #430 변경과의 병합 미리보기 충돌 없음. 열린 `develop` 대상 PR 없음.
+
+## 후속 변경 (2027-01-01·2027-01-02 사용자 지시)
+
+위 "코드리뷰 후속 수정 (2026-12-30)"의 스키마 검증기 서술(63–64행)은 [MCP 스키마 소비와 사용자 MCP 결과 전달 스펙](../../specs/mcp-schema-consume-result-delivery-spec.md)으로 대체됐다(2027-01-01 사용자 지시, PR #587). 스키마 문서 검사·거부를 제거하고 `resource_id` 예약 속성 충돌 도구와 스키마 없는 레거시 행만 `tool_schema_invalid`로 거부하며, 스키마 없는 레거시 행은 다음 refresh 전까지 모델에 노출하지 않는다. 이 문서는 당시 작업 기록으로 원문을 보존한다.
