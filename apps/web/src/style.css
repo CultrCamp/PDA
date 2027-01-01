@@ -1212,15 +1212,16 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   font-size: 12px;
 }
 .provider-form-row > label { min-width: 0; color: inherit; font-size: inherit; }
+/* Keep controls in the last explicit column, including on single-column mobile rows. */
 .provider-form-row > input:not([type="checkbox"]):not([type="radio"]),
 .provider-form-row > select,
 .provider-form-row > textarea,
 .provider-form-row > .timezone-combobox,
-.provider-form-row > .slot-release-form { grid-column: 2; width: 100%; min-width: 0; }
+.provider-form-row > .slot-release-form { grid-column: -2 / -1; width: 100%; min-width: 0; }
 .provider-form-row > .provider-error,
 .provider-form-row > .provider-meta,
-.provider-form-row > .notice { grid-column: 2; margin: 0; }
-.provider-form-row > .ui-button { grid-column: 2; justify-self: start; }
+.provider-form-row > .notice { grid-column: -2 / -1; margin: 0; }
+.provider-form-row > .ui-button { grid-column: -2 / -1; justify-self: start; }
 .provider-form-row > .slot-release-form { flex-direction: column; align-items: stretch; }
 .provider-checkboxes { display: flex; flex-wrap: wrap; gap: 8px; }
 .provider-checkboxes label { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); font-size: 12px; }
@@ -1645,6 +1646,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .jobs-toolbar, .infra-toolbar { padding-left: 16px; padding-right: 16px; }
   .jobs-body { padding: 12px 16px; }
   .job-detail-grid { grid-template-columns: minmax(0, 1fr); }
+  .provider-form-row { grid-template-columns: minmax(0, 1fr); }
   .provider-modal { width: 100%; max-height: 92dvh; }
   .pwa-drawer { width: 100%; }
   .notification-settings-channel-grid { grid-template-columns: minmax(0, 1fr); }
