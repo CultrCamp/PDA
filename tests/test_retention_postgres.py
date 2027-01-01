@@ -4,10 +4,16 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 
+from pda_attachments import parse_attachment
+from pda_file_storage import FileStorageError, SystemFileIOProvider
 from pda_memory import MemoryEngine, MemoryProposal, MemorySource
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.attachments import (
+    attachment_storage_key,
+    reap_pending_delete_blobs,
+)
 from pda_persistence.chat import ChatConflict
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.ephemeral import EphemeralConversationStore
@@ -380,6 +386,107 @@ async def _exercise_batched_cleanup(dsn: str, monkeypatch) -> None:
         assert remaining_blobs == 0
         expired = await chat.messages(owner_id, 0, 20)
         assert all(item.expired for item in expired)
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_retention_cleanup_reaps_provider_attachments(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_provider_attachment_cleanup(postgres_dsn, tmp_path))
+
+
+async def _exercise_provider_attachment_cleanup(
+    dsn: str, tmp_path: Path
+) -> None:
+    assert await apply_migrations(dsn, Path("migrations")) != []
+    owner_id, persona_id, conversation_id = uuid4(), uuid4(), uuid4()
+    cipher = ChatCipher({1: bytes(range(32))}, 1)
+    engine = create_engine(dsn, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    provider = SystemFileIOProvider(str(tmp_path / "files"))
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(persona).values(
+                    id=persona_id, owner_id=owner_id, name="Main", core_version=1
+                )
+            )
+            await session.execute(
+                insert(persona_traits).values(persona_id=persona_id, tone="concise")
+            )
+            await session.execute(
+                insert(conversation).values(
+                    id=conversation_id, owner_id=owner_id, persona_id=persona_id
+                )
+            )
+        chat = PostgresChat(sessions, cipher, file_storage=provider)
+        data = b"retention provider original"
+        parsed = parse_attachment(data, "retention.txt", "text/plain")
+        view = await chat.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            data,
+            consent=True,
+            persistence=True,
+        )
+        async with sessions() as session:
+            ref = await session.scalar(
+                select(message_attachment.c.ref).where(
+                    message_attachment.c.id == view.id
+                )
+            )
+        assert ref is not None
+        key = attachment_storage_key(owner_id, ref)
+        turn = await chat.submit(
+            owner_id,
+            uuid4(),
+            "read the attachment",
+            uuid4(),
+            attachment_ids=(view.id,),
+        )
+        claim = await chat.claim(owner_id, uuid4())
+        assert claim is not None
+        await chat.finish(claim, "chat.completed", reply="done")
+        now = datetime.now(UTC)
+        async with sessions() as session, session.begin():
+            await session.execute(
+                update(message)
+                .where(message.c.turn_id == turn.id, message.c.role == "user")
+                .values(expires_at=now - timedelta(minutes=1))
+            )
+        result = await chat.cleanup_expired(owner_id, now)
+        assert result.attachments_expired >= 1
+        async with sessions() as session:
+            blob = (
+                (
+                    await session.execute(
+                        select(attachment_blob).where(attachment_blob.c.ref == ref)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        assert blob["content_cipher"] is None
+        # Cleanup never calls the provider delete; the object is still there.
+        assert await provider.read_bytes(key, max_bytes=4096)
+        reaped = await reap_pending_delete_blobs(sessions, provider)
+        assert reaped.deleted == 1
+        assert reaped.retried == 0
+        async with sessions() as session:
+            remaining = await session.scalar(
+                select(func.count())
+                .select_from(attachment_blob)
+                .where(attachment_blob.c.owner_id == owner_id)
+            )
+        assert remaining == 0
+        with pytest.raises(FileStorageError) as missing:
+            await provider.read_bytes(key, max_bytes=4096)
+        assert missing.value.code == "not_found"
     finally:
         await engine.dispose()
 

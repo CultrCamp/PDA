@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -41,10 +42,19 @@ from pda_persistence.settings import ChatCipher
 
 logger = logging.getLogger(__name__)
 RETENTION_BATCH_SIZE = 1000
+STALE_PENDING_AFTER = timedelta(hours=1)
 _DB_FALLBACK_CODES = frozenset(
     {"not_found", "unavailable", "timeout", "access_denied", "root_unwritable"}
 )
 _GONE_CODES = frozenset({"not_found", "invalid_key", "too_large"})
+_REAP_GONE_CODES = frozenset({"not_found", "invalid_key"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReapResult:
+    deleted: int = 0
+    retried: int = 0
+    stale_cleaned: int = 0
 
 
 def attachment_storage_key(owner_id: UUID, ref: UUID) -> str:
@@ -213,6 +223,34 @@ async def attach_to_message(
         raise ChatConflict("attachment_unavailable")
 
 
+async def _detach_blobs(session: AsyncSession, refs: Sequence[UUID]) -> None:
+    """Detach blobs inside the DB transaction without any provider I/O.
+
+    Legacy database-only rows are deleted immediately. Provider-backed rows are
+    marked ``pending_delete`` and their ciphertext is dropped; the external
+    object is removed later by ``reap_pending_delete_blobs``.
+    """
+    unique_refs = list(dict.fromkeys(refs))
+    if not unique_refs:
+        return
+    for start in range(0, len(unique_refs), RETENTION_BATCH_SIZE):
+        chunk = unique_refs[start : start + RETENTION_BATCH_SIZE]
+        await session.execute(
+            delete(attachment_blob).where(
+                attachment_blob.c.ref.in_(chunk),
+                attachment_blob.c.storage_adapter.is_(None),
+            )
+        )
+        await session.execute(
+            update(attachment_blob)
+            .where(
+                attachment_blob.c.ref.in_(chunk),
+                attachment_blob.c.storage_adapter.is_not(None),
+            )
+            .values(storage_state="pending_delete", content_cipher=None)
+        )
+
+
 async def expire_attachments(
     session: AsyncSession, attachment_ids: Sequence[UUID], now: datetime
 ) -> int:
@@ -250,11 +288,7 @@ async def expire_attachments(
                 ref=None,
             )
         )
-        for ref_start in range(0, len(refs), RETENTION_BATCH_SIZE):
-            ref_chunk = refs[ref_start : ref_start + RETENTION_BATCH_SIZE]
-            await session.execute(
-                delete(attachment_blob).where(attachment_blob.c.ref.in_(ref_chunk))
-            )
+        await _detach_blobs(session, refs)
         expired += affected_rows(result)
     return expired
 
@@ -344,10 +378,7 @@ async def delete_conversation_attachments(
             message_attachment.c.conversation_id == conversation_id
         )
     )
-    if refs:
-        await session.execute(
-            delete(attachment_blob).where(attachment_blob.c.ref.in_(refs))
-        )
+    await _detach_blobs(session, refs)
 
 
 async def recalculate_attachment_expiry(
@@ -554,13 +585,23 @@ class PostgresAttachmentStore:
                     )
                 )
                 await session.execute(
-                    delete(attachment_blob).where(
+                    update(attachment_blob)
+                    .where(
                         attachment_blob.c.ref == ref,
                         attachment_blob.c.owner_id == owner_id,
                     )
+                    .values(storage_state="pending_delete", content_cipher=None)
                 )
         with suppress(Exception, asyncio.CancelledError):
             await provider.delete(storage_key)
+            async with self._connection() as session, session.begin():
+                await session.execute(
+                    delete(attachment_blob).where(
+                        attachment_blob.c.ref == ref,
+                        attachment_blob.c.owner_id == owner_id,
+                        attachment_blob.c.storage_state == "pending_delete",
+                    )
+                )
 
     async def list_attachments(
         self, owner_id: UUID, conversation_id: UUID
@@ -739,9 +780,7 @@ class PostgresAttachmentStore:
                     )
                 )
                 if ref is not None:
-                    await session.execute(
-                        delete(attachment_blob).where(attachment_blob.c.ref == ref)
-                    )
+                    await _detach_blobs(session, [ref])
                 updated = (
                     (
                         await session.execute(
@@ -818,3 +857,178 @@ class PostgresAttachmentStore:
                 )
             )
         return items
+
+
+async def reap_pending_delete_blobs(
+    session_factory,
+    file_storage: FileStorageProvider | None,
+    *,
+    batch_size: int = 100,
+    now: datetime | None = None,
+    stale_pending_after: timedelta = STALE_PENDING_AFTER,
+) -> ReapResult:
+    """Retry external deletion of detached blobs and clean stale uploads.
+
+    Phase 1 retries rows already marked ``pending_delete``. Phase 2 turns stale
+    ``pending`` uploads (never completed) into ``pending_delete`` so they are
+    reaped on a later pass. No provider I/O happens inside a DB transaction.
+    """
+    if file_storage is None:
+        return ReapResult()
+
+    provider_identity = (
+        attachment_blob.c.storage_adapter == file_storage.adapter_type,
+        attachment_blob.c.storage_fingerprint == file_storage.fingerprint,
+        attachment_blob.c.storage_key.is_not(None),
+    )
+    deleted = 0
+    retried = 0
+    stale_cleaned = 0
+
+    async with session_factory() as session:
+        pending_delete_rows = (
+            (
+                await session.execute(
+                    select(
+                        attachment_blob.c.ref,
+                        attachment_blob.c.storage_adapter,
+                        attachment_blob.c.storage_key,
+                        attachment_blob.c.storage_fingerprint,
+                    )
+                    .where(
+                        attachment_blob.c.storage_state == "pending_delete",
+                        *provider_identity,
+                    )
+                    .order_by(attachment_blob.c.created_at, attachment_blob.c.ref)
+                    .limit(batch_size)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        pending_delete = [dict(row) for row in pending_delete_rows]
+
+    for row in pending_delete:
+        ref = row["ref"]
+        adapter = row["storage_adapter"]
+        key = row["storage_key"]
+        if key is None:
+            continue
+        try:
+            try:
+                await file_storage.delete(key)
+            except FileStorageError as exc:
+                if exc.code not in _REAP_GONE_CODES:
+                    retried += 1
+                    logger.warning(
+                        "attachment_reap_delete_failed adapter=%s key=%s code=%s",
+                        adapter,
+                        key,
+                        exc.code,
+                    )
+                    continue
+            async with session_factory() as session, session.begin():
+                await session.execute(
+                    delete(attachment_blob).where(
+                        attachment_blob.c.ref == ref,
+                        attachment_blob.c.storage_state == "pending_delete",
+                    )
+                )
+            deleted += 1
+        except Exception as exc:  # noqa: BLE001 - one row must not block others.
+            retried += 1
+            logger.warning(
+                "attachment_reap_delete_failed adapter=%s key=%s code=%s",
+                adapter,
+                key,
+                type(exc).__name__,
+            )
+
+    cutoff = (now or datetime.now(UTC)) - stale_pending_after
+    async with session_factory() as session:
+        stale_rows = (
+            (
+                await session.execute(
+                    select(
+                        attachment_blob.c.ref,
+                        attachment_blob.c.storage_adapter,
+                        attachment_blob.c.storage_key,
+                        attachment_blob.c.storage_fingerprint,
+                    )
+                    .where(
+                        attachment_blob.c.storage_state == "pending",
+                        attachment_blob.c.created_at <= cutoff,
+                        *provider_identity,
+                    )
+                    .order_by(attachment_blob.c.created_at, attachment_blob.c.ref)
+                    .limit(batch_size)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        stale_pending = [dict(row) for row in stale_rows]
+
+    for row in stale_pending:
+        ref = row["ref"]
+        adapter = row["storage_adapter"]
+        key = row["storage_key"]
+        if key is None:
+            continue
+        try:
+            async with session_factory() as session, session.begin():
+                attached = await session.scalar(
+                    select(message_attachment.c.id)
+                    .where(
+                        message_attachment.c.ref == ref,
+                        message_attachment.c.message_id.is_not(None),
+                    )
+                    .limit(1)
+                )
+                if attached is not None:
+                    continue
+                transitioned = await session.execute(
+                    update(attachment_blob)
+                    .where(
+                        attachment_blob.c.ref == ref,
+                        attachment_blob.c.storage_state == "pending",
+                    )
+                    .values(storage_state="pending_delete", content_cipher=None)
+                )
+                if affected_rows(transitioned) != 1:
+                    continue
+                await session.execute(
+                    delete(message_attachment).where(
+                        message_attachment.c.ref == ref,
+                        message_attachment.c.message_id.is_(None),
+                    )
+                )
+            try:
+                await file_storage.delete(key)
+            except FileStorageError as exc:
+                retried += 1
+                logger.warning(
+                    "attachment_reap_delete_failed adapter=%s key=%s code=%s",
+                    adapter,
+                    key,
+                    exc.code,
+                )
+                continue
+            async with session_factory() as session, session.begin():
+                await session.execute(
+                    delete(attachment_blob).where(
+                        attachment_blob.c.ref == ref,
+                        attachment_blob.c.storage_state == "pending_delete",
+                    )
+                )
+            stale_cleaned += 1
+        except Exception as exc:  # noqa: BLE001 - one row must not block others.
+            retried += 1
+            logger.warning(
+                "attachment_reap_delete_failed adapter=%s key=%s code=%s",
+                adapter,
+                key,
+                type(exc).__name__,
+            )
+
+    return ReapResult(deleted=deleted, retried=retried, stale_cleaned=stale_cleaned)

@@ -2,26 +2,153 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from sqlalchemy import func, insert, select
 
 from connection_fields import postgres_fields, redis_fields
 from pda_api import server as server_module
 from pda_api.server import ROOT, create_server_app
 from pda_file_storage import (
     DEFAULT_ROOT_DIR,
+    FileObjectMeta,
+    FileStorageError,
+    FileStorageErrorCode,
     SystemFileIOConfig,
     SystemFileIOProvider,
 )
 from pda_logging import shutdown_logging
+from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import InstallConfig, write_install_config
+from pda_persistence.schema import attachment_blob, owner
 
 ORIGIN = "https://testserver"
+
+
+class _RecordingProvider:
+    """Delegating provider that records calls and can fail deletes."""
+
+    def __init__(
+        self,
+        inner: SystemFileIOProvider,
+        *,
+        delete_error: FileStorageErrorCode | None = None,
+    ) -> None:
+        self._inner = inner
+        self._delete_error = delete_error
+        self.calls: list[tuple[str, str]] = []
+        self.closed = False
+        self.delete_after_close = 0
+
+    @property
+    def adapter_type(self) -> str:
+        return self._inner.adapter_type
+
+    @property
+    def fingerprint(self) -> str:
+        return self._inner.fingerprint
+
+    async def write(self, key: str, data: bytes) -> None:
+        self.calls.append(("write", key))
+        await self._inner.write(key, data)
+
+    async def write_stream(self, key: str, chunks: AsyncIterable[bytes]) -> None:
+        self.calls.append(("write_stream", key))
+        await self._inner.write_stream(key, chunks)
+
+    def read_stream(self, key: str) -> AsyncIterator[bytes]:
+        self.calls.append(("read_stream", key))
+        return self._inner.read_stream(key)
+
+    async def read_bytes(self, key: str, *, max_bytes: int) -> bytes:
+        self.calls.append(("read_bytes", key))
+        return await self._inner.read_bytes(key, max_bytes=max_bytes)
+
+    async def delete(self, key: str) -> None:
+        self.calls.append(("delete", key))
+        if self.closed:
+            self.delete_after_close += 1
+        if self._delete_error is not None:
+            raise FileStorageError(self._delete_error)
+        await self._inner.delete(key)
+
+    async def stat(self, key: str) -> FileObjectMeta:
+        self.calls.append(("stat", key))
+        return await self._inner.stat(key)
+
+    async def probe(self) -> None:
+        self.calls.append(("probe", ""))
+        await self._inner.probe()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self.calls.append(("aclose", ""))
+        await self._inner.aclose()
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+async def _seed_pending_delete(
+    dsn: str,
+    provider: SystemFileIOProvider,
+    owner_id: UUID,
+    ref: UUID,
+) -> str:
+    assert await apply_migrations(dsn, ROOT / "migrations") != []
+    key = f"attachments/{owner_id}/{ref}"
+    await provider.write(key, b"pending delete ciphertext")
+    engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    try:
+        sessions = create_sessionmaker(engine)
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+            await session.execute(
+                insert(attachment_blob).values(
+                    ref=ref,
+                    owner_id=owner_id,
+                    content_cipher=None,
+                    key_version=1,
+                    storage_adapter=provider.adapter_type,
+                    storage_key=key,
+                    storage_fingerprint=provider.fingerprint,
+                    storage_state="pending_delete",
+                )
+            )
+    finally:
+        await engine.dispose()
+    return key
+
+
+async def _blob_count_for_ref(dsn: str, ref: UUID) -> int:
+    engine = create_engine(dsn, pool_size=1, pool_timeout=3.0, command_timeout=3.0)
+    try:
+        sessions = create_sessionmaker(engine)
+        async with sessions() as session:
+            count = await session.scalar(
+                select(func.count())
+                .select_from(attachment_blob)
+                .where(attachment_blob.c.ref == ref)
+            )
+        return int(count or 0)
+    finally:
+        await engine.dispose()
 
 
 def _server_config(
@@ -210,3 +337,79 @@ def test_create_server_app_from_config_rejects_unknown_file_storage_adapter(
     assert error.value.code == 2
     assert "install_config_error code=invalid_config" in caplog.text
     assert secret not in caplog.text
+
+
+def test_lifespan_reaper_cleans_pending_delete_blob_and_object(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "files"
+    owner_id, ref = uuid4(), uuid4()
+    provider = SystemFileIOProvider(str(root))
+    key = asyncio.run(_seed_pending_delete(postgres_dsn, provider, owner_id, ref))
+    monkeypatch.setattr(server_module, "_ATTACHMENT_REAP_INTERVAL_SECONDS", 0.05)
+    app = create_server_app(
+        _server_config(tmp_path, postgres_dsn, fake_redis_url),
+        migrations_dir=ROOT / "migrations",
+        config_path=tmp_path / "config.yaml",
+        boot_file_storage=SystemFileIOConfig(root_dir=str(root)),
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert _wait_until(
+            lambda: asyncio.run(_blob_count_for_ref(postgres_dsn, ref)) == 0
+        )
+        assert client.get("/health/live").status_code == 200
+    assert not (root / "attachments" / str(owner_id) / str(ref)).exists()
+    assert app.state.file_storage is None
+    with pytest.raises(FileStorageError) as missing:
+        asyncio.run(provider.read_bytes(key, max_bytes=4096))
+    assert missing.value.code == "not_found"
+
+
+def test_lifespan_reaper_failure_keeps_api_healthy_and_stops_before_aclose(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "files"
+    owner_id, ref = uuid4(), uuid4()
+    provider = SystemFileIOProvider(str(root))
+    key = asyncio.run(_seed_pending_delete(postgres_dsn, provider, owner_id, ref))
+    monkeypatch.setattr(server_module, "_ATTACHMENT_REAP_INTERVAL_SECONDS", 0.05)
+    app = create_server_app(
+        _server_config(tmp_path, postgres_dsn, fake_redis_url),
+        migrations_dir=ROOT / "migrations",
+        config_path=tmp_path / "config.yaml",
+        boot_file_storage=SystemFileIOConfig(root_dir=str(root)),
+    )
+    base_provider = app.state.file_storage
+    assert isinstance(base_provider, SystemFileIOProvider)
+    wrapper = _RecordingProvider(base_provider, delete_error="unavailable")
+    app.state.file_storage = wrapper
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert _wait_until(
+            lambda: any(op == "delete" for op, _key in wrapper.calls)
+        )
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code in (200, 503)
+        assert client.get("/api/v1/setup/status").status_code in (200, 401)
+        assert wrapper.closed is False
+        # The failed delete leaves the row pending_delete and the object intact.
+        assert asyncio.run(_blob_count_for_ref(postgres_dsn, ref)) == 1
+        assert (root / "attachments" / str(owner_id) / str(ref)).exists()
+    assert wrapper.closed is True
+    assert wrapper.delete_after_close == 0
+    assert app.state.file_storage is None
+    delete_calls = [entry for entry in wrapper.calls if entry[0] == "delete"]
+    time.sleep(0.2)
+    assert [entry for entry in wrapper.calls if entry[0] == "delete"] == delete_calls
+    assert wrapper.delete_after_close == 0
+    assert asyncio.run(_blob_count_for_ref(postgres_dsn, ref)) == 1
+    assert (root / "attachments" / str(owner_id) / str(ref)).exists()
+    # The seeded object is still present because every delete failed.
+    assert asyncio.run(provider.read_bytes(key, max_bytes=4096)) == (
+        b"pending delete ciphertext"
+    )

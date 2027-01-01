@@ -1,6 +1,7 @@
 """PostgreSQL attachment persistence, expiry cleanup and deletion tests (FR-17, #33)."""
 
 import asyncio
+import logging
 import struct
 import zlib
 from collections.abc import AsyncIterator
@@ -20,7 +21,11 @@ from pda_file_storage import (
     SystemFileIOProvider,
 )
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.attachments import attachment_storage_key, blob_binding
+from pda_persistence.attachments import (
+    attachment_storage_key,
+    blob_binding,
+    reap_pending_delete_blobs,
+)
 from pda_persistence.chat import (
     AttachmentGone,
     AttachmentStorageUnavailable,
@@ -64,23 +69,31 @@ class _ProviderSpy:
         *,
         read_error: FileStorageErrorCode | None = None,
         write_error: FileStorageErrorCode | None = None,
+        delete_error: FileStorageErrorCode | None = None,
+        delete_error_by_key: dict[str, FileStorageErrorCode] | None = None,
         cancel_write: bool = False,
         write_before_failure: bool = False,
+        adapter_override: str | None = None,
+        fingerprint_override: str | None = None,
     ) -> None:
         self._inner = inner
         self._read_error = read_error
         self._write_error = write_error
+        self._delete_error = delete_error
+        self._delete_error_by_key = delete_error_by_key
         self._cancel_write = cancel_write
         self._write_before_failure = write_before_failure
+        self._adapter_override = adapter_override
+        self._fingerprint_override = fingerprint_override
         self.calls: list[tuple[str, str]] = []
 
     @property
     def adapter_type(self) -> str:
-        return self._inner.adapter_type
+        return self._adapter_override or self._inner.adapter_type
 
     @property
     def fingerprint(self) -> str:
-        return self._inner.fingerprint
+        return self._fingerprint_override or self._inner.fingerprint
 
     async def write(self, key: str, data: bytes) -> None:
         self.calls.append(("write", key))
@@ -112,6 +125,9 @@ class _ProviderSpy:
 
     async def delete(self, key: str) -> None:
         self.calls.append(("delete", key))
+        code = (self._delete_error_by_key or {}).get(key, self._delete_error)
+        if code is not None:
+            raise FileStorageError(code)
         await self._inner.delete(key)
 
     async def stat(self, key: str) -> FileObjectMeta:
@@ -129,6 +145,51 @@ class _ProviderSpy:
 
 def _provider(tmp_path: Path) -> SystemFileIOProvider:
     return SystemFileIOProvider(str(tmp_path / "files"))
+
+
+async def _blob_row(sessions, ref: UUID) -> dict | None:
+    async with sessions() as session:
+        row = (
+            (
+                await session.execute(
+                    select(attachment_blob).where(attachment_blob.c.ref == ref)
+                )
+            )
+            .mappings()
+            .first()
+        )
+    return dict(row) if row is not None else None
+
+
+async def _attachment_ref(sessions, attachment_id: UUID) -> UUID:
+    async with sessions() as session:
+        ref = await session.scalar(
+            select(message_attachment.c.ref).where(
+                message_attachment.c.id == attachment_id
+            )
+        )
+    assert ref is not None
+    return ref
+
+
+async def _blob_count(sessions, owner_id: UUID) -> int:
+    async with sessions() as session:
+        count = await session.scalar(
+            select(func.count())
+            .select_from(attachment_blob)
+            .where(attachment_blob.c.owner_id == owner_id)
+        )
+    return int(count or 0)
+
+
+async def _provider_object_missing(
+    provider: SystemFileIOProvider, key: str
+) -> bool:
+    try:
+        await provider.read_bytes(key, max_bytes=4096)
+    except FileStorageError as exc:
+        return exc.code == "not_found"
+    return False
 
 
 async def _seed(dsn: str):
@@ -375,7 +436,8 @@ def test_postgres_attachment_cleanup_delete_and_conversation_delete(
 
 async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
     engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
-    chat = PostgresChat(sessions, cipher, file_storage=_provider(tmp_path))
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
     now = datetime.now(UTC)
     try:
         data = b"expiring document"
@@ -388,6 +450,8 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
             consent=True,
             persistence=True,
         )
+        ref = await _attachment_ref(sessions, view.id)
+        key = attachment_storage_key(owner_id, ref)
         turn = await chat.submit(
             owner_id, uuid4(), "read it", uuid4(), attachment_ids=(view.id,)
         )
@@ -412,11 +476,6 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
         with pytest.raises(AttachmentGone):
             await chat.attachment_content(owner_id, view.id)
         async with sessions() as session:
-            blob_count = await session.scalar(
-                select(func.count())
-                .select_from(attachment_blob)
-                .where(attachment_blob.c.owner_id == owner_id)
-            )
             row = (
                 (
                     await session.execute(
@@ -428,10 +487,23 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
                 .mappings()
                 .first()
             )
-            assert blob_count == 0
             assert row["derived_cipher"] is None
             assert row["derived_key_version"] is None
             assert row["deleted_at"] is not None
+        # Provider-backed blobs are marked pending_delete; the object stays
+        # until the reaper retries outside the DB transaction.
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        assert blob["content_cipher"] is None
+        assert blob["storage_key"] == key
+        assert await provider.read_bytes(key, max_bytes=4096)
+        reaped = await reap_pending_delete_blobs(sessions, provider)
+        assert reaped.deleted == 1
+        assert reaped.retried == 0
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(provider, key)
+        assert (await reap_pending_delete_blobs(sessions, provider)).deleted == 0
         # The expired attachment is no longer offered to the model context.
         assert await chat.attachments_for_turn(claim) == []
 
@@ -445,11 +517,20 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
             persistence=True,
             now=now - timedelta(hours=2),
         )
+        stale_ref = await _attachment_ref(sessions, stale.id)
+        stale_key = attachment_storage_key(owner_id, stale_ref)
         result = await chat.cleanup_expired(owner_id, now)
         assert result.attachments_expired >= 1
         assert (await chat.get_attachment(owner_id, stale.id)).status == "expired"
         with pytest.raises(AttachmentGone):
             await chat.attachment_content(owner_id, stale.id)
+        stale_blob = await _blob_row(sessions, stale_ref)
+        assert stale_blob is not None
+        assert stale_blob["storage_state"] == "pending_delete"
+        assert await provider.read_bytes(stale_key, max_bytes=4096)
+        assert (await reap_pending_delete_blobs(sessions, provider)).deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(provider, stale_key)
 
         # Manual deletion clears the original and derived text immediately.
         fresh = await chat.create_attachment(
@@ -460,15 +541,26 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
             consent=True,
             persistence=True,
         )
+        fresh_ref = await _attachment_ref(sessions, fresh.id)
+        fresh_key = attachment_storage_key(owner_id, fresh_ref)
         deleted = await chat.delete_attachment(owner_id, fresh.id, now)
         assert deleted.status == "deleted"
         assert deleted.has_derived is False
         with pytest.raises(AttachmentGone):
             await chat.attachment_content(owner_id, fresh.id)
+        fresh_blob = await _blob_row(sessions, fresh_ref)
+        assert fresh_blob is not None
+        assert fresh_blob["storage_state"] == "pending_delete"
+        assert fresh_blob["content_cipher"] is None
+        assert await provider.read_bytes(fresh_key, max_bytes=4096)
+        assert (await reap_pending_delete_blobs(sessions, provider)).deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(provider, fresh_key)
         again = await chat.delete_attachment(owner_id, fresh.id, now)
         assert again.status == "deleted"
 
-        # Deleting the conversation removes every attachment row and blob.
+        # Deleting the conversation removes every attachment row; the blob
+        # stays pending_delete until the reaper deletes the external object.
         remaining = await chat.create_attachment(
             owner_id,
             conversation_id,
@@ -477,6 +569,8 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
             consent=True,
             persistence=True,
         )
+        remaining_ref = await _attachment_ref(sessions, remaining.id)
+        remaining_key = attachment_storage_key(owner_id, remaining_ref)
         await chat.delete_conversation(owner_id, conversation_id, now)
         async with sessions() as session:
             assert (
@@ -487,14 +581,13 @@ async def exercise_cleanup(dsn: str, tmp_path: Path) -> None:
                 )
                 == 0
             )
-            assert (
-                await session.scalar(
-                    select(func.count())
-                    .select_from(attachment_blob)
-                    .where(attachment_blob.c.owner_id == owner_id)
-                )
-                == 0
-            )
+        remaining_blob = await _blob_row(sessions, remaining_ref)
+        assert remaining_blob is not None
+        assert remaining_blob["storage_state"] == "pending_delete"
+        assert await provider.read_bytes(remaining_key, max_bytes=4096)
+        assert (await reap_pending_delete_blobs(sessions, provider)).deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(provider, remaining_key)
         with pytest.raises(ChatMissing):
             await chat.get_attachment(owner_id, remaining.id)
     finally:
@@ -509,13 +602,17 @@ def test_nonpersistent_attachment_is_cleared_after_turn_finish(
 
 async def exercise_nonpersistent(dsn: str, tmp_path: Path) -> None:
     engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
-    chat = PostgresChat(sessions, cipher, file_storage=_provider(tmp_path))
+    provider = _provider(tmp_path)
+    spy = _ProviderSpy(provider)
+    chat = PostgresChat(sessions, cipher, file_storage=spy)
     try:
         data = b"transient document"
         parsed = parse_attachment(data, "temp.txt", "text/plain")
         transient = await chat.create_attachment(
             owner_id, conversation_id, parsed, data, consent=True, persistence=False
         )
+        transient_ref = await _attachment_ref(sessions, transient.id)
+        transient_key = attachment_storage_key(owner_id, transient_ref)
         kept = await chat.create_attachment(
             owner_id, conversation_id, parsed, data, consent=True, persistence=True
         )
@@ -537,6 +634,18 @@ async def exercise_nonpersistent(dsn: str, tmp_path: Path) -> None:
         assert cleared.has_derived is False
         with pytest.raises(AttachmentGone):
             await chat.attachment_content(owner_id, transient.id)
+        # finish() only marks the blob pending_delete; no provider delete runs
+        # inside the transaction.
+        transient_blob = await _blob_row(sessions, transient_ref)
+        assert transient_blob is not None
+        assert transient_blob["storage_state"] == "pending_delete"
+        assert transient_blob["content_cipher"] is None
+        assert not any(op == "delete" for op, _key in spy.calls)
+        assert await provider.read_bytes(transient_key, max_bytes=4096)
+        reaped = await reap_pending_delete_blobs(sessions, provider)
+        assert reaped.deleted == 1
+        assert await _blob_row(sessions, transient_ref) is None
+        assert await _provider_object_missing(provider, transient_key)
         remaining = await chat.get_attachment(owner_id, kept.id)
         assert remaining.status == "attached"
         assert (await chat.attachment_content(owner_id, kept.id))[0] == data
@@ -959,5 +1068,590 @@ async def _exercise_ephemeral_spy(dsn: str, tmp_path: Path) -> None:
         await routing.ephemeral_stop(owner_id)
         assert spy.calls == []
         assert not (tmp_path / "files").exists()
+    finally:
+        await engine.dispose()
+
+
+def test_reap_retries_failed_provider_delete_and_logs_safe_fields(
+    postgres_dsn: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pda_persistence.attachments")
+    asyncio.run(_exercise_reap_failure_log(postgres_dsn, tmp_path, caplog))
+
+
+async def _exercise_reap_failure_log(
+    dsn: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    filename = "confidential-notes.txt"
+    plaintext = "confidential-plaintext-payload"
+    secret = "sk-reap-secret-never-logged"
+    data = f"{plaintext} {secret}".encode()
+    parsed = parse_attachment(data, filename, "text/plain")
+    try:
+        view = await chat.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            data,
+            consent=True,
+            persistence=True,
+        )
+        ref = await _attachment_ref(sessions, view.id)
+        key = attachment_storage_key(owner_id, ref)
+        await chat.delete_attachment(owner_id, view.id, datetime.now(UTC))
+        failing = _ProviderSpy(provider, delete_error="unavailable")
+        result = await reap_pending_delete_blobs(sessions, failing)
+        assert result.deleted == 0
+        assert result.retried == 1
+        assert result.stale_cleaned == 0
+        assert ("delete", key) in failing.calls
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        assert await provider.read_bytes(key, max_bytes=4096)
+        log_text = caplog.text
+        assert "attachment_reap_delete_failed" in log_text
+        assert provider.adapter_type in log_text
+        assert key in log_text
+        assert "unavailable" in log_text
+        assert filename not in log_text
+        assert plaintext not in log_text
+        assert secret not in log_text
+        retry = await reap_pending_delete_blobs(sessions, provider)
+        assert retry.deleted == 1
+        assert retry.retried == 0
+        assert await _blob_row(sessions, ref) is None
+        assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+def test_reap_skips_storage_identity_mismatch_without_provider_calls(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_reap_identity_mismatch(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_identity_mismatch(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    data = b"identity mismatch reap"
+    parsed = parse_attachment(data, "mismatch.txt", "text/plain")
+    try:
+        view = await chat.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            data,
+            consent=True,
+            persistence=True,
+        )
+        ref = await _attachment_ref(sessions, view.id)
+        key = attachment_storage_key(owner_id, ref)
+        await chat.delete_attachment(owner_id, view.id, datetime.now(UTC))
+        adapter_mismatch = _ProviderSpy(provider, adapter_override="s3_compatible")
+        result = await reap_pending_delete_blobs(sessions, adapter_mismatch)
+        assert result.deleted == 0
+        assert result.retried == 0
+        assert result.stale_cleaned == 0
+        assert adapter_mismatch.calls == []
+        fingerprint_mismatch = _ProviderSpy(
+            provider, fingerprint_override="system_file_io:mismatch"
+        )
+        result = await reap_pending_delete_blobs(sessions, fingerprint_mismatch)
+        assert result.deleted == 0
+        assert result.retried == 0
+        assert result.stale_cleaned == 0
+        assert fingerprint_mismatch.calls == []
+        result = await reap_pending_delete_blobs(sessions, None)
+        assert result.deleted == 0
+        assert result.retried == 0
+        assert result.stale_cleaned == 0
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        assert await provider.read_bytes(key, max_bytes=4096)
+        result = await reap_pending_delete_blobs(sessions, provider)
+        assert result.deleted == 1
+        assert await _blob_row(sessions, ref) is None
+        assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+def test_reap_mismatched_rows_never_starve_active_provider_batch(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_reap_mismatch_starvation(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_mismatch_starvation(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    now = datetime.now(UTC)
+    data = b"starvation regression original"
+    parsed = parse_attachment(data, "starve.txt", "text/plain")
+    try:
+        active_view = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        active_ref = await _attachment_ref(sessions, active_view.id)
+        active_key = attachment_storage_key(owner_id, active_ref)
+        await chat.delete_attachment(owner_id, active_view.id, now)
+        mismatched: list[tuple[UUID, str]] = []
+        for index in range(2):
+            view = await chat.create_attachment(
+                owner_id,
+                conversation_id,
+                parsed,
+                data,
+                consent=True,
+                persistence=True,
+            )
+            ref = await _attachment_ref(sessions, view.id)
+            key = attachment_storage_key(owner_id, ref)
+            await chat.delete_attachment(owner_id, view.id, now)
+            mismatched.append((ref, key))
+        async with sessions() as session, session.begin():
+            for index, (ref, _key) in enumerate(mismatched):
+                await session.execute(
+                    update(attachment_blob)
+                    .where(attachment_blob.c.ref == ref)
+                    .values(
+                        storage_adapter="s3_compatible",
+                        storage_fingerprint=f"s3_compatible:old-{index}",
+                        created_at=now - timedelta(hours=2),
+                    )
+                )
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == active_ref)
+                .values(created_at=now - timedelta(minutes=1))
+            )
+        spy = _ProviderSpy(provider)
+        result = await reap_pending_delete_blobs(sessions, spy, batch_size=2, now=now)
+        assert result.deleted == 1
+        assert result.retried == 0
+        assert result.stale_cleaned == 0
+        assert spy.calls == [("delete", active_key)]
+        assert await _blob_row(sessions, active_ref) is None
+        assert await _provider_object_missing(provider, active_key)
+        for ref, key in mismatched:
+            blob = await _blob_row(sessions, ref)
+            assert blob is not None
+            assert blob["storage_state"] == "pending_delete"
+            assert blob["storage_adapter"] == "s3_compatible"
+            assert await provider.read_bytes(key, max_bytes=4096)
+    finally:
+        await engine.dispose()
+
+
+def test_reap_cleans_stale_pending_uploads_and_keeps_fresh_and_attached(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_reap_stale_pending(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_stale_pending(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    now = datetime.now(UTC)
+    data = b"stale pending original"
+    parsed = parse_attachment(data, "pending.txt", "text/plain")
+    try:
+        fresh = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        fresh_ref = await _attachment_ref(sessions, fresh.id)
+        fresh_key = attachment_storage_key(owner_id, fresh_ref)
+        stale = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        stale_ref = await _attachment_ref(sessions, stale.id)
+        stale_key = attachment_storage_key(owner_id, stale_ref)
+        attached = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        attached_ref = await _attachment_ref(sessions, attached.id)
+        attached_key = attachment_storage_key(owner_id, attached_ref)
+        await chat.submit(
+            owner_id,
+            uuid4(),
+            "keep attached",
+            uuid4(),
+            attachment_ids=(attached.id,),
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == fresh_ref)
+                .values(storage_state="pending")
+            )
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == stale_ref)
+                .values(
+                    storage_state="pending",
+                    created_at=now - timedelta(hours=2),
+                )
+            )
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == attached_ref)
+                .values(
+                    storage_state="pending",
+                    created_at=now - timedelta(hours=2),
+                )
+            )
+        result = await reap_pending_delete_blobs(sessions, provider, now=now)
+        assert result.deleted == 0
+        assert result.retried == 0
+        assert result.stale_cleaned == 1
+        # Stale unattached pending upload and its object are cleaned.
+        assert await _blob_row(sessions, stale_ref) is None
+        assert await _provider_object_missing(provider, stale_key)
+        async with sessions() as session:
+            stale_attachment = await session.scalar(
+                select(func.count())
+                .select_from(message_attachment)
+                .where(message_attachment.c.id == stale.id)
+            )
+        assert stale_attachment == 0
+        # Fresh pending upload is untouched.
+        fresh_blob = await _blob_row(sessions, fresh_ref)
+        assert fresh_blob is not None
+        assert fresh_blob["storage_state"] == "pending"
+        assert await provider.read_bytes(fresh_key, max_bytes=4096)
+        async with sessions() as session:
+            fresh_attachment = await session.scalar(
+                select(func.count())
+                .select_from(message_attachment)
+                .where(message_attachment.c.id == fresh.id)
+            )
+        assert fresh_attachment == 1
+        # Stale pending blob still referenced by an attached row is skipped.
+        attached_blob = await _blob_row(sessions, attached_ref)
+        assert attached_blob is not None
+        assert attached_blob["storage_state"] == "pending"
+        assert await provider.read_bytes(attached_key, max_bytes=4096)
+        async with sessions() as session:
+            attached_row = await session.scalar(
+                select(func.count())
+                .select_from(message_attachment)
+                .where(message_attachment.c.id == attached.id)
+            )
+        assert attached_row == 1
+        again = await reap_pending_delete_blobs(sessions, provider, now=now)
+        assert again.stale_cleaned == 0
+        assert again.deleted == 0
+        assert again.retried == 0
+    finally:
+        await engine.dispose()
+
+
+def test_reap_stale_pending_delete_failure_transitions_and_retries(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_reap_stale_pending_failure(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_stale_pending_failure(
+    dsn: str, tmp_path: Path
+) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    now = datetime.now(UTC)
+    data = b"stale pending delete failure"
+    parsed = parse_attachment(data, "pending-fail.txt", "text/plain")
+    try:
+        view = await chat.create_attachment(
+            owner_id, conversation_id, parsed, data, consent=True, persistence=True
+        )
+        ref = await _attachment_ref(sessions, view.id)
+        key = attachment_storage_key(owner_id, ref)
+        async with sessions() as session, session.begin():
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == ref)
+                .values(
+                    storage_state="pending",
+                    created_at=now - timedelta(hours=2),
+                )
+            )
+        failing = _ProviderSpy(provider, delete_error="unavailable")
+        result = await reap_pending_delete_blobs(sessions, failing, now=now)
+        assert result.deleted == 0
+        assert result.retried == 1
+        assert result.stale_cleaned == 0
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        assert blob["content_cipher"] is None
+        assert await provider.read_bytes(key, max_bytes=4096)
+        async with sessions() as session:
+            remaining = await session.scalar(
+                select(func.count())
+                .select_from(message_attachment)
+                .where(message_attachment.c.id == view.id)
+            )
+        assert remaining == 0
+        retry = await reap_pending_delete_blobs(sessions, provider, now=now)
+        assert retry.deleted == 1
+        assert retry.retried == 0
+        assert await _blob_row(sessions, ref) is None
+        assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+def test_legacy_db_only_rows_delete_immediately_without_provider_calls(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_legacy_immediate_delete(postgres_dsn, tmp_path))
+
+
+async def _exercise_legacy_immediate_delete(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    spy = _ProviderSpy(provider)
+    chat = PostgresChat(sessions, cipher, file_storage=spy)
+    now = datetime.now(UTC)
+    data = b"legacy immediate delete"
+    try:
+        async with sessions() as session, session.begin():
+            expired_id, expired_ref = uuid4(), uuid4()
+            expired_cipher, expired_version = cipher.encrypt_bytes(
+                data, blob_binding(expired_ref)
+            )
+            await session.execute(
+                insert(attachment_blob).values(
+                    ref=expired_ref,
+                    owner_id=owner_id,
+                    content_cipher=expired_cipher,
+                    key_version=expired_version,
+                )
+            )
+            await session.execute(
+                insert(message_attachment).values(
+                    id=expired_id,
+                    owner_id=owner_id,
+                    conversation_id=conversation_id,
+                    message_id=None,
+                    ref=expired_ref,
+                    kind="text",
+                    mime="text/plain",
+                    size=len(data),
+                    content_hash="0" * 64,
+                    consent=True,
+                    persistence=True,
+                    status="uploaded",
+                    expires_at=now - timedelta(minutes=1),
+                )
+            )
+            deleted_id, deleted_ref = uuid4(), uuid4()
+            deleted_cipher, deleted_version = cipher.encrypt_bytes(
+                data, blob_binding(deleted_ref)
+            )
+            await session.execute(
+                insert(attachment_blob).values(
+                    ref=deleted_ref,
+                    owner_id=owner_id,
+                    content_cipher=deleted_cipher,
+                    key_version=deleted_version,
+                )
+            )
+            await session.execute(
+                insert(message_attachment).values(
+                    id=deleted_id,
+                    owner_id=owner_id,
+                    conversation_id=conversation_id,
+                    message_id=None,
+                    ref=deleted_ref,
+                    kind="text",
+                    mime="text/plain",
+                    size=len(data),
+                    content_hash="0" * 64,
+                    consent=True,
+                    persistence=True,
+                    status="uploaded",
+                )
+            )
+        result = await chat.cleanup_expired(owner_id, now)
+        assert result.attachments_expired >= 1
+        assert await _blob_row(sessions, expired_ref) is None
+        deleted = await chat.delete_attachment(owner_id, deleted_id, now)
+        assert deleted.status == "deleted"
+        assert await _blob_row(sessions, deleted_ref) is None
+        assert spy.calls == []
+    finally:
+        await engine.dispose()
+
+
+def test_upload_failure_with_delete_failure_leaves_pending_delete_for_reap(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_upload_delete_failure(postgres_dsn, tmp_path))
+
+
+async def _exercise_upload_delete_failure(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    real = _provider(tmp_path)
+    failing = _ProviderSpy(
+        real,
+        write_error="unavailable",
+        delete_error="unavailable",
+        write_before_failure=True,
+    )
+    chat = PostgresChat(sessions, cipher, file_storage=failing)
+    data = b"upload failure with delete failure"
+    parsed = parse_attachment(data, "fail-delete.txt", "text/plain")
+    try:
+        with pytest.raises(AttachmentStorageUnavailable):
+            await chat.create_attachment(
+                owner_id,
+                conversation_id,
+                parsed,
+                data,
+                consent=True,
+                persistence=True,
+            )
+        write_keys = [key for op, key in failing.calls if op == "write"]
+        assert len(write_keys) == 1
+        key = write_keys[0]
+        assert key.startswith(f"attachments/{owner_id}/")
+        async with sessions() as session:
+            attachment_rows = await session.scalar(
+                select(func.count())
+                .select_from(message_attachment)
+                .where(message_attachment.c.owner_id == owner_id)
+            )
+        assert attachment_rows == 0
+        assert await _blob_count(sessions, owner_id) == 1
+        async with sessions() as session:
+            blob = (
+                (
+                    await session.execute(
+                        select(attachment_blob).where(
+                            attachment_blob.c.owner_id == owner_id
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert blob["storage_state"] == "pending_delete"
+        assert blob["content_cipher"] is None
+        assert blob["storage_key"] == key
+        assert await real.read_bytes(key, max_bytes=4096)
+        result = await reap_pending_delete_blobs(sessions, real)
+        assert result.deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(real, key)
+    finally:
+        await engine.dispose()
+
+
+def test_reap_respects_batch_size(postgres_dsn: str, tmp_path: Path) -> None:
+    asyncio.run(_exercise_reap_batch_size(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_batch_size(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    data = b"batch reap original"
+    parsed = parse_attachment(data, "batch.txt", "text/plain")
+    try:
+        keys: list[str] = []
+        for _index in range(3):
+            view = await chat.create_attachment(
+                owner_id,
+                conversation_id,
+                parsed,
+                data,
+                consent=True,
+                persistence=True,
+            )
+            ref = await _attachment_ref(sessions, view.id)
+            keys.append(attachment_storage_key(owner_id, ref))
+            await chat.delete_attachment(owner_id, view.id, datetime.now(UTC))
+        first = await reap_pending_delete_blobs(sessions, provider, batch_size=2)
+        assert first.deleted == 2
+        assert await _blob_count(sessions, owner_id) == 1
+        second = await reap_pending_delete_blobs(sessions, provider, batch_size=2)
+        assert second.deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        third = await reap_pending_delete_blobs(sessions, provider, batch_size=2)
+        assert third.deleted == 0
+        for key in keys:
+            assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+def test_reap_continues_when_one_provider_delete_fails(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_reap_partial_failure(postgres_dsn, tmp_path))
+
+
+async def _exercise_reap_partial_failure(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    data = b"partial failure reap original"
+    parsed = parse_attachment(data, "partial.txt", "text/plain")
+    try:
+        keys: list[str] = []
+        for _index in range(3):
+            view = await chat.create_attachment(
+                owner_id,
+                conversation_id,
+                parsed,
+                data,
+                consent=True,
+                persistence=True,
+            )
+            ref = await _attachment_ref(sessions, view.id)
+            keys.append(attachment_storage_key(owner_id, ref))
+            await chat.delete_attachment(owner_id, view.id, datetime.now(UTC))
+        fail_key = keys[1]
+        spy = _ProviderSpy(provider, delete_error_by_key={fail_key: "unavailable"})
+        result = await reap_pending_delete_blobs(sessions, spy)
+        assert result.deleted == 2
+        assert result.retried == 1
+        assert await _blob_count(sessions, owner_id) == 1
+        async with sessions() as session:
+            remaining = (
+                (
+                    await session.execute(
+                        select(attachment_blob).where(
+                            attachment_blob.c.owner_id == owner_id
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert remaining["storage_key"] == fail_key
+        assert remaining["storage_state"] == "pending_delete"
+        for key in keys:
+            if key == fail_key:
+                assert await provider.read_bytes(key, max_bytes=4096)
+            else:
+                assert await _provider_object_missing(provider, key)
+        retry = await reap_pending_delete_blobs(sessions, provider)
+        assert retry.deleted == 1
+        assert await _blob_count(sessions, owner_id) == 0
+        assert await _provider_object_missing(provider, fail_key)
     finally:
         await engine.dispose()
