@@ -9,7 +9,38 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict
+
+from pda_mcp.model import Integration, Label
 from pda_persistence.install_config import resolve_config_path
+
+MAIL_MCP_TOOL_EFFECTS: dict[str, str] = {
+    "mail_list_accounts": "email_read",
+    "mail_search": "email_read",
+    "mail_get": "email_read",
+    "mail_mark_read": "email_read",
+    "mail_send": "email_write",
+}
+
+
+class MailMCPCreate(BaseModel):
+    """Create request for a server-owned mail MCP integration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Label
+    account_ids: list[UUID] = []
+    enabled: bool = True
+
+
+class MailMCPUpdate(BaseModel):
+    """Partial update for a server-owned mail MCP integration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Label | None = None
+    account_ids: list[UUID] | None = None
+    enabled: bool | None = None
 
 
 class MailMCPRuntimeError(RuntimeError):
@@ -80,10 +111,32 @@ def build_mail_mcp_stdio_spec(
     return MailMCPStdioSpec(command=executable, args=tuple(args))
 
 
+def build_mail_mcp_config_schema(
+    account_ids: Sequence[UUID] = (),
+) -> dict[str, object]:
+    """Build the stored metadata for a mail MCP integration."""
+    return {
+        "mail_mcp": True,
+        "widget_enabled": False,
+        "account_ids": sorted({str(item) for item in account_ids}),
+        "tool_effects": dict(MAIL_MCP_TOOL_EFFECTS),
+    }
+
+
+def is_mail_mcp_integration(integration: Integration) -> bool:
+    """Return whether the integration is a server-owned mail MCP."""
+    return integration.config_schema.get("mail_mcp") is True
+
+
 __all__ = [
+    "MAIL_MCP_TOOL_EFFECTS",
+    "MailMCPCreate",
     "MailMCPRuntimeError",
     "MailMCPStdioSpec",
+    "MailMCPUpdate",
+    "build_mail_mcp_config_schema",
     "build_mail_mcp_stdio_spec",
+    "is_mail_mcp_integration",
     "resolve_mail_mcp_config_path",
     "resolve_mail_mcp_executable",
 ]
