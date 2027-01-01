@@ -45,6 +45,9 @@ from pda_security.tools import (
     unavailable_tool_error,
 )
 
+# Hard bound for one tool result before the model-facing bound applies.
+MAX_TOOL_RESULT_BYTES = 131072
+
 
 class ToolService:
     def __init__(
@@ -567,7 +570,7 @@ class ToolService:
                 encoded_result = canonical(result)
             except (TypeError, ValueError):
                 raise ValueError("Invalid tool result") from None
-            if len(encoded_result) > 32768:
+            if len(encoded_result) > MAX_TOOL_RESULT_BYTES:
                 raise ValueError("Invalid tool result")
         except asyncio.CancelledError:
             try:
