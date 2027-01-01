@@ -20,6 +20,12 @@ export type RealServerMeta = {
   readonly providerEndpoint: string;
   readonly workdir: string;
   readonly setupToken: string;
+  readonly mcpFixtureCommand?: string;
+  readonly mcpFixtureScript?: string;
+};
+
+export type RealServerHarnessOptions = {
+  readonly mcpFixture?: boolean;
 };
 
 export const REAL_LLM_MODEL = "synthetic-chat";
@@ -115,13 +121,21 @@ export async function startScriptedProvider(): Promise<ScriptedProvider> {
   return { endpoint, stop: () => stopChild(child) };
 }
 
-export async function startRealServerHarness(): Promise<{
+export async function startRealServerHarness(
+  options: RealServerHarnessOptions = {},
+): Promise<{
   child: ChildProcess;
   meta: RealServerMeta;
 }> {
   const child = spawn(
     "uv",
-    ["run", "--locked", "python", "tests/capture_e2e_server.py"],
+    [
+      "run",
+      "--locked",
+      "python",
+      "tests/capture_e2e_server.py",
+      ...(options.mcpFixture ? ["--mcp-fixture"] : []),
+    ],
     {
       cwd: REPO_ROOT,
       env: {
@@ -137,6 +151,8 @@ export async function startRealServerHarness(): Promise<{
   let providerEndpoint = "";
   let workdir = "";
   let setupToken = "";
+  let mcpFixtureCommand = "";
+  let mcpFixtureScript = "";
   let ready = false;
   let buffer = "";
   let settled = false;
@@ -162,13 +178,21 @@ export async function startRealServerHarness(): Promise<{
         !origin ||
         !providerEndpoint ||
         !workdir ||
-        !setupToken
+        !setupToken ||
+        (options.mcpFixture && (!mcpFixtureCommand || !mcpFixtureScript))
       ) {
         return;
       }
       settled = true;
       clearTimeout(timeout);
-      resolve({ origin, providerEndpoint, workdir, setupToken });
+      resolve({
+        origin,
+        providerEndpoint,
+        workdir,
+        setupToken,
+        ...(mcpFixtureCommand ? { mcpFixtureCommand } : {}),
+        ...(mcpFixtureScript ? { mcpFixtureScript } : {}),
+      });
     };
 
     const handleLine = (raw: string) => {
@@ -183,6 +207,14 @@ export async function startRealServerHarness(): Promise<{
         workdir = line.slice("capture_e2e_workdir=".length);
       } else if (line.startsWith("setup_token=")) {
         setupToken = line.slice("setup_token=".length);
+      } else if (line.startsWith("capture_e2e_mcp_fixture_command=")) {
+        mcpFixtureCommand = line.slice(
+          "capture_e2e_mcp_fixture_command=".length,
+        );
+      } else if (line.startsWith("capture_e2e_mcp_fixture_script=")) {
+        mcpFixtureScript = line.slice(
+          "capture_e2e_mcp_fixture_script=".length,
+        );
       } else if (line === "capture_e2e_ready=1") {
         ready = true;
       } else if (line.startsWith("capture_e2e_error=")) {
