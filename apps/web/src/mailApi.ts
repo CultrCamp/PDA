@@ -1,5 +1,6 @@
 import { authenticatedFetch, csrfToken, passkey } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+import type { IntegrationItem } from "./integrations.ts";
 
 export { readMailAllowlist } from "./notifications.ts";
 
@@ -77,6 +78,18 @@ export type MailAccountUpdatePayload = {
   access?: MailAccess;
   smtp?: MailEndpointUpdatePayload;
   imap?: MailEndpointUpdatePayload;
+};
+
+export type MailMCPCreatePayload = {
+  label: string;
+  account_ids: string[];
+  enabled: boolean;
+};
+
+export type MailMCPUpdatePayload = {
+  label?: string;
+  account_ids?: string[];
+  enabled?: boolean;
 };
 
 export class MailRequestError extends Error {
@@ -181,6 +194,25 @@ export async function updateMailAccount(
 export async function deleteMailAccount(id: string): Promise<{ deleted: boolean }> {
   return mailRequest<{ deleted: boolean }>(`/accounts/${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+}
+
+export async function createMailMCP(
+  payload: MailMCPCreatePayload,
+): Promise<IntegrationItem> {
+  return mailRequest<IntegrationItem>("/mcp", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateMailMCP(
+  integrationId: string,
+  patch: MailMCPUpdatePayload,
+): Promise<IntegrationItem> {
+  return mailRequest<IntegrationItem>(`/mcp/${encodeURIComponent(integrationId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
   });
 }
 

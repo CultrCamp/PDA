@@ -46,6 +46,7 @@ export type MailAccountsInitialState = {
 
 export type MailAccountsSectionProps = {
   initialState?: MailAccountsInitialState;
+  onAccountsChange?: (accounts: MailAccountItem[]) => void;
 };
 
 function credentialLabel(endpoint: MailEndpointView): string {
@@ -138,7 +139,10 @@ function MailAccountCard({
   );
 }
 
-export function MailAccountsSection({ initialState }: MailAccountsSectionProps = {}) {
+export function MailAccountsSection({
+  initialState,
+  onAccountsChange,
+}: MailAccountsSectionProps = {}) {
   const initial = initialState;
   const [accounts, setAccounts] = useState<MailAccountItem[] | null>(
     () => initial?.accounts ?? null,
@@ -197,6 +201,10 @@ export function MailAccountsSection({ initialState }: MailAccountsSectionProps =
     void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh]);
+
+  useEffect(() => {
+    if (accounts !== null) onAccountsChange?.(accounts);
+  }, [accounts, onAccountsChange]);
 
   useEffect(() => {
     const onOnline = () => {
