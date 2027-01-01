@@ -56,7 +56,7 @@
 - **인증 불필요 · 오프라인 정적 표시 (`ADR-028`, `FR-13.19~13.25`)**: 로그인 여부와 무관하게 표시되며 인증 서비스·DB 장애 시에도 동작한다. 런타임 외부 네트워크 요청 없이 저장소 소유의 정적 매니페스트(`매니페스트 v1`, `기준일 2026-12-25`)와 로컬 원문 텍스트 자산만으로 렌더링한다. 상단 설명은 `프로젝트와 제3자 구성요소의 라이선스 고지입니다.`로 축약하고, 라이선스 원문 캡션은 `로컬 라이선스 원문 · 원문 무수정`으로 표시한다.
 - **필수 5대 분류 전체 구성**:
   1. **프로젝트**: `PDA` — `AGPL-3.0`, 네트워크 서비스 운영 시 대응 소스 코드 제공 안내.
-  2. **내장 컬러 스킴 (5개 스킴 · 16개 프리셋)**: `Catppuccin`(MIT), `Rosé Pine`(MIT), `Flexoki`(MIT), `Kanagawa`(MIT) 요약 카드 + **`Tokyo Night`(Apache-2.0)** 아코디언 펼침 상태(로컬 무수정 원문 일반 텍스트 렌더링, `rel="noopener noreferrer"` 외부 `https` 출처 링크). 사용자 정의 스킴은 `사용자 커스텀 컬러 스킴은 화면 설정에서 별도 표시`로 안내한다.
+  2. **내장 컬러 스킴 (6개 스킴 · 20개 프리셋)**: `Day of Seoul`(MIT, `Copyright (c) Cultr.Camp`, 출처 <https://cultr.camp/day_of_seoul/>), `Catppuccin`(MIT), `Rosé Pine`(MIT), `Flexoki`(MIT), `Kanagawa`(MIT) 요약 카드 + **`Tokyo Night`(Apache-2.0)** 아코디언 펼침 상태(로컬 무수정 원문 일반 텍스트 렌더링, `rel="noopener noreferrer"` 외부 `https` 출처 링크). 사용자 정의 스킴은 `사용자 커스텀 컬러 스킴은 화면 설정에서 별도 표시`로 안내한다.
   3. **번들 캐릭터 자산 (3종)**: `하나카 하루 (Hanaka Haru)`, `iRUKA (이루카)`, `백순덕` — `CC-BY-NC-ND-4.0`, `Copyright fregmented`, 비상업·무변형 준수 안내.
   4. **업스트림 · 벤더 구성요소 (2종)**: `vendor/langcore-live2d-studio`(`e49a900`), `banana-live2d-player`(`v0.8.0`) — `AGPL-3.0-only`, `ASSET_MANIFEST` 기준 제외 자산 안내.
   5. **웹 · 서버 런타임 라이브러리**: 프로덕션 의존성(`전체`/`웹`/`서버` 필터, 개발 전용·테스트 합성 자산 제외) 2열 그리드.
@@ -94,7 +94,7 @@
 |---|---|---|
 | **`ADR-026` · `FR-24/25/26`** | 최초 기동 설정 `/setup` 일원화, PG/Redis 개별 필드(DSN 금지), 검색 가능 Timezone, STDOUT Setup Token(파일 미저장), 1단계 YAML 저장·자동 재기동, 2단계 Passkey + 활성 Provider 테스트 통과 후 최종 YAML 저장, `.env` 미사용 | `setup-step1.png`, `setup-step2.png` — 2단계 스텝퍼, STDOUT 토큰 입력, 개별 DB/Redis 필드, 검색 가능 Timezone, 저장 연결 재사용 토글, Provider 테스트 통과 체크리스트 |
 | **`ADR-006` (2026-12-25) · `FR-12/26/27`** | Passkey 로그인 `userVerification: discouraged`(UP-only), 등록·복구 재등록 `userVerification: required`, 복수 OIDC RP(PKCE S256, 사전 연결만, 자동 생성 금지), 일회성 복구 코드·시도 제한·세션 폐기 | `login.png`, `recover.png`, `setup-step2.png` — 터치 확인 로그인 안내, 등록 시 `UV 필수` 명시, 사전 연결 OIDC 목록 및 폴백 배너, 기존 세션 일괄 종료 체크박스 |
-| **`ADR-028` · `FR-13.19~13.25`** | 인증 불필요 정적 `/licenses`, `/login` 및 `/settings` 진입 링크, 단일 정적 매니페스트 + 로컬 무수정 원문, 5대 분류(AGPL-3.0, 내장 스킴 5/16·Tokyo Night Apache-2.0, 번들 자산 3종 `fregmented`, 업스트림 2종, 런타임 라이브러리), 외부 요청 금지 | `licenses.png`, `login.png` — 상단 `인증 불필요 · 정적 페이지` 배지, 매니페스트 버전·기준일, 5대 분류 카드, Tokyo Night 원문 펼침 뷰어, `/login` 하단 진입 링크 |
+| **`ADR-028` · `FR-13.19~13.25`** | 인증 불필요 정적 `/licenses`, `/login` 및 `/settings` 진입 링크, 단일 정적 매니페스트 + 로컬 무수정 원문, 5대 분류(AGPL-3.0, 내장 스킴 6/20(Day of Seoul MIT·Copyright (c) Cultr.Camp 포함)·Tokyo Night Apache-2.0, 번들 자산 3종 `fregmented`, 업스트림 2종, 런타임 라이브러리), 외부 요청 금지 | `licenses.png`, `login.png` — 상단 `인증 불필요 · 정적 페이지` 배지, 매니페스트 버전·기준일, 5대 분류 카드, Tokyo Night 원문 펼침 뷰어, `/login` 하단 진입 링크 |
 | **`ADR-027` · `COLOR_SCHEME.md`** | 15개 필수 + 26개 파생 의미론적 디자인 토큰만 소비, 인증 카드 `--color-border-strong`, WCAG 2.2 AA 대비(본문 4.5:1 · 비텍스트 3:1), 색상 단독 상태 전달 금지, 키보드·모션 감소 지원 | 전 5종 시안 — Penpot `Semantic Colors/Dark` 매핑(`bg`/`base`/`surface`/`surface-2`/`border`/`border-strong`/`primary`/`danger`/`warning`/`success`/`info`), 아이콘+텍스트 상태 배지·콜아웃 |
 | **`ADR-017`** | 사용자 직접 설정·등록·테스트 시 별도 심사 대기 없음(인증·검증·테스트 통과 조건만 유지) | `setup-step1.png`, `setup-step2.png` — 연결 검증/Provider 테스트 통과 시 즉시 저장·완료 |
 

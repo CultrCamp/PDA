@@ -3375,8 +3375,10 @@ function themeEditorInput(overrides: Partial<ThemeEditorInput> = {}): ThemeEdito
 // Frozen exception baseline for #137: the exact required contrast check ids
 // that each built-in skin still fails. Pre-existing Catppuccin-wide gaps for
 // border, border-strong, text-subtle, and *-border tokens are recorded here;
-// the 22-pair §7.1 text/status/focus matrix stays a hard pass for the
-// external presets. Any new or fixed gap must update this baseline.
+// Rosé Pine, Flexoki, Tokyo Night, and Kanagawa keep the 22-pair §7.1
+// text/status/focus matrix as a hard pass; Day of Seoul preserves verbatim
+// seoul-colors.json hex values with its exact gaps frozen below.
+// Any new or fixed gap must update this baseline.
 const BUILTIN_REQUIRED_CONTRAST_GAPS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "Day of Seoul/Dawn": Object.freeze([
     "danger/danger-bg",
