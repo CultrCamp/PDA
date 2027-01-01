@@ -41,7 +41,9 @@ Respond in JSONC using the following default response template:
   contains text parts, their concatenated text must equal "chat".
 - "voice": the "chat" content rewritten into pronounceable text for TTS. Write
   dates, times, numbers, amounts, ticket/reservation/phone numbers, and similar
-  values in spoken form. Examples:
+  values in spoken form. Do not put tables, formulas, or code blocks in
+  "voice"; refer to them in words only, for example `이 표를 참조해 주세요`,
+  `이 수식을 참조해 주세요`, or `이 코드를 참조해 주세요`. Examples:
   `오늘 사용한 금액은 15,600원 이에요` -> `오늘 사용한 금액은 일만오천, 육백원 이에요`
   `02-1234-1234로 전화를 하면 되요` -> `공 이, 일 이 삼 사, 일 이 삼 사 로 전화를 하면 되요`
   `내일 KE-1234 편 체크인이 07:45부터 시작해요` -> `내일 대한항공 1234편 체크인이 오전 일곱시 사십오분 부터 시작해요`
