@@ -1,4 +1,6 @@
 import { shellCatalogs } from "./domains/shell.ts";
+import { chatCatalogs } from "./domains/chat.ts";
+import { historyCatalogs } from "./domains/history.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhCN: Record<MessageKey, string> = {
@@ -137,4 +139,6 @@ export const zhCN: Record<MessageKey, string> = {
   "auth.passkey.unsupported": "此浏览器无法使用 Passkey。请使用支持的浏览器或恢复码。",
   "auth.passkey.cancelled": "Passkey 认证已取消。",
   ...shellCatalogs["zh-CN"],
+  ...chatCatalogs["zh-CN"],
+  ...historyCatalogs["zh-CN"],
 };

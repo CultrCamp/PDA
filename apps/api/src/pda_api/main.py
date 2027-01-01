@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.main_agent import render_worker_turn_metrics
+from pda_api.attachments import install_attachments, localized_attachment_message
 from pda_api.auth import (
     CONNECTION_DB_RECHECK_SECONDS,
     CONNECTION_REPROOF_HTM,
@@ -48,6 +49,7 @@ from pda_api.realtime import (
     sse_event_id,
 )
 from pda_api.runtime_info import install_runtime_info
+from pda_api.server_locale import current_locale, install_server_locale
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_api.voice import VoiceSessionRegistry
 from pda_attachments import (
@@ -95,6 +97,7 @@ from pda_persistence.context_capture import (
 from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.env_config import DEFAULT_TIMEZONE
 from pda_persistence.ephemeral import EphemeralStatus
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderUnavailable
 from pda_persistence.realtime import OwnerEvent, merge_realtime_events
 from pda_persistence.retention import (
@@ -574,19 +577,19 @@ def create_app(
 
     @app.exception_handler(ChatConflict)
     async def conflict(request: Request, exc: ChatConflict) -> Response:
+        locale = current_locale(request.app)
         code = str(exc) or "idempotency_conflict"
-        message = ATTACHMENT_ERROR_MESSAGES.get(code) or (
-            "이미 사용된 요청 ID입니다."
-            if code == "idempotency_conflict"
-            else "대화 상태가 변경되어 처리할 수 없습니다."
-        )
+        if code in ATTACHMENT_ERROR_MESSAGES:
+            message = localized_attachment_message(request.app, code)
+        elif code == "idempotency_conflict":
+            message = translate_server_message("chat.idempotency_conflict", locale)
+        else:
+            message = translate_server_message("chat.conflict_state", locale)
         return error(request, 409, code, message)
 
     @app.exception_handler(AttachmentError)
     async def attachment_error(request: Request, exc: AttachmentError) -> Response:
-        message = ATTACHMENT_ERROR_MESSAGES.get(
-            exc.code, "첨부 파일을 처리할 수 없습니다."
-        )
+        message = localized_attachment_message(request.app, exc.code)
         return error(request, exc.status, exc.code, message)
 
     @app.exception_handler(FrameAnalysisError)
@@ -601,7 +604,7 @@ def create_app(
             request,
             410,
             "attachment_unavailable",
-            ATTACHMENT_ERROR_MESSAGES["attachment_unavailable"],
+            localized_attachment_message(request.app, "attachment_unavailable"),
         )
 
     @app.exception_handler(RetentionConflict)
@@ -801,7 +804,6 @@ def create_app(
                 denied=False,
             )
 
-    from pda_api.attachments import install_attachments
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.diagnostics import install_diagnostics
@@ -814,7 +816,6 @@ def create_app(
     from pda_api.operations import install_operations
     from pda_api.personality import install_personality
     from pda_api.proactive import install_proactive
-    from pda_api.server_locale import install_server_locale
     from pda_api.server_timezone import install_server_timezone
 
     install_attachments(app, owner)

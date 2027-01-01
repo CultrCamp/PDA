@@ -13,20 +13,22 @@ import { AttachmentChip } from "./ui/AttachmentChip";
 import { Button } from "./ui/primitives";
 import { CameraIcon, PaperclipIcon, ScreenShareIcon } from "./ui/icons";
 import { VoiceControls } from "./VoiceControls";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
 
 const CAPTURE_CAMERA_REASON_ID = "capture-camera-reason";
 const CAPTURE_SCREEN_REASON_ID = "capture-screen-reason";
 
-function unsupportedReasonText(reason: CaptureUnsupportedReason): string {
+function unsupportedReasonText(reason: CaptureUnsupportedReason, t: I18n["t"]): string {
   switch (reason) {
     case "insecure_context":
-      return "보안 연결(HTTPS)이 필요합니다";
+      return t("chat.capture.reason.insecureContext");
     case "user_media_unavailable":
-      return "이 브라우저에서는 카메라를 지원하지 않습니다";
+      return t("chat.capture.reason.userMediaUnavailable");
     case "display_media_unavailable":
-      return "이 브라우저에서는 화면 공유를 지원하지 않습니다";
+      return t("chat.capture.reason.displayMediaUnavailable");
     case "mobile_screen_share_unsupported":
-      return "이 기기에서는 화면 공유를 지원하지 않습니다";
+      return t("chat.capture.reason.mobileScreenShareUnsupported");
   }
 }
 
@@ -88,6 +90,7 @@ export function ChatComposer({
   voice,
   capture,
 }: ChatComposerProps) {
+  const { t } = useI18n();
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const noticeElement = notice ? (
     <p className="notice" role="alert">
@@ -131,10 +134,10 @@ export function ChatComposer({
   const screenSupport = capture.capabilities.screen;
   const cameraReason = cameraSupport.supported
     ? null
-    : unsupportedReasonText(cameraSupport.reason);
+    : unsupportedReasonText(cameraSupport.reason, t);
   const screenReason = screenSupport.supported
     ? null
-    : unsupportedReasonText(screenSupport.reason);
+    : unsupportedReasonText(screenSupport.reason, t);
   const cameraDisabled = !cameraSupport.supported || (captureBusy && activeKind !== "camera");
   const screenDisabled = !screenSupport.supported || (captureBusy && activeKind !== "screen");
   const captureDenied = capture.status === "denied";
@@ -142,28 +145,39 @@ export function ChatComposer({
 
   let captureCaption = "";
   if (captureRequesting) {
-    if (activeKind === "camera") captureCaption = "카메라 권한 요청 중";
-    else if (activeKind === "screen") captureCaption = "화면 공유 권한 요청 중";
+    if (activeKind === "camera") captureCaption = t("chat.capture.cameraRequesting");
+    else if (activeKind === "screen") captureCaption = t("chat.capture.screenRequesting");
   } else if (captureActive) {
-    if (activeKind === "camera") captureCaption = "카메라 활성";
-    else if (activeKind === "screen") captureCaption = "화면 공유 중";
+    if (activeKind === "camera") captureCaption = t("chat.capture.cameraActive");
+    else if (activeKind === "screen") captureCaption = t("chat.capture.screenActive");
   } else if (capture.status === "idle" && stoppedKind) {
-    captureCaption = stoppedKind === "camera" ? "카메라 종료됨" : "공유 종료됨";
+    captureCaption =
+      stoppedKind === "camera"
+        ? t("chat.capture.cameraStopped")
+        : t("chat.capture.screenStopped");
   } else if (capture.status === "unsupported") {
-    captureCaption = "지원하지 않음";
+    captureCaption = t("chat.capture.unsupported");
   }
 
-  const cameraLabel = cameraActive ? "중지" : cameraRequesting ? "요청 취소" : "카메라";
-  const screenLabel = screenActive ? "중지" : screenRequesting ? "요청 취소" : "화면 공유";
-  const cameraAriaLabel = cameraActive
-    ? "카메라 중지"
+  const cameraLabel = cameraActive
+    ? t("chat.capture.stop")
     : cameraRequesting
-      ? "카메라 요청 취소"
+      ? t("chat.capture.cancelRequest")
+      : t("chat.capture.camera");
+  const screenLabel = screenActive
+    ? t("chat.capture.stop")
+    : screenRequesting
+      ? t("chat.capture.cancelRequest")
+      : t("chat.capture.screen");
+  const cameraAriaLabel = cameraActive
+    ? t("chat.capture.cameraStop")
+    : cameraRequesting
+      ? t("chat.capture.cameraCancelRequest")
       : undefined;
   const screenAriaLabel = screenActive
-    ? "화면 공유 중지"
+    ? t("chat.capture.screenStop")
     : screenRequesting
-      ? "화면 공유 요청 취소"
+      ? t("chat.capture.screenCancelRequest")
       : undefined;
 
   function toggleCapture(kind: CaptureKind) {
@@ -180,13 +194,13 @@ export function ChatComposer({
       {noticeElement}
       <form onSubmit={onSubmit}>
         <label htmlFor="draft" className="sr-only">
-          메시지
+          {t("chat.composer.messageLabel")}
         </label>
         <textarea
           id="draft"
           rows={1}
           maxLength={4000}
-          placeholder="메시지를 입력하세요..."
+          placeholder={t("chat.composer.placeholder")}
           value={draft}
           onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={(event) => {
@@ -202,7 +216,7 @@ export function ChatComposer({
           disabled={!conversation || busy}
         />
         {attachments.items.length > 0 && (
-          <ul className="attachment-list" aria-label="첨부 파일">
+          <ul className="attachment-list" aria-label={t("chat.composer.attachmentsLabel")}>
             {attachments.items.map((item) => (
               <AttachmentChip
                 key={item.id}
@@ -220,7 +234,7 @@ export function ChatComposer({
             aria-live="polite"
           >
             <span className="composer-mic-caption">
-              {chatMode === "sfw" ? "SFW · 음성 비활성" : micCaption}
+              {chatMode === "sfw" ? t("chat.composer.sfwCaption") : micCaption}
             </span>
             {captureCaption && (
               <>
@@ -234,7 +248,7 @@ export function ChatComposer({
               <>
                 <span aria-hidden="true"> · </span>
                 <span className="composer-capture-alert" role="alert">
-                  권한 거부됨
+                  {t("chat.capture.denied")}
                 </span>
               </>
             )}
@@ -259,7 +273,7 @@ export function ChatComposer({
               disabled={attachmentPickerDisabled}
               onClick={() => attachmentInputRef.current?.click()}
             >
-              첨부
+              {t("chat.composer.attach")}
             </Button>
             <Button
               variant="ghost"
@@ -296,7 +310,7 @@ export function ChatComposer({
                     capture.onMaskSensitiveAreasChange(event.target.checked)
                   }
                 />
-                민감영역 가림
+                {t("chat.composer.maskSensitiveAreas")}
               </label>
             )}
             {cameraReason && (
@@ -319,7 +333,7 @@ export function ChatComposer({
             />
             {attachments.attaching && (
               <span className="attachment-meta" role="status">
-                첨부 확인 중
+                {t("chat.composer.attaching")}
               </span>
             )}
             <Button
@@ -330,7 +344,7 @@ export function ChatComposer({
               aria-busy={busy}
               icon={busy ? <span className="spinner" aria-hidden="true" /> : undefined}
             >
-              전송
+              {t("chat.composer.send")}
             </Button>
           </div>
         </div>

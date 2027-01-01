@@ -3,7 +3,7 @@
 
 import { normalizeTimezoneCandidate } from "./timezoneOptions.ts";
 import { formatIsoDateInZone, utcOffsetLabel } from "./serverTimezoneFormat.ts";
-import { t } from "./i18n/store.ts";
+import { getLocale, t } from "./i18n/store.ts";
 
 export type HistoryDatePreset = "all" | "7d" | "30d" | "custom";
 
@@ -20,33 +20,49 @@ function parseIsoDateParts(value: string): IsoDateParts | null {
 }
 
 export function unconfirmedDateGroupLabel(status: string): string {
-  return status === "error" ? "날짜 확인 불가" : "날짜 확인 중";
+  return status === "error" ? t("date.unconfirmedError") : t("date.unconfirmedLoading");
+}
+
+function formatCalendarDate(parts: IsoDateParts): string {
+  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  try {
+    return new Intl.DateTimeFormat(getLocale(), {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(date);
+  } catch {
+    const month = String(parts.month).padStart(2, "0");
+    const day = String(parts.day).padStart(2, "0");
+    return `${parts.year}-${month}-${day}`;
+  }
 }
 
 export function dateGroupLabel(
   iso: string | null | undefined,
   timeZone: string | null | undefined,
   now: Date = new Date(),
-  unconfirmedTimezoneLabel: string = "날짜 없음",
+  unconfirmedTimezoneLabel: string = t("date.none"),
 ): string {
-  if (!iso) return "날짜 없음";
-  if (Number.isNaN(now.getTime())) return "날짜 없음";
-  if (Number.isNaN(Date.parse(iso))) return "날짜 없음";
+  if (!iso) return t("date.none");
+  if (Number.isNaN(now.getTime())) return t("date.none");
+  if (Number.isNaN(Date.parse(iso))) return t("date.none");
   if (!normalizeTimezoneCandidate(timeZone)) return unconfirmedTimezoneLabel;
   const itemDate = formatIsoDateInZone(iso, timeZone);
   const todayDate = formatIsoDateInZone(now.toISOString(), timeZone);
-  if (!itemDate || !todayDate) return "날짜 없음";
+  if (!itemDate || !todayDate) return t("date.none");
   const item = parseIsoDateParts(itemDate);
   const today = parseIsoDateParts(todayDate);
-  if (!item || !today) return "날짜 없음";
+  if (!item || !today) return t("date.none");
   const diff = Math.round(
     (Date.UTC(today.year, today.month - 1, today.day) -
       Date.UTC(item.year, item.month - 1, item.day)) /
       86400000,
   );
-  if (diff === 0) return "오늘";
-  if (diff === 1) return "어제";
-  return `${item.year}년 ${item.month}월 ${item.day}일`;
+  if (diff === 0) return t("date.today");
+  if (diff === 1) return t("date.yesterday");
+  return formatCalendarDate(item);
 }
 
 export function serverTimezoneLabel(
@@ -56,7 +72,9 @@ export function serverTimezoneLabel(
   const normalized = normalizeTimezoneCandidate(timeZone);
   if (!normalized) return t("server.timezone.unavailable");
   const offset = utcOffsetLabel(normalized, instant);
-  return offset ? `${normalized} (${offset}) 기준` : `${normalized} 기준`;
+  return offset
+    ? t("date.timezoneWithOffset", { timezone: normalized, offset })
+    : t("date.timezone", { timezone: normalized });
 }
 
 export function groupByDate<T>(
@@ -64,7 +82,7 @@ export function groupByDate<T>(
   dateOf: (item: T) => string | null | undefined,
   timeZone: string | null | undefined,
   now: Date = new Date(),
-  unconfirmedTimezoneLabel: string = "날짜 없음",
+  unconfirmedTimezoneLabel: string = t("date.none"),
 ): Array<[string, T[]]> {
   const groups = new Map<string, T[]>();
   for (const item of items) {

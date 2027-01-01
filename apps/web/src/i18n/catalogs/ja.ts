@@ -1,4 +1,6 @@
 import { shellCatalogs } from "./domains/shell.ts";
+import { chatCatalogs } from "./domains/chat.ts";
+import { historyCatalogs } from "./domains/history.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const ja: Record<MessageKey, string> = {
@@ -137,4 +139,6 @@ export const ja: Record<MessageKey, string> = {
   "auth.passkey.unsupported": "このブラウザーでは Passkey を使用できません。対応ブラウザーまたは復旧コードをご利用ください。",
   "auth.passkey.cancelled": "Passkey 認証がキャンセルされました。",
   ...shellCatalogs.ja,
+  ...chatCatalogs.ja,
+  ...historyCatalogs.ja,
 };

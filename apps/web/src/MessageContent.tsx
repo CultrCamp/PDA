@@ -2,6 +2,7 @@ import type { MessagePart, TextPart } from "./chat";
 import { MathText } from "./MathRenderer";
 import { WidgetFrame } from "./WidgetFrame";
 import { widgetParts } from "./widgets";
+import { useI18n } from "./i18n/store.ts";
 
 export interface MessageContentProps {
   readonly text: string;
@@ -49,10 +50,11 @@ export function WidgetScreen({
 }: {
   readonly parts: readonly MessagePart[] | undefined;
 }) {
+  const { t } = useI18n();
   const widgets = widgetParts(parts);
   if (widgets.length === 0) return null;
   return (
-    <section className="widget-screen" aria-label="위젯 레일">
+    <section className="widget-screen" aria-label={t("widget.rail")}>
       {widgets.map((part, index) => (
         <WidgetFrame key={`widget-${index}`} part={part} />
       ))}

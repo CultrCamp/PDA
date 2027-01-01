@@ -98,6 +98,167 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "auth_disabled_warning": (
             "앱 인증이 꺼져 있습니다. 외부 보호 계층이 필요합니다."
         ),
+        "attachment.consent_required": "첨부 파일 분석과 전송에 대한 동의가 필요합니다.",
+        "attachment.empty_file": "빈 파일은 첨부할 수 없습니다.",
+        "attachment.too_large": "첨부 파일이 크기 제한을 초과했습니다.",
+        "attachment.unsupported_type": "지원하지 않는 첨부 형식입니다.",
+        "attachment.type_mismatch": (
+            "파일 확장자, MIME 형식과 실제 내용이 일치하지 않습니다."
+        ),
+        "attachment.invalid_filename": "첨부 파일 이름을 확인해 주세요.",
+        "attachment.active_content": (
+            "매크로, 스크립트, 실행 가능한 콘텐츠가 포함된 파일은 첨부할 수 없습니다."
+        ),
+        "attachment.archive_unsafe": "압축 해제 경로나 심볼릭 링크가 안전하지 않습니다.",
+        "attachment.archive_bomb": "압축 해제 크기가 허용 범위를 초과했습니다.",
+        "attachment.encrypted_file": "암호화된 파일은 분석할 수 없습니다.",
+        "attachment.parse_failed": "첨부 파일을 분석하지 못했습니다.",
+        "attachment.parse_timeout": "첨부 파일 분석 시간이 제한을 초과했습니다.",
+        "attachment.attachment_limit": (
+            "한 메시지에 첨부할 수 있는 파일 수를 초과했습니다."
+        ),
+        "attachment.attachment_unavailable": (
+            "사용할 수 없거나 만료된 첨부 파일입니다."
+        ),
+        "attachment.attachment_not_found": "첨부 파일을 찾을 수 없습니다.",
+        "tool.immutable_deny": (
+            "서버 변경, 이메일 삭제·이동, 결제, 셸, Docker 소켓 도구는 "
+            "정책상 항상 거부됩니다."
+        ),
+        "tool.mail_account_access_denied": (
+            "이 메일 계정의 R/W 설정에서 허용되지 않은 작업입니다. "
+            "계정 설정을 확인해 주세요."
+        ),
+        "tool.mail_policy_read_not_allowed": (
+            "이 메일 계정은 읽기가 꺼져 있어 조회·검색·읽음 처리를 할 수 없습니다."
+        ),
+        "tool.mail_policy_write_not_allowed": (
+            "이 메일 계정은 쓰기가 꺼져 있어 발송할 수 없습니다."
+        ),
+        "tool.mail_account_disabled": "비활성화된 메일 계정입니다.",
+        "tool.mail_account_mode_not_supported": (
+            "계정 모드에서 지원하지 않는 작업입니다."
+        ),
+        "tool.mail_recipient_not_allowed": (
+            "수신자가 메일 화이트리스트에 없어 발송할 수 없습니다. "
+            "화이트리스트를 확인해 주세요."
+        ),
+        "tool.mail_allowlist_empty": (
+            "수신자 화이트리스트가 비어 있어 발송할 수 없습니다. "
+            "화이트리스트를 먼저 설정해 주세요."
+        ),
+        "tool.tool_disabled": (
+            "비활성화된 도구입니다. 도구를 활성화한 뒤 다시 시도해 주세요."
+        ),
+        "tool.tool_scope_denied": (
+            "현재 역할로는 이 도구를 사용할 수 없습니다. 서버 도구 범위를 확인해 주세요."
+        ),
+        "tool.resource_scope_denied": (
+            "허용된 리소스 범위를 벗어난 요청입니다. 대상 리소스 범위를 확인해 주세요."
+        ),
+        "tool.mail_read_state_not_verified": (
+            "이메일 조회·읽음 처리는 MCP 도구만 허용됩니다."
+        ),
+        "tool.tool_arguments_changed": (
+            "요청된 인수 또는 리소스가 호출 생성 시점과 다릅니다. "
+            "새 호출을 생성해 주세요."
+        ),
+        "tool.tool_call_expired": (
+            "호출 유효 시간이 지났습니다. 새 호출을 생성해 주세요."
+        ),
+        "tool.tool_call_already_claimed": (
+            "이미 실행되었거나 실행 중인 호출입니다. 중복 실행하지 않습니다."
+        ),
+        "tool.idempotency_conflict": (
+            "같은 Idempotency-Key로 다른 요청이 접수되었습니다. "
+            "요청 인수를 확인해 주세요."
+        ),
+        "tool.legacy_approval_record_obsolete": (
+            "과거 승인 대기 호출은 더 이상 실행할 수 없습니다. 새 호출을 생성해 주세요."
+        ),
+        "tool.policy_changed": "도구 정책이 변경되었습니다. 새 호출을 생성해 주세요.",
+        "tool.tool_definition_changed": (
+            "도구 정의가 변경되었습니다. 새 호출을 생성해 주세요."
+        ),
+        "tool.integration_changed": (
+            "MCP 통합 설정이 변경되었습니다. 새 호출을 생성해 주세요."
+        ),
+        "tool.integration_unavailable": (
+            "MCP 통합 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "tool.tool_unavailable": (
+            "도구를 지금 실행할 수 없습니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "tool.transport_unavailable": (
+            "MCP 전송 연결을 사용할 수 없습니다. 통합 상태를 확인해 주세요."
+        ),
+        "tool.cwd_not_allowed": (
+            "허용되지 않은 작업 디렉터리입니다. MCP 작업 디렉터리 설정을 확인해 주세요."
+        ),
+        "tool.command_not_allowed": (
+            "허용되지 않은 MCP 명령입니다. 명령 허용 목록을 확인해 주세요."
+        ),
+        "tool.invalid_arguments": (
+            "도구 인수 형식이 올바르지 않습니다. 인수 스키마를 확인해 주세요."
+        ),
+        "tool.tool_schema_invalid": (
+            "MCP 도구 스키마가 올바르지 않아 사용할 수 없습니다."
+        ),
+        "tool.tool_output_invalid": (
+            "도구 출력이 MCP outputSchema와 맞지 않아 결과를 사용할 수 없습니다. "
+            "자동으로 다시 실행하지 않습니다."
+        ),
+        "tool.tool_input_required": (
+            "도구가 추가 입력을 요구해 자동으로 실행하지 않았습니다. "
+            "새 호출을 만들어 입력을 제공해 주세요."
+        ),
+        "tool.unknown_tool": "등록되지 않은 도구입니다. 도구 ID를 확인해 주세요.",
+        "tool.tool_storage_unavailable": (
+            "도구 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "tool.tool_call_missing": "요청한 도구 호출을 찾을 수 없습니다.",
+        "tool.principal_changed": (
+            "인증 상태가 변경되었습니다. 다시 인증한 뒤 시도해 주세요."
+        ),
+        "tool.policy_missing": "이 도구 효과에 대한 정책이 없습니다.",
+        "tool.tool_call_state_conflict": (
+            "도구 호출 상태가 실행 완료 처리와 충돌합니다."
+        ),
+        "tool.tool_timeout": (
+            "도구 실행 시간이 초과되었습니다. "
+            "결과가 불명확하므로 자동으로 다시 실행하지 않습니다."
+        ),
+        "tool.tool_adapter_failed": (
+            "도구 연동에서 오류가 발생했습니다. "
+            "결과가 불명확하므로 자동으로 다시 실행하지 않습니다."
+        ),
+        "tool.permission_filter_denied": (
+            "권한 필터가 이 사용자 등록 MCP 도구 호출을 허용하지 않았습니다. "
+            "요청 내용과 권한 범위를 확인해 주세요."
+        ),
+        "tool.permission_filter_invalid": (
+            "권한 필터의 판정 형식이 올바르지 않아 사용자 등록 MCP 도구 호출을 "
+            "진행하지 않았습니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "tool.permission_filter_unavailable": (
+            "권한 필터를 실행할 수 없어 사용자 등록 MCP 도구 호출을 진행하지 "
+            "않았습니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "tool.tool_outcome_unknown": (
+            "이전 도구 실행 결과가 불명확합니다. 자동으로 다시 실행하지 않습니다."
+        ),
+        "tool.malformed_tool_call": (
+            "모델이 형식이 잘못되거나 잘린 도구 호출을 반환했습니다."
+        ),
+        "tool.model_step_limit_exceeded": (
+            "도구 호출 단계가 허용 한도를 초과했습니다."
+        ),
+        "tool.tool_call_limit_exceeded": (
+            "도구 호출 횟수가 허용 한도를 초과했습니다."
+        ),
+        "tool.fallback": "도구 정책 또는 실행 상태를 확인해 주세요.",
+        "chat.conflict_state": "대화 상태가 변경되어 처리할 수 없습니다.",
+        "chat.idempotency_conflict": "이미 사용된 요청 ID입니다.",
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -188,6 +349,183 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "auth_disabled_warning": (
             "アプリ認証が無効になっています。外部の保護レイヤーが必要です。"
         ),
+        "attachment.consent_required": "添付ファイルの分析と送信への同意が必要です。",
+        "attachment.empty_file": "空のファイルは添付できません。",
+        "attachment.too_large": "添付ファイルがサイズ制限を超えました。",
+        "attachment.unsupported_type": "サポートされていない添付形式です。",
+        "attachment.type_mismatch": (
+            "ファイル拡張子、MIME タイプと実際の内容が一致しません。"
+        ),
+        "attachment.invalid_filename": "添付ファイル名を確認してください。",
+        "attachment.active_content": (
+            "マクロ、スクリプト、実行可能なコンテンツを含むファイルは添付できません。"
+        ),
+        "attachment.archive_unsafe": (
+            "展開パスまたはシンボリックリンクが安全ではありません。"
+        ),
+        "attachment.archive_bomb": "展開後のサイズが許容範囲を超えました。",
+        "attachment.encrypted_file": "暗号化されたファイルは分析できません。",
+        "attachment.parse_failed": "添付ファイルを分析できませんでした。",
+        "attachment.parse_timeout": (
+            "添付ファイルの分析時間が制限を超えました。"
+        ),
+        "attachment.attachment_limit": (
+            "1 つのメッセージに添付できるファイル数を超えました。"
+        ),
+        "attachment.attachment_unavailable": (
+            "使用できないか期限切れの添付ファイルです。"
+        ),
+        "attachment.attachment_not_found": "添付ファイルが見つかりません。",
+        "tool.immutable_deny": (
+            "サーバー変更、メールの削除・移動、決済、シェル、Docker ソケット"
+            "ツールはポリシー上常に拒否されます。"
+        ),
+        "tool.mail_account_access_denied": (
+            "このメールアカウントの R/W 設定で許可されていない操作です。"
+            "アカウント設定を確認してください。"
+        ),
+        "tool.mail_policy_read_not_allowed": (
+            "このメールアカウントは読み取りが無効なため、"
+            "閲覧・検索・既読処理ができません。"
+        ),
+        "tool.mail_policy_write_not_allowed": (
+            "このメールアカウントは書き込みが無効なため送信できません。"
+        ),
+        "tool.mail_account_disabled": "無効化されたメールアカウントです。",
+        "tool.mail_account_mode_not_supported": (
+            "アカウントモードではサポートされていない操作です。"
+        ),
+        "tool.mail_recipient_not_allowed": (
+            "受信者がメールのホワイトリストにないため送信できません。"
+            "ホワイトリストを確認してください。"
+        ),
+        "tool.mail_allowlist_empty": (
+            "受信者のホワイトリストが空のため送信できません。"
+            "先にホワイトリストを設定してください。"
+        ),
+        "tool.tool_disabled": (
+            "無効化されたツールです。ツールを有効にしてから再試行してください。"
+        ),
+        "tool.tool_scope_denied": (
+            "現在の役割ではこのツールを使用できません。"
+            "サーバーのツール範囲を確認してください。"
+        ),
+        "tool.resource_scope_denied": (
+            "許可されたリソース範囲を超えたリクエストです。"
+            "対象リソースの範囲を確認してください。"
+        ),
+        "tool.mail_read_state_not_verified": (
+            "メールの閲覧・既読処理は MCP ツールのみ許可されます。"
+        ),
+        "tool.tool_arguments_changed": (
+            "要求された引数またはリソースが呼び出し作成時点と異なります。"
+            "新しい呼び出しを作成してください。"
+        ),
+        "tool.tool_call_expired": (
+            "呼び出しの有効期限が切れました。新しい呼び出しを作成してください。"
+        ),
+        "tool.tool_call_already_claimed": (
+            "すでに実行済みまたは実行中の呼び出しです。重複実行しません。"
+        ),
+        "tool.idempotency_conflict": (
+            "同じ Idempotency-Key で別のリクエストが受け付けられました。"
+            "リクエストの引数を確認してください。"
+        ),
+        "tool.legacy_approval_record_obsolete": (
+            "過去の承認待ち呼び出しは実行できません。"
+            "新しい呼び出しを作成してください。"
+        ),
+        "tool.policy_changed": (
+            "ツールポリシーが変更されました。新しい呼び出しを作成してください。"
+        ),
+        "tool.tool_definition_changed": (
+            "ツール定義が変更されました。新しい呼び出しを作成してください。"
+        ),
+        "tool.integration_changed": (
+            "MCP 統合設定が変更されました。新しい呼び出しを作成してください。"
+        ),
+        "tool.integration_unavailable": (
+            "MCP 統合ストレージに接続できません。しばらくしてから再試行してください。"
+        ),
+        "tool.tool_unavailable": (
+            "現在このツールを実行できません。しばらくしてから再試行してください。"
+        ),
+        "tool.transport_unavailable": (
+            "MCP 転送接続を使用できません。統合の状態を確認してください。"
+        ),
+        "tool.cwd_not_allowed": (
+            "許可されていない作業ディレクトリです。"
+            "MCP の作業ディレクトリ設定を確認してください。"
+        ),
+        "tool.command_not_allowed": (
+            "許可されていない MCP コマンドです。"
+            "コマンドの許可リストを確認してください。"
+        ),
+        "tool.invalid_arguments": (
+            "ツール引数の形式が正しくありません。引数スキーマを確認してください。"
+        ),
+        "tool.tool_schema_invalid": (
+            "MCP ツールスキーマが正しくないため使用できません。"
+        ),
+        "tool.tool_output_invalid": (
+            "ツール出力が MCP outputSchema と一致しないため結果を使用できません。"
+            "自動的には再実行しません。"
+        ),
+        "tool.tool_input_required": (
+            "ツールが追加の入力を要求したため自動実行しませんでした。"
+            "新しい呼び出しを作成して入力を提供してください。"
+        ),
+        "tool.unknown_tool": (
+            "登録されていないツールです。ツール ID を確認してください。"
+        ),
+        "tool.tool_storage_unavailable": (
+            "ツールストレージに接続できません。しばらくしてから再試行してください。"
+        ),
+        "tool.tool_call_missing": "要求されたツール呼び出しが見つかりません。",
+        "tool.principal_changed": (
+            "認証状態が変更されました。再度認証してから試してください。"
+        ),
+        "tool.policy_missing": "このツール効果に対するポリシーがありません。",
+        "tool.tool_call_state_conflict": (
+            "ツール呼び出しの状態が実行完了処理と競合します。"
+        ),
+        "tool.tool_timeout": (
+            "ツールの実行時間が超過しました。"
+            "結果が不明確なため自動的には再実行しません。"
+        ),
+        "tool.tool_adapter_failed": (
+            "ツール連携でエラーが発生しました。"
+            "結果が不明確なため自動的には再実行しません。"
+        ),
+        "tool.permission_filter_denied": (
+            "権限フィルターがこのユーザー登録 MCP ツール呼び出しを許可しませんでした。"
+            "リクエスト内容と権限範囲を確認してください。"
+        ),
+        "tool.permission_filter_invalid": (
+            "権限フィルターの判定形式が正しくないため、"
+            "ユーザー登録 MCP ツール呼び出しを進めませんでした。"
+            "しばらくしてから再試行してください。"
+        ),
+        "tool.permission_filter_unavailable": (
+            "権限フィルターを実行できないため、"
+            "ユーザー登録 MCP ツール呼び出しを進めませんでした。"
+            "しばらくしてから再試行してください。"
+        ),
+        "tool.tool_outcome_unknown": (
+            "前回のツール実行結果が不明確です。自動的には再実行しません。"
+        ),
+        "tool.malformed_tool_call": (
+            "モデルが形式の誤った、または途中で切れたツール呼び出しを返しました。"
+        ),
+        "tool.model_step_limit_exceeded": (
+            "ツール呼び出しのステップが許容上限を超えました。"
+        ),
+        "tool.tool_call_limit_exceeded": (
+            "ツール呼び出し回数が許容上限を超えました。"
+        ),
+        "tool.fallback": "ツールポリシーまたは実行状態を確認してください。",
+        "chat.conflict_state": "会話の状態が変更されたため処理できません。",
+        "chat.idempotency_conflict": "すでに使用されたリクエスト ID です。",
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -258,6 +596,132 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "auth_storage_unavailable": "无法使用认证存储。",
         "auth_generic_error": "无法处理请求。",
         "auth_disabled_warning": "应用认证已关闭。需要外部保护层。",
+        "attachment.consent_required": "需要同意附件的分析与发送。",
+        "attachment.empty_file": "无法附加空文件。",
+        "attachment.too_large": "附件超出了大小限制。",
+        "attachment.unsupported_type": "不支持的附件格式。",
+        "attachment.type_mismatch": "文件扩展名、MIME 类型与实际内容不一致。",
+        "attachment.invalid_filename": "请确认附件文件名。",
+        "attachment.active_content": "无法附加包含宏、脚本或可执行内容的文件。",
+        "attachment.archive_unsafe": "解压路径或符号链接不安全。",
+        "attachment.archive_bomb": "解压后的大小超出了允许范围。",
+        "attachment.encrypted_file": "无法分析加密的文件。",
+        "attachment.parse_failed": "无法分析附件。",
+        "attachment.parse_timeout": "附件分析时间超出了限制。",
+        "attachment.attachment_limit": "超出了一条消息可附加的文件数量。",
+        "attachment.attachment_unavailable": "附件不可用或已过期。",
+        "attachment.attachment_not_found": "找不到附件。",
+        "tool.immutable_deny": (
+            "服务器变更、邮件删除与移动、支付、Shell 和 Docker 套接字工具"
+            "按策略始终被拒绝。"
+        ),
+        "tool.mail_account_access_denied": (
+            "此邮件账户的 R/W 设置不允许该操作。请确认账户设置。"
+        ),
+        "tool.mail_policy_read_not_allowed": (
+            "此邮件账户已关闭读取，无法进行查看、搜索和标记已读。"
+        ),
+        "tool.mail_policy_write_not_allowed": (
+            "此邮件账户已关闭写入，无法发送。"
+        ),
+        "tool.mail_account_disabled": "该邮件账户已停用。",
+        "tool.mail_account_mode_not_supported": "账户模式不支持该操作。",
+        "tool.mail_recipient_not_allowed": (
+            "收件人不在邮件白名单中，无法发送。请确认白名单。"
+        ),
+        "tool.mail_allowlist_empty": (
+            "收件人白名单为空，无法发送。请先设置白名单。"
+        ),
+        "tool.tool_disabled": "该工具已停用。请启用工具后重试。",
+        "tool.tool_scope_denied": (
+            "当前角色无法使用此工具。请确认服务器工具范围。"
+        ),
+        "tool.resource_scope_denied": (
+            "请求超出了允许的资源范围。请确认目标资源范围。"
+        ),
+        "tool.mail_read_state_not_verified": (
+            "邮件查看与标记已读仅允许通过 MCP 工具执行。"
+        ),
+        "tool.tool_arguments_changed": (
+            "请求的参数或资源与创建调用时不同。请创建新的调用。"
+        ),
+        "tool.tool_call_expired": "调用已过期。请创建新的调用。",
+        "tool.tool_call_already_claimed": (
+            "该调用已执行或正在执行。不会重复执行。"
+        ),
+        "tool.idempotency_conflict": (
+            "使用相同 Idempotency-Key 接收了不同的请求。请确认请求参数。"
+        ),
+        "tool.legacy_approval_record_obsolete": (
+            "旧的等待批准调用已无法执行。请创建新的调用。"
+        ),
+        "tool.policy_changed": "工具策略已更改。请创建新的调用。",
+        "tool.tool_definition_changed": "工具定义已更改。请创建新的调用。",
+        "tool.integration_changed": "MCP 集成设置已更改。请创建新的调用。",
+        "tool.integration_unavailable": (
+            "无法连接到 MCP 集成存储。请稍后重试。"
+        ),
+        "tool.tool_unavailable": "当前无法执行该工具。请稍后重试。",
+        "tool.transport_unavailable": (
+            "无法使用 MCP 传输连接。请确认集成状态。"
+        ),
+        "tool.cwd_not_allowed": (
+            "不允许使用该工作目录。请确认 MCP 工作目录设置。"
+        ),
+        "tool.command_not_allowed": (
+            "不允许使用该 MCP 命令。请确认命令允许列表。"
+        ),
+        "tool.invalid_arguments": (
+            "工具参数格式不正确。请确认参数架构。"
+        ),
+        "tool.tool_schema_invalid": (
+            "MCP 工具架构不正确，无法使用。"
+        ),
+        "tool.tool_output_invalid": (
+            "工具输出与 MCP outputSchema 不匹配，无法使用结果。"
+            "不会自动重新执行。"
+        ),
+        "tool.tool_input_required": (
+            "工具要求额外输入，因此未自动执行。"
+            "请创建新的调用并提供输入。"
+        ),
+        "tool.unknown_tool": "未注册的工具。请确认工具 ID。",
+        "tool.tool_storage_unavailable": (
+            "无法连接到工具存储。请稍后重试。"
+        ),
+        "tool.tool_call_missing": "找不到请求的工具调用。",
+        "tool.principal_changed": "认证状态已更改。请重新认证后再试。",
+        "tool.policy_missing": "没有针对此工具效果的政策。",
+        "tool.tool_call_state_conflict": "工具调用状态与执行完成处理冲突。",
+        "tool.tool_timeout": (
+            "工具执行超时。由于结果不明确，不会自动重新执行。"
+        ),
+        "tool.tool_adapter_failed": (
+            "工具集成发生错误。由于结果不明确，不会自动重新执行。"
+        ),
+        "tool.permission_filter_denied": (
+            "权限过滤器不允许此次用户注册的 MCP 工具调用。"
+            "请确认请求内容和权限范围。"
+        ),
+        "tool.permission_filter_invalid": (
+            "权限过滤器的判定格式不正确，因此未继续用户注册的 MCP 工具调用。"
+            "请稍后重试。"
+        ),
+        "tool.permission_filter_unavailable": (
+            "无法执行权限过滤器，因此未继续用户注册的 MCP 工具调用。"
+            "请稍后重试。"
+        ),
+        "tool.tool_outcome_unknown": (
+            "之前的工具执行结果不明确。不会自动重新执行。"
+        ),
+        "tool.malformed_tool_call": (
+            "模型返回了格式错误或被截断的工具调用。"
+        ),
+        "tool.model_step_limit_exceeded": "工具调用步骤超出了允许上限。",
+        "tool.tool_call_limit_exceeded": "工具调用次数超出了允许上限。",
+        "tool.fallback": "请确认工具策略或执行状态。",
+        "chat.conflict_state": "对话状态已更改，无法处理。",
+        "chat.idempotency_conflict": "该请求 ID 已被使用。",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -328,6 +792,132 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "auth_storage_unavailable": "無法使用驗證儲存庫。",
         "auth_generic_error": "無法處理請求。",
         "auth_disabled_warning": "應用程式驗證已關閉。需要外部保護層。",
+        "attachment.consent_required": "需要同意附件的分析與傳送。",
+        "attachment.empty_file": "無法附加空檔案。",
+        "attachment.too_large": "附件超出了大小限制。",
+        "attachment.unsupported_type": "不支援的附件格式。",
+        "attachment.type_mismatch": "檔案副檔名、MIME 類型與實際內容不一致。",
+        "attachment.invalid_filename": "請確認附件檔名。",
+        "attachment.active_content": "無法附加包含巨集、指令碼或可執行內容的檔案。",
+        "attachment.archive_unsafe": "解壓縮路徑或符號連結不安全。",
+        "attachment.archive_bomb": "解壓縮後的大小超出了允許範圍。",
+        "attachment.encrypted_file": "無法分析加密的檔案。",
+        "attachment.parse_failed": "無法分析附件。",
+        "attachment.parse_timeout": "附件分析時間超出了限制。",
+        "attachment.attachment_limit": "超出了一則訊息可附加的檔案數量。",
+        "attachment.attachment_unavailable": "附件無法使用或已過期。",
+        "attachment.attachment_not_found": "找不到附件。",
+        "tool.immutable_deny": (
+            "伺服器變更、郵件刪除與移動、付款、Shell 與 Docker 通訊端工具"
+            "依政策一律被拒絕。"
+        ),
+        "tool.mail_account_access_denied": (
+            "此郵件帳戶的 R/W 設定不允許該操作。請確認帳戶設定。"
+        ),
+        "tool.mail_policy_read_not_allowed": (
+            "此郵件帳戶已關閉讀取，無法進行檢視、搜尋與標記已讀。"
+        ),
+        "tool.mail_policy_write_not_allowed": (
+            "此郵件帳戶已關閉寫入，無法傳送。"
+        ),
+        "tool.mail_account_disabled": "該郵件帳戶已停用。",
+        "tool.mail_account_mode_not_supported": "帳戶模式不支援該操作。",
+        "tool.mail_recipient_not_allowed": (
+            "收件人不在郵件白名單中，無法傳送。請確認白名單。"
+        ),
+        "tool.mail_allowlist_empty": (
+            "收件人白名單為空，無法傳送。請先設定白名單。"
+        ),
+        "tool.tool_disabled": "該工具已停用。請啟用工具後重試。",
+        "tool.tool_scope_denied": (
+            "目前角色無法使用此工具。請確認伺服器工具範圍。"
+        ),
+        "tool.resource_scope_denied": (
+            "請求超出了允許的資源範圍。請確認目標資源範圍。"
+        ),
+        "tool.mail_read_state_not_verified": (
+            "郵件檢視與標記已讀僅允許透過 MCP 工具執行。"
+        ),
+        "tool.tool_arguments_changed": (
+            "請求的參數或資源與建立呼叫時不同。請建立新的呼叫。"
+        ),
+        "tool.tool_call_expired": "呼叫已過期。請建立新的呼叫。",
+        "tool.tool_call_already_claimed": (
+            "該呼叫已執行或正在執行。不會重複執行。"
+        ),
+        "tool.idempotency_conflict": (
+            "使用相同 Idempotency-Key 接收了不同的請求。請確認請求參數。"
+        ),
+        "tool.legacy_approval_record_obsolete": (
+            "舊的等待核准呼叫已無法執行。請建立新的呼叫。"
+        ),
+        "tool.policy_changed": "工具政策已變更。請建立新的呼叫。",
+        "tool.tool_definition_changed": "工具定義已變更。請建立新的呼叫。",
+        "tool.integration_changed": "MCP 整合設定已變更。請建立新的呼叫。",
+        "tool.integration_unavailable": (
+            "無法連線到 MCP 整合儲存庫。請稍後重試。"
+        ),
+        "tool.tool_unavailable": "目前無法執行該工具。請稍後重試。",
+        "tool.transport_unavailable": (
+            "無法使用 MCP 傳輸連線。請確認整合狀態。"
+        ),
+        "tool.cwd_not_allowed": (
+            "不允許使用該工作目錄。請確認 MCP 工作目錄設定。"
+        ),
+        "tool.command_not_allowed": (
+            "不允許使用該 MCP 命令。請確認命令允許清單。"
+        ),
+        "tool.invalid_arguments": (
+            "工具參數格式不正確。請確認參數結構。"
+        ),
+        "tool.tool_schema_invalid": (
+            "MCP 工具結構不正確，無法使用。"
+        ),
+        "tool.tool_output_invalid": (
+            "工具輸出與 MCP outputSchema 不符，無法使用結果。"
+            "不會自動重新執行。"
+        ),
+        "tool.tool_input_required": (
+            "工具要求額外輸入，因此未自動執行。"
+            "請建立新的呼叫並提供輸入。"
+        ),
+        "tool.unknown_tool": "未註冊的工具。請確認工具 ID。",
+        "tool.tool_storage_unavailable": (
+            "無法連線到工具儲存庫。請稍後重試。"
+        ),
+        "tool.tool_call_missing": "找不到請求的工具呼叫。",
+        "tool.principal_changed": "驗證狀態已變更。請重新驗證後再試。",
+        "tool.policy_missing": "沒有針對此工具效果的政策。",
+        "tool.tool_call_state_conflict": "工具呼叫狀態與執行完成處理衝突。",
+        "tool.tool_timeout": (
+            "工具執行逾時。由於結果不明確，不會自動重新執行。"
+        ),
+        "tool.tool_adapter_failed": (
+            "工具整合發生錯誤。由於結果不明確，不會自動重新執行。"
+        ),
+        "tool.permission_filter_denied": (
+            "權限篩選器不允許此次使用者註冊的 MCP 工具呼叫。"
+            "請確認請求內容與權限範圍。"
+        ),
+        "tool.permission_filter_invalid": (
+            "權限篩選器的判定格式不正確，因此未繼續使用者註冊的 MCP 工具呼叫。"
+            "請稍後重試。"
+        ),
+        "tool.permission_filter_unavailable": (
+            "無法執行權限篩選器，因此未繼續使用者註冊的 MCP 工具呼叫。"
+            "請稍後重試。"
+        ),
+        "tool.tool_outcome_unknown": (
+            "之前的工具執行結果不明確。不會自動重新執行。"
+        ),
+        "tool.malformed_tool_call": (
+            "模型傳回了格式錯誤或被截斷的工具呼叫。"
+        ),
+        "tool.model_step_limit_exceeded": "工具呼叫步驟超出了允許上限。",
+        "tool.tool_call_limit_exceeded": "工具呼叫次數超出了允許上限。",
+        "tool.fallback": "請確認工具政策或執行狀態。",
+        "chat.conflict_state": "對話狀態已變更，無法處理。",
+        "chat.idempotency_conflict": "該請求 ID 已被使用。",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -421,6 +1011,188 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "Application authentication is disabled. "
             "An external protection layer is required."
         ),
+        "attachment.consent_required": (
+            "Consent is required to analyze and send attachments."
+        ),
+        "attachment.empty_file": "Empty files cannot be attached.",
+        "attachment.too_large": "The attachment exceeds the size limit.",
+        "attachment.unsupported_type": "This attachment format is not supported.",
+        "attachment.type_mismatch": (
+            "The file extension, MIME type and actual content do not match."
+        ),
+        "attachment.invalid_filename": "Check the attachment filename.",
+        "attachment.active_content": (
+            "Files containing macros, scripts or executable content "
+            "cannot be attached."
+        ),
+        "attachment.archive_unsafe": (
+            "The extraction path or symbolic link is not safe."
+        ),
+        "attachment.archive_bomb": (
+            "The extracted size exceeds the allowed limit."
+        ),
+        "attachment.encrypted_file": "Encrypted files cannot be analyzed.",
+        "attachment.parse_failed": "Could not analyze the attachment.",
+        "attachment.parse_timeout": (
+            "Attachment analysis exceeded the time limit."
+        ),
+        "attachment.attachment_limit": (
+            "The number of files allowed per message was exceeded."
+        ),
+        "attachment.attachment_unavailable": (
+            "The attachment is unavailable or expired."
+        ),
+        "attachment.attachment_not_found": "The attachment was not found.",
+        "tool.immutable_deny": (
+            "Server changes, email delete/move, payments, shell and Docker "
+            "socket tools are always denied by policy."
+        ),
+        "tool.mail_account_access_denied": (
+            "This operation is not allowed by the mail account's R/W settings. "
+            "Check the account settings."
+        ),
+        "tool.mail_policy_read_not_allowed": (
+            "Reading is disabled for this mail account, so viewing, searching "
+            "and marking read are unavailable."
+        ),
+        "tool.mail_policy_write_not_allowed": (
+            "Writing is disabled for this mail account, so messages cannot be sent."
+        ),
+        "tool.mail_account_disabled": "This mail account is disabled.",
+        "tool.mail_account_mode_not_supported": (
+            "This operation is not supported in account mode."
+        ),
+        "tool.mail_recipient_not_allowed": (
+            "The recipient is not in the mail allowlist, so the message cannot "
+            "be sent. Check the allowlist."
+        ),
+        "tool.mail_allowlist_empty": (
+            "The recipient allowlist is empty, so the message cannot be sent. "
+            "Set the allowlist first."
+        ),
+        "tool.tool_disabled": (
+            "This tool is disabled. Enable the tool and try again."
+        ),
+        "tool.tool_scope_denied": (
+            "This tool is not available for the current role. "
+            "Check the server tool scope."
+        ),
+        "tool.resource_scope_denied": (
+            "The request is outside the allowed resource scope. "
+            "Check the target resource scope."
+        ),
+        "tool.mail_read_state_not_verified": (
+            "Email viewing and mark-read are allowed only through MCP tools."
+        ),
+        "tool.tool_arguments_changed": (
+            "The requested arguments or resource differ from when the call "
+            "was created. Create a new call."
+        ),
+        "tool.tool_call_expired": (
+            "The call has expired. Create a new call."
+        ),
+        "tool.tool_call_already_claimed": (
+            "This call was already executed or is running. "
+            "It will not be executed again."
+        ),
+        "tool.idempotency_conflict": (
+            "A different request was received with the same Idempotency-Key. "
+            "Check the request arguments."
+        ),
+        "tool.legacy_approval_record_obsolete": (
+            "Legacy approval-waiting calls can no longer be executed. "
+            "Create a new call."
+        ),
+        "tool.policy_changed": (
+            "The tool policy changed. Create a new call."
+        ),
+        "tool.tool_definition_changed": (
+            "The tool definition changed. Create a new call."
+        ),
+        "tool.integration_changed": (
+            "The MCP integration settings changed. Create a new call."
+        ),
+        "tool.integration_unavailable": (
+            "Cannot connect to the MCP integration store. Try again later."
+        ),
+        "tool.tool_unavailable": (
+            "The tool cannot be executed right now. Try again later."
+        ),
+        "tool.transport_unavailable": (
+            "The MCP transport connection is unavailable. "
+            "Check the integration status."
+        ),
+        "tool.cwd_not_allowed": (
+            "This working directory is not allowed. "
+            "Check the MCP working directory setting."
+        ),
+        "tool.command_not_allowed": (
+            "This MCP command is not allowed. Check the command allowlist."
+        ),
+        "tool.invalid_arguments": (
+            "The tool argument format is invalid. Check the argument schema."
+        ),
+        "tool.tool_schema_invalid": (
+            "The MCP tool schema is invalid, so the tool cannot be used."
+        ),
+        "tool.tool_output_invalid": (
+            "The tool output does not match the MCP outputSchema, so the result "
+            "cannot be used. It will not be re-executed automatically."
+        ),
+        "tool.tool_input_required": (
+            "The tool requested additional input, so it was not executed "
+            "automatically. Create a new call and provide the input."
+        ),
+        "tool.unknown_tool": "The tool is not registered. Check the tool ID.",
+        "tool.tool_storage_unavailable": (
+            "Cannot connect to the tool store. Try again later."
+        ),
+        "tool.tool_call_missing": "The requested tool call was not found.",
+        "tool.principal_changed": (
+            "The authentication state changed. Authenticate again and retry."
+        ),
+        "tool.policy_missing": "No policy exists for this tool effect.",
+        "tool.tool_call_state_conflict": (
+            "The tool call state conflicts with execution completion."
+        ),
+        "tool.tool_timeout": (
+            "Tool execution timed out. Because the outcome is unknown, "
+            "it will not be re-executed automatically."
+        ),
+        "tool.tool_adapter_failed": (
+            "An error occurred in the tool integration. Because the outcome "
+            "is unknown, it will not be re-executed automatically."
+        ),
+        "tool.permission_filter_denied": (
+            "The permission filter did not allow this user-registered MCP tool "
+            "call. Check the request content and permission scope."
+        ),
+        "tool.permission_filter_invalid": (
+            "The permission filter verdict format was invalid, so the "
+            "user-registered MCP tool call was not continued. Try again later."
+        ),
+        "tool.permission_filter_unavailable": (
+            "The permission filter could not run, so the user-registered MCP "
+            "tool call was not continued. Try again later."
+        ),
+        "tool.tool_outcome_unknown": (
+            "The previous tool execution outcome is unknown. "
+            "It will not be re-executed automatically."
+        ),
+        "tool.malformed_tool_call": (
+            "The model returned a malformed or truncated tool call."
+        ),
+        "tool.model_step_limit_exceeded": (
+            "The tool call step count exceeded the allowed limit."
+        ),
+        "tool.tool_call_limit_exceeded": (
+            "The tool call count exceeded the allowed limit."
+        ),
+        "tool.fallback": "Check the tool policy or execution state.",
+        "chat.conflict_state": (
+            "The conversation state changed, so the request cannot be processed."
+        ),
+        "chat.idempotency_conflict": "This request ID has already been used.",
     },
 }
 

@@ -9,7 +9,9 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from starlette.exceptions import HTTPException
 
 from pda_api.auth import AuthFailure, AuthService, digest, utc_now
+from pda_api.server_locale import current_locale
 from pda_api.source_tools import owner_source_service
+from pda_persistence.i18n import translate_server_message
 from pda_security.permission_filter import MCPPermissionFilter
 from pda_security.service import ToolService
 from pda_security.tools import (
@@ -109,10 +111,21 @@ def install_tools(
 
     @app.exception_handler(ToolError)
     async def tool_error(request: Request, exc: ToolError):
+        locale = current_locale(request.app)
+        if exc.code in TOOL_ERROR_MESSAGES:
+            key = f"tool.{exc.code}"
+            message = translate_server_message(key, locale)
+            if message == key:
+                message = TOOL_ERROR_MESSAGES[exc.code]
+        else:
+            key = "tool.fallback"
+            message = translate_server_message(key, locale)
+            if message == key:
+                message = TOOL_ERROR_FALLBACK
         return JSONResponse(
             {
                 "code": exc.code,
-                "message": TOOL_ERROR_MESSAGES.get(exc.code, TOOL_ERROR_FALLBACK),
+                "message": message,
                 "trace_id": str(request.state.trace_id),
             },
             status_code=exc.status,

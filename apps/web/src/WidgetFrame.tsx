@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { APPEARANCE_EVENT } from "./appearance";
 import type { WidgetPart } from "./chat";
 import { WIDGET_TOKEN_CSS_VAR_NAMES, wrapWidgetDocument } from "./widgets";
+import { useI18n } from "./i18n/store.ts";
 
 function readWidgetTokens(): Record<string, string> {
   if (typeof document === "undefined" || typeof window.getComputedStyle !== "function") {
@@ -21,7 +22,10 @@ export interface WidgetFrameProps {
 }
 
 export function WidgetFrame({ part }: WidgetFrameProps) {
-  const title = part.widget_id ? `위젯 ${part.widget_id}` : "위젯";
+  const { t } = useI18n();
+  const title = part.widget_id
+    ? t("widget.titleWithId", { id: part.widget_id })
+    : t("widget.title");
   const [tokens, setTokens] = useState<Record<string, string>>(readWidgetTokens);
 
   useEffect(() => {

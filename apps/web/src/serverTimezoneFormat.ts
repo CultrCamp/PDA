@@ -1,7 +1,17 @@
 import { detectBrowserTimezone, normalizeTimezoneCandidate } from "./timezoneOptions.ts";
 import type { ServerTimezoneStatus } from "./ServerTimezoneContext.tsx";
+import { getLocale } from "./i18n/store.ts";
+import type { SupportedLocale } from "./i18n/types.ts";
 
 export const SERVER_TIME_PLACEHOLDER = "-";
+
+const INTL_LOCALES: Record<SupportedLocale, string> = {
+  ko: "ko-KR",
+  ja: "ja-JP",
+  "zh-CN": "zh-CN",
+  "zh-TW": "zh-TW",
+  en: "en-US",
+};
 
 export function resolveDisplayTimezone(
   state: { status: ServerTimezoneStatus; timezone: string | null },
@@ -33,13 +43,14 @@ function parseInstant(iso: string | null | undefined): Date | null {
 export function formatDateTimeInZone(
   iso: string | null | undefined,
   timeZone: string | null | undefined,
+  locale: SupportedLocale = getLocale(),
 ): string {
   const date = parseInstant(iso);
   if (!date) return SERVER_TIME_PLACEHOLDER;
   const normalized = normalizeTimezoneCandidate(timeZone);
   if (!normalized) return SERVER_TIME_PLACEHOLDER;
   try {
-    return new Intl.DateTimeFormat("ko-KR", {
+    return new Intl.DateTimeFormat(INTL_LOCALES[locale] ?? INTL_LOCALES.ko, {
       dateStyle: "medium",
       timeStyle: "short",
       timeZone: normalized,
@@ -52,13 +63,14 @@ export function formatDateTimeInZone(
 export function formatTimeInZone(
   iso: string | null | undefined,
   timeZone: string | null | undefined,
+  locale: SupportedLocale = getLocale(),
 ): string {
   const date = parseInstant(iso);
   if (!date) return SERVER_TIME_PLACEHOLDER;
   const normalized = normalizeTimezoneCandidate(timeZone);
   if (!normalized) return SERVER_TIME_PLACEHOLDER;
   try {
-    return new Intl.DateTimeFormat("ko-KR", {
+    return new Intl.DateTimeFormat(INTL_LOCALES[locale] ?? INTL_LOCALES.ko, {
       hour: "2-digit",
       minute: "2-digit",
       timeZone: normalized,

@@ -1,4 +1,6 @@
 import { shellCatalogs } from "./domains/shell.ts";
+import { chatCatalogs } from "./domains/chat.ts";
+import { historyCatalogs } from "./domains/history.ts";
 
 export const ko = {
   "common.retry": "다시 확인",
@@ -136,6 +138,8 @@ export const ko = {
   "auth.passkey.unsupported": "이 브라우저에서는 Passkey를 사용할 수 없습니다. 지원 브라우저 또는 복구 코드를 이용해 주세요.",
   "auth.passkey.cancelled": "Passkey 인증이 취소되었습니다.",
   ...shellCatalogs.ko,
+  ...chatCatalogs.ko,
+  ...historyCatalogs.ko,
 } as const;
 
 export type MessageKey = keyof typeof ko;
