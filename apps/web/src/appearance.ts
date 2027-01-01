@@ -1926,3 +1926,409 @@ export function resolvedThemeCssVariables(theme: ResolvedTheme): Readonly<Record
   }
   return Object.freeze(variables);
 }
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: legacy Catppuccin palette adapter and v1 -> v2 migration
+// (#129). Purely additive on top of the #126-#128 declarations; the v1 palette
+// skin contract above stays unchanged.
+// ---------------------------------------------------------------------------
+
+export const APPEARANCE_V1_BACKUP_KEY = "pda:appearance:v1-backup";
+
+// docs/COLOR_SCHEME.md §5.1: legacy 26-color palette key -> required v2 token.
+export const LEGACY_PALETTE_TOKEN_MAP: Readonly<Record<RequiredTokenKey, PaletteColorKey>> =
+  Object.freeze({
+    bg: "crust",
+    base: "base",
+    surface: "mantle",
+    "surface-2": "surface0",
+    text: "text",
+    "text-muted": "subtext1",
+    "on-primary": "base",
+    primary: "mauve",
+    focus: "blue",
+    danger: "red",
+    warning: "yellow",
+    success: "green",
+    info: "blue",
+    border: "surface1",
+    "border-strong": "surface2",
+  });
+
+// The v1 `--color-input-border` token was `rgba(overlay0, 0.6)`. `overlay0` is
+// not a required v2 token, so the legacy value is kept as an explicit
+// `input-border` override with the equivalent 8-digit hex alpha
+// (0.6 * 255 = 153 = 0x99).
+export const LEGACY_INPUT_BORDER_ALPHA_HEX = "99";
+
+export const CATPPUCCIN_SOURCE_METADATA: ThemeSourceMetadata = Object.freeze({
+  scheme: CATPPUCCIN_SCHEME,
+  license: "MIT",
+  attribution: "Copyright (c) 2021 Catppuccin",
+});
+
+export interface LegacySkinAdaptationOptions {
+  readonly allowReservedScheme?: boolean;
+  readonly existingIds?: readonly string[];
+  readonly excludeId?: string;
+}
+
+export type LegacySkinAdaptation =
+  | { readonly ok: true; readonly theme: ThemeDefinition }
+  | { readonly ok: false; readonly errors: readonly ThemeValidationError[] };
+
+export function isLegacyColorSkin(input: unknown): boolean {
+  if (!isPlainObject(input)) return false;
+  return classifyThemeSchemaVersion(input.schemaVersion) === "legacy" && isPlainObject(input.colors);
+}
+
+export function adaptLegacyColorSkinToV2(
+  input: unknown,
+  options?: LegacySkinAdaptationOptions,
+): LegacySkinAdaptation {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [themeError("form", "invalid_input", "레거시 컬러 스킴은 JSON 객체여야 합니다.")],
+    };
+  }
+
+  const schemaKind = classifyThemeSchemaVersion(input.schemaVersion);
+  if (schemaKind === "supported") {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "schemaVersion",
+          "invalid_input",
+          "이미 v2 스키마 버전인 테마 정의입니다. 레거시 변환이 필요하지 않습니다.",
+        ),
+      ],
+    };
+  }
+  if (schemaKind === "unsupported") {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "schemaVersion",
+          "unsupported_schema_version",
+          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+        ),
+      ],
+    };
+  }
+
+  const colors = parsePaletteColors(input.colors);
+  if (!colors) {
+    return {
+      ok: false,
+      errors: [themeError("tokens", "invalid_color", "레거시 26색 팔레트 값이 올바르지 않습니다.")],
+    };
+  }
+
+  const tokens: Record<string, string> = {};
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    tokens[key] = colors[LEGACY_PALETTE_TOKEN_MAP[key]];
+  }
+
+  const candidate: Record<string, unknown> = {
+    schemaVersion: THEME_SCHEMA_VERSION,
+    scheme: input.scheme,
+    palette: input.palette,
+    brightness: input.brightness,
+    tokens,
+    overrides: { "input-border": `${colors.overlay0}${LEGACY_INPUT_BORDER_ALPHA_HEX}` },
+  };
+  if (typeof input.id === "string" && input.id.trim().length > 0) {
+    candidate.id = input.id;
+  }
+  const scheme = typeof input.scheme === "string" ? input.scheme.trim() : "";
+  if (scheme === CATPPUCCIN_SCHEME) {
+    candidate.source = CATPPUCCIN_SOURCE_METADATA;
+  }
+
+  const validation = parseThemeDefinition(candidate, {
+    allowReservedScheme: options?.allowReservedScheme === true,
+    existingIds: options?.existingIds ?? [],
+    excludeId: options?.excludeId,
+  });
+  if (!validation.ok) return { ok: false, errors: validation.errors };
+  return { ok: true, theme: validation.theme };
+}
+
+export type AppearanceRecordMigration =
+  | {
+      readonly ok: true;
+      readonly migrated: boolean;
+      readonly record: string | null;
+      readonly backup: string | null;
+      readonly state: AppearanceStateV2;
+    }
+  | { readonly ok: false; readonly errors: readonly ThemeValidationError[] };
+
+function noopAppearanceMigration(): AppearanceRecordMigration {
+  return {
+    ok: true,
+    migrated: false,
+    record: null,
+    backup: null,
+    state: defaultAppearanceV2(),
+  };
+}
+
+export function migrateAppearanceRecordToV2(
+  raw: string | null | undefined,
+): AppearanceRecordMigration {
+  if (typeof raw !== "string" || raw.length === 0) return noopAppearanceMigration();
+  if (raw.length > MAX_APPEARANCE_RECORD_LENGTH) return noopAppearanceMigration();
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return noopAppearanceMigration();
+  }
+  if (!isPlainObject(parsed)) return noopAppearanceMigration();
+  if (prototypeKeyErrors(parsed, "").length > 0) return noopAppearanceMigration();
+
+  // Already migrated: return the record unchanged so the migration is idempotent.
+  if (parsed.version === APPEARANCE_STORAGE_VERSION_V2) {
+    return {
+      ok: true,
+      migrated: false,
+      record: raw,
+      backup: null,
+      state: parseAppearanceRecordV2(raw),
+    };
+  }
+  // Only version 1 (or an omitted version) is a legacy record.
+  if (parsed.version !== undefined && parsed.version !== APPEARANCE_STORAGE_VERSION) {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "version",
+          "unsupported_schema_version",
+          `지원하지 않는 저장 레코드 버전입니다. 지원 버전: ${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+        ),
+      ],
+    };
+  }
+
+  const acceptedThemes: ThemeDefinition[] = [];
+  const acceptedIds: string[] = [];
+  const acceptedLegacySkins: ColorSkin[] = [];
+
+  const rawCustomSkins = Array.isArray(parsed.customSkins) ? parsed.customSkins : [];
+  const entries = rawCustomSkins.slice(0, MAX_CUSTOM_THEMES);
+  for (let index = 0; index < entries.length; index += 1) {
+    const item = entries[index];
+    // Non-object entries were ignored by the v1 reader; keep ignoring them.
+    if (!isPlainObject(item)) continue;
+
+    const schemaKind = classifyThemeSchemaVersion(item.schemaVersion);
+    if (schemaKind === "unsupported") {
+      // Cannot convert an unknown schema version; abort so v1 is preserved.
+      return {
+        ok: false,
+        errors: [
+          themeError(
+            `customSkins[${index}].schemaVersion`,
+            "unsupported_schema_version",
+            `지원하지 않는 스키마 버전입니다. 지원 버전: ${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+          ),
+        ],
+      };
+    }
+    if (schemaKind === "supported") {
+      const result = parseThemeDefinition(item, { existingIds: acceptedIds });
+      if (result.ok) {
+        acceptedThemes.push(result.theme);
+        acceptedIds.push(result.theme.id);
+      }
+      continue;
+    }
+
+    // Legacy v1 26-color skin: validate with the v1 rules first so entries the
+    // v1 reader ignored stay ignored (parseCustomSkins semantics).
+    const legacyValidation = validateCustomSkin(item, [...BUILTIN_SKINS, ...acceptedLegacySkins]);
+    if (!legacyValidation.ok) continue;
+
+    const adaptation = adaptLegacyColorSkinToV2(legacyValidation.skin, {
+      existingIds: acceptedIds,
+    });
+    if (!adaptation.ok) {
+      // The v1-valid skin cannot be represented in v2 (e.g. unsafe text);
+      // abort so the original v1 record is never overwritten.
+      return {
+        ok: false,
+        errors: adaptation.errors.map((error) => ({
+          field: `customSkins[${index}].${error.field}`,
+          code: error.code,
+          message: error.message,
+        })),
+      };
+    }
+    acceptedLegacySkins.push(legacyValidation.skin);
+    acceptedThemes.push(adaptation.theme);
+    acceptedIds.push(adaptation.theme.id);
+  }
+
+  const candidateSkin = parsed.skin;
+  const skin =
+    typeof candidateSkin === "string" &&
+    (BUILTIN_SKIN_IDS.includes(candidateSkin) || acceptedIds.includes(candidateSkin))
+      ? candidateSkin
+      : DEFAULT_SKIN_ID;
+
+  const recordV2 = serializeAppearanceRecordV2({
+    layout: resolveLayoutId(parsed.layout),
+    skinId: skin,
+    customSkins: acceptedThemes,
+  });
+
+  return {
+    ok: true,
+    migrated: true,
+    record: recordV2,
+    backup: raw,
+    state: parseAppearanceRecordV2(recordV2),
+  };
+}
+
+export interface AppearanceMigrationStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface StoredAppearanceMigrationOptions {
+  readonly storage?: AppearanceMigrationStorage;
+}
+
+export type AppearanceMigrationError =
+  | { readonly kind: "theme"; readonly errors: readonly ThemeValidationError[] }
+  | { readonly kind: "storage"; readonly message: string };
+
+export type StoredAppearanceMigrationResult =
+  | { readonly status: "migrated"; readonly state: AppearanceStateV2 }
+  | { readonly status: "unchanged"; readonly state: AppearanceStateV2 }
+  | {
+      readonly status: "failed";
+      readonly state: AppearanceStateV2;
+      readonly error: AppearanceMigrationError;
+    };
+
+function defaultAppearanceStorage(): AppearanceMigrationStorage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const storage = window.localStorage;
+    if (!storage) return null;
+    return {
+      getItem: (key: string) => storage.getItem(key),
+      setItem: (key: string, value: string) => storage.setItem(key, value),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function storageFailureMessage(context: string, error: unknown): string {
+  const detail = error instanceof Error && error.message.length > 0 ? `: ${error.message}` : "";
+  return `${context}${detail}`;
+}
+
+function failedAppearanceMigration(
+  error: AppearanceMigrationError,
+): StoredAppearanceMigrationResult {
+  return { status: "failed", state: defaultAppearanceV2(), error };
+}
+
+export function migrateStoredAppearanceToV2(
+  options?: StoredAppearanceMigrationOptions,
+): StoredAppearanceMigrationResult {
+  const storage = options?.storage ?? defaultAppearanceStorage();
+  if (!storage) return { status: "unchanged", state: defaultAppearanceV2() };
+
+  let raw: string | null;
+  try {
+    raw = storage.getItem(APPEARANCE_STORAGE_KEY);
+  } catch (error) {
+    return failedAppearanceMigration({
+      kind: "storage",
+      message: storageFailureMessage("저장된 외관 정보를 읽지 못했습니다", error),
+    });
+  }
+  if (typeof raw !== "string" || raw.length === 0) {
+    return { status: "unchanged", state: defaultAppearanceV2() };
+  }
+  const rawRecord = raw;
+
+  const migration = migrateAppearanceRecordToV2(rawRecord);
+  if (!migration.ok) {
+    return failedAppearanceMigration({ kind: "theme", errors: migration.errors });
+  }
+  const recordV2 = migration.record;
+  if (!migration.migrated || recordV2 === null) {
+    return { status: "unchanged", state: migration.state };
+  }
+
+  // Backup before overwriting, and never replace an existing backup.
+  let existingBackup: string | null;
+  try {
+    existingBackup = storage.getItem(APPEARANCE_V1_BACKUP_KEY);
+  } catch (error) {
+    return failedAppearanceMigration({
+      kind: "storage",
+      message: storageFailureMessage("기존 v1 백업을 확인하지 못했습니다", error),
+    });
+  }
+  if (typeof existingBackup !== "string" || existingBackup.length === 0) {
+    try {
+      storage.setItem(APPEARANCE_V1_BACKUP_KEY, rawRecord);
+    } catch (error) {
+      return failedAppearanceMigration({
+        kind: "storage",
+        message: storageFailureMessage("v1 백업을 저장하지 못했습니다", error),
+      });
+    }
+  }
+
+  const rollback = (): void => {
+    try {
+      storage.setItem(APPEARANCE_STORAGE_KEY, rawRecord);
+    } catch {
+      // The original v1 record stays in place when rollback cannot be written.
+    }
+  };
+
+  try {
+    storage.setItem(APPEARANCE_STORAGE_KEY, recordV2);
+  } catch (error) {
+    rollback();
+    return failedAppearanceMigration({
+      kind: "storage",
+      message: storageFailureMessage("v2 외관 레코드를 저장하지 못했습니다", error),
+    });
+  }
+
+  let readBack: string | null;
+  try {
+    readBack = storage.getItem(APPEARANCE_STORAGE_KEY);
+  } catch (error) {
+    rollback();
+    return failedAppearanceMigration({
+      kind: "storage",
+      message: storageFailureMessage("v2 외관 레코드 저장을 확인하지 못했습니다", error),
+    });
+  }
+  if (readBack !== recordV2) {
+    rollback();
+    return failedAppearanceMigration({
+      kind: "storage",
+      message: "v2 외관 레코드 저장 결과가 일치하지 않습니다.",
+    });
+  }
+
+  return { status: "migrated", state: migration.state };
+}

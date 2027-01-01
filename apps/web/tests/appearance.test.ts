@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  APPEARANCE_STORAGE_KEY,
   APPEARANCE_STORAGE_VERSION,
   APPEARANCE_STORAGE_VERSION_V2,
+  APPEARANCE_V1_BACKUP_KEY,
   BUILTIN_SKINS,
   CATPPUCCIN_LICENSE_NOTICE,
+  CATPPUCCIN_SOURCE_METADATA,
   CATPPUCCIN_SOURCE_URL,
   COMPOSITE_TOKEN_KEYS,
   DEFAULT_APPEARANCE_V2,
@@ -14,6 +17,8 @@ import {
   DERIVED_TOKEN_DEPENDENCIES,
   DERIVED_TOKEN_KEYS,
   LAYOUT_IDS,
+  LEGACY_INPUT_BORDER_ALPHA_HEX,
+  LEGACY_PALETTE_TOKEN_MAP,
   LEGACY_THEME_SCHEMA_VERSIONS,
   MAX_APPEARANCE_RECORD_LENGTH,
   MAX_CUSTOM_THEMES,
@@ -34,6 +39,7 @@ import {
   THEME_SOURCE_KEYS,
   TOKEN_CSS_VAR_NAMES,
   TOKEN_CSS_VAR_PREFIX,
+  adaptLegacyColorSkinToV2,
   classifyThemeSchemaVersion,
   clearAppearanceMemory,
   colorSchemeFor,
@@ -41,6 +47,9 @@ import {
   contrastWarnings,
   deriveColorTokens,
   getSkinById,
+  isLegacyColorSkin,
+  migrateAppearanceRecordToV2,
+  migrateStoredAppearanceToV2,
   normalizeThemeColor,
   parseAppearanceRecord,
   parseAppearanceRecordV2,
@@ -63,9 +72,12 @@ import {
   writeStoredAppearance,
 } from "../src/appearance.ts";
 import type {
+  AppearanceMigrationStorage,
   AppearanceState,
   AppearanceStateV2,
   CustomSkinInput,
+  LegacySkinAdaptationOptions,
+  PaletteColors,
   ResolvedTheme,
   SemanticTokenKey,
   ThemeDefinition,
@@ -2138,4 +2150,967 @@ test("resolvedThemeCssVariables maps all 41 tokens to CSS custom properties", ()
     () => resolvedThemeCssVariables({ ...theme, "scrim-end": "" }),
     /해석된 테마에 토큰이 없습니다: scrim-end/,
   );
+});
+
+// ---------------------------------------------------------------------------
+// Legacy Catppuccin adapter and v1 -> v2 migration (#129)
+// ---------------------------------------------------------------------------
+
+function legacySkinInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "Legacy/Skin",
+    scheme: "Legacy",
+    palette: "Skin",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+    ...overrides,
+  };
+}
+
+function legacyErrorPairs(
+  input: unknown,
+  options?: LegacySkinAdaptationOptions,
+): Array<[string, string]> {
+  const result = adaptLegacyColorSkinToV2(input, options);
+  if (result.ok) assert.fail("expected legacy adaptation errors");
+  return result.errors.map((error) => [error.field, error.code]);
+}
+
+function parseCssColorChannels(value: string): [number, number, number, number] {
+  const trimmed = value.trim();
+  const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(trimmed);
+  if (hex) {
+    const rgb = hex[1];
+    const alphaHex = hex[2];
+    return [
+      Number.parseInt(rgb.slice(0, 2), 16),
+      Number.parseInt(rgb.slice(2, 4), 16),
+      Number.parseInt(rgb.slice(4, 6), 16),
+      alphaHex === undefined ? 255 : Number.parseInt(alphaHex, 16),
+    ];
+  }
+  const rgba = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9]*\.?[0-9]+)\s*\)$/i.exec(
+    trimmed,
+  );
+  if (rgba) {
+    return [
+      Number(rgba[1]),
+      Number(rgba[2]),
+      Number(rgba[3]),
+      Math.round(Number(rgba[4]) * 255),
+    ];
+  }
+  assert.fail(`unsupported color value: ${value}`);
+}
+
+interface FakeStorageFaults {
+  readonly failGetKeys?: readonly string[];
+  readonly failSetKeys?: readonly string[];
+  readonly ignoreSetKeys?: readonly string[];
+  readonly failGetAfterWriteKey?: string;
+}
+
+function fakeStorage(initial: Record<string, string>, faults: FakeStorageFaults = {}) {
+  const entries = new Map<string, string>(Object.entries(initial));
+  const writes: Array<{ key: string; value: string }> = [];
+  const attempts: Array<{ key: string; value: string }> = [];
+  let writeCount = 0;
+  const storage: AppearanceMigrationStorage = {
+    getItem(key: string): string | null {
+      if (faults.failGetKeys?.includes(key)) throw new Error(`getItem failed: ${key}`);
+      if (faults.failGetAfterWriteKey === key && writeCount > 0) {
+        throw new Error(`getItem failed after write: ${key}`);
+      }
+      const value = entries.get(key);
+      return value === undefined ? null : value;
+    },
+    setItem(key: string, value: string): void {
+      attempts.push({ key, value });
+      if (faults.failSetKeys?.includes(key)) throw new Error(`setItem failed: ${key}`);
+      writes.push({ key, value });
+      writeCount += 1;
+      if (faults.ignoreSetKeys?.includes(key)) return;
+      entries.set(key, value);
+    },
+  };
+  return { storage, entries, writes, attempts };
+}
+
+const V1_MIGRATION_DEFAULT_STATE = {
+  layout: DEFAULT_LAYOUT_ID,
+  skinId: DEFAULT_SKIN_ID,
+  customSkins: [],
+};
+
+test("isLegacyColorSkin detects plain v1 26-color palette skins", () => {
+  assert.equal(isLegacyColorSkin(legacySkinInput()), true);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ schemaVersion: 1 })), true);
+  // A validated v1 ColorSkin carries no schemaVersion and a 26-color palette.
+  assert.equal(isLegacyColorSkin(BUILTIN_SKINS[0]), true);
+
+  // v2 themes, unsupported versions, and objects without a plain colors map are not legacy skins.
+  assert.equal(isLegacyColorSkin(parsedTheme(validThemeInput())), false);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ schemaVersion: 2 })), false);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ schemaVersion: 3 })), false);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ colors: "nope" })), false);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ colors: [] })), false);
+  assert.equal(isLegacyColorSkin(legacySkinInput({ colors: undefined })), false);
+  assert.equal(isLegacyColorSkin({ scheme: "Legacy", palette: "Skin" }), false);
+  for (const input of [null, undefined, "skin", 42, true, []]) {
+    assert.equal(isLegacyColorSkin(input), false, String(input));
+  }
+});
+
+test("adaptLegacyColorSkinToV2 maps the 15 required tokens and preserves skin identity", () => {
+  const colors = {
+    ...LATTE_COLORS,
+    overlay0: "#112233",
+    surface1: "#223344",
+    surface2: "#334455",
+  };
+  const result = adaptLegacyColorSkinToV2(legacySkinInput({ colors }));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const theme = result.theme;
+
+  assert.equal(theme.schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(theme.id, "Legacy/Skin");
+  assert.equal(theme.scheme, "Legacy");
+  assert.equal(theme.palette, "Skin");
+  assert.equal(theme.brightness, "dark");
+  assert.deepEqual(Object.keys(theme.tokens), [...REQUIRED_TOKEN_KEYS]);
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(theme.tokens[key], colors[LEGACY_PALETTE_TOKEN_MAP[key]], key);
+  }
+  assert.deepEqual(LEGACY_PALETTE_TOKEN_MAP, {
+    bg: "crust",
+    base: "base",
+    surface: "mantle",
+    "surface-2": "surface0",
+    text: "text",
+    "text-muted": "subtext1",
+    "on-primary": "base",
+    primary: "mauve",
+    focus: "blue",
+    danger: "red",
+    warning: "yellow",
+    success: "green",
+    info: "blue",
+    border: "surface1",
+    "border-strong": "surface2",
+  });
+  assert.equal(Object.isFrozen(LEGACY_PALETTE_TOKEN_MAP), true);
+  assert.equal(theme.tokens.bg, colors.crust);
+  assert.equal(theme.tokens.surface, colors.mantle);
+  assert.equal(theme.tokens["surface-2"], colors.surface0);
+  assert.equal(theme.tokens["text-muted"], colors.subtext1);
+  assert.equal(theme.tokens["on-primary"], colors.base);
+  assert.equal(theme.tokens.primary, colors.mauve);
+  assert.equal(theme.tokens.focus, colors.blue);
+  assert.equal(theme.tokens.danger, colors.red);
+  assert.equal(theme.tokens.warning, colors.yellow);
+  assert.equal(theme.tokens.success, colors.green);
+  assert.equal(theme.tokens.info, colors.blue);
+  assert.equal(theme.tokens.border, "#223344");
+  assert.equal(theme.tokens["border-strong"], "#334455");
+
+  // Legacy rgba(overlay0, 0.6) is kept as an explicit 8-digit hex override.
+  assert.equal(LEGACY_INPUT_BORDER_ALPHA_HEX, "99");
+  assert.deepEqual(theme.overrides, { "input-border": "#11223399" });
+  assert.equal(theme.overrides?.["input-border"], `${colors.overlay0}99`);
+
+  // Custom skins carry no attribution metadata.
+  assert.equal(theme.source, undefined);
+  assert.equal(Object.hasOwn(theme, "source"), false);
+
+  // Light brightness and an omitted id are preserved/handled by the v2 validator.
+  const light = adaptLegacyColorSkinToV2(legacySkinInput({ brightness: "light" }));
+  assert.equal(light.ok, true);
+  if (light.ok) assert.equal(light.theme.brightness, "light");
+  const withoutId = adaptLegacyColorSkinToV2({
+    scheme: "Legacy",
+    palette: "Skin",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+  });
+  assert.equal(withoutId.ok, true);
+  if (withoutId.ok) assert.equal(withoutId.theme.id, "Legacy/Skin");
+
+  // Catppuccin skins get the static source metadata; the metadata object is frozen.
+  assert.deepEqual(CATPPUCCIN_SOURCE_METADATA, {
+    scheme: "Catppuccin",
+    license: "MIT",
+    attribution: "Copyright (c) 2021 Catppuccin",
+  });
+  assert.equal(Object.isFrozen(CATPPUCCIN_SOURCE_METADATA), true);
+  const catppuccin = adaptLegacyColorSkinToV2(
+    legacySkinInput({ id: "Catppuccin/Latte", scheme: "Catppuccin", palette: "Latte" }),
+    { allowReservedScheme: true },
+  );
+  assert.equal(catppuccin.ok, true);
+  if (catppuccin.ok) {
+    assert.deepEqual(catppuccin.theme.source, CATPPUCCIN_SOURCE_METADATA);
+    assert.equal(catppuccin.theme.id, "Catppuccin/Latte");
+  }
+});
+
+test("adaptLegacyColorSkinToV2 preserves all 32 v1 tokens for built-in skins and a custom v1 skin", () => {
+  const customColors = {
+    ...getSkinById("Catppuccin/Mocha").colors,
+    overlay0: "#4b5563",
+    surface1: "#374151",
+    surface2: "#1f2937",
+  };
+  const customSkin = validateCustomSkin(
+    { scheme: "Sample", palette: "Dusk", brightness: "dark", colors: customColors },
+    BUILTIN_SKINS,
+  );
+  assert.equal(customSkin.ok, true);
+  if (!customSkin.ok) return;
+
+  const cases: Array<{
+    label: string;
+    colors: PaletteColors;
+    input: unknown;
+    options?: LegacySkinAdaptationOptions;
+  }> = [
+    ...BUILTIN_SKINS.map((skin) => ({
+      label: skin.id,
+      colors: skin.colors,
+      input: skin,
+      options: { allowReservedScheme: true },
+    })),
+    {
+      label: customSkin.skin.id,
+      colors: customSkin.skin.colors,
+      input: customSkin.skin,
+    },
+  ];
+
+  for (const item of cases) {
+    const adaptation = adaptLegacyColorSkinToV2(item.input, item.options);
+    assert.equal(adaptation.ok, true, item.label);
+    if (!adaptation.ok) continue;
+
+    if (item.label.startsWith("Catppuccin/")) {
+      assert.deepEqual(adaptation.theme.source, CATPPUCCIN_SOURCE_METADATA, item.label);
+    } else {
+      assert.equal(adaptation.theme.source, undefined, item.label);
+    }
+
+    const legacyTokens = deriveColorTokens(item.colors);
+    assert.equal(Object.keys(legacyTokens).length, 32, item.label);
+    const resolved = resolvedTokensFor(adaptation.theme);
+    let exactMatches = 0;
+    let semanticMatches = 0;
+    for (const [cssVar, legacyValue] of Object.entries(legacyTokens)) {
+      const token = cssVar.slice(TOKEN_CSS_VAR_PREFIX.length) as SemanticTokenKey;
+      const migratedValue = resolved[token];
+      assert.notEqual(migratedValue, undefined, `${item.label}: ${token}`);
+      if (token === "input-border") {
+        // v1 rgba(overlay0, 0.6) and the v2 #rrggbb99 override are equal colors.
+        assert.notEqual(migratedValue, legacyValue, `${item.label}: input-border`);
+        assert.deepEqual(
+          parseCssColorChannels(migratedValue),
+          parseCssColorChannels(legacyValue),
+          `${item.label}: input-border`,
+        );
+        semanticMatches += 1;
+      } else {
+        assert.equal(migratedValue, legacyValue, `${item.label}: ${token}`);
+        exactMatches += 1;
+      }
+    }
+    assert.equal(exactMatches, 31, item.label);
+    assert.equal(semanticMatches, 1, item.label);
+  }
+});
+
+test("adaptLegacyColorSkinToV2 rejects non-legacy, malformed, unsafe, reserved, mismatched, and duplicate skins", () => {
+  for (const input of [null, undefined, "skin", 42, true, [], ["Legacy/Skin"]]) {
+    assert.deepEqual(legacyErrorPairs(input), [["form", "invalid_input"]], String(input));
+  }
+
+  // Already v2, unsupported versions.
+  assert.deepEqual(legacyErrorPairs(parsedTheme(validThemeInput())), [
+    ["schemaVersion", "invalid_input"],
+  ]);
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ schemaVersion: 2 })), [
+    ["schemaVersion", "invalid_input"],
+  ]);
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ schemaVersion: 3 })), [
+    ["schemaVersion", "unsupported_schema_version"],
+  ]);
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ schemaVersion: "1" })), [
+    ["schemaVersion", "unsupported_schema_version"],
+  ]);
+
+  // Malformed 26-color palettes.
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ colors: null })), [
+    ["tokens", "invalid_color"],
+  ]);
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ colors: { ...LATTE_COLORS, overlay0: "red" } })), [
+    ["tokens", "invalid_color"],
+  ]);
+  const missingColor: Record<string, string> = { ...LATTE_COLORS };
+  delete missingColor.crust;
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ colors: missingColor })), [
+    ["tokens", "invalid_color"],
+  ]);
+
+  // Unsafe text that the v1 rules accepted is rejected by the v2 text rules.
+  assert.deepEqual(
+    legacyErrorPairs(legacySkinInput({ id: "Bad<Scheme>/Skin", scheme: "Bad<Scheme>", palette: "Skin" })),
+    [["scheme", "unsafe_text"]],
+  );
+  assert.deepEqual(
+    legacyErrorPairs(legacySkinInput({ id: "Legacy/Bad;Palette", scheme: "Legacy", palette: "Bad;Palette" })),
+    [["palette", "unsafe_text"]],
+  );
+
+  // Reserved scheme names, mismatched ids, duplicates, and invalid names/brightness.
+  assert.deepEqual(
+    legacyErrorPairs(legacySkinInput({ id: "Catppuccin/Latte", scheme: "Catppuccin", palette: "Latte" })),
+    [["scheme", "reserved_scheme"]],
+  );
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ id: "Other/Skin" })), [["id", "invalid_id"]]);
+  assert.deepEqual(legacyErrorPairs(legacySkinInput(), { existingIds: ["Legacy/Skin"] }), [
+    ["id", "duplicate_id"],
+  ]);
+  assert.deepEqual(
+    legacyErrorPairs(legacySkinInput({ id: "Bad/Scheme/Skin", scheme: "Bad/Scheme", palette: "Skin" })),
+    [["scheme", "invalid_scheme"]],
+  );
+  assert.deepEqual(legacyErrorPairs(legacySkinInput({ brightness: "dim" })), [
+    ["brightness", "invalid_brightness"],
+  ]);
+
+  // excludeId allows editing the skin that already owns the id.
+  const allowed = adaptLegacyColorSkinToV2(legacySkinInput(), {
+    existingIds: ["Legacy/Skin"],
+    excludeId: "Legacy/Skin",
+  });
+  assert.equal(allowed.ok, true);
+});
+
+test("migrateAppearanceRecordToV2 converts a valid v1 record and skips v1-invalid custom skins", () => {
+  const customColors = { ...getSkinById("Catppuccin/Mocha").colors, overlay0: "#123456" };
+  const validCustom = {
+    id: "Sample/Dusk",
+    scheme: "Sample",
+    palette: "Dusk",
+    brightness: "dark",
+    colors: customColors,
+  };
+  const alreadyV2 = {
+    schemaVersion: 2,
+    scheme: "Modern",
+    palette: "Dark",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const reservedV1 = {
+    id: "Catppuccin/Custom",
+    scheme: "Catppuccin",
+    palette: "Custom",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+  };
+  const brokenV1 = {
+    id: "Broken/One",
+    scheme: "Broken",
+    palette: "One",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS, text: "red" },
+  };
+  const raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Sample/Dusk",
+    customSkins: [validCustom, alreadyV2, reservedV1, brokenV1, validCustom, "nope", null, 42],
+  });
+
+  const result = migrateAppearanceRecordToV2(raw);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.migrated, true);
+  assert.equal(result.backup, raw);
+  const migratedRecord = result.record;
+  assert.ok(migratedRecord);
+  if (migratedRecord === null) return;
+
+  const record = JSON.parse(migratedRecord) as {
+    version: number;
+    layout: string;
+    skin: string;
+    customSkins: Array<Record<string, unknown>>;
+  };
+  assert.equal(record.version, APPEARANCE_STORAGE_VERSION_V2);
+  assert.equal(record.layout, "affection");
+  assert.equal(record.skin, "Sample/Dusk");
+  assert.deepEqual(
+    record.customSkins.map((theme) => theme.id),
+    ["Sample/Dusk", "Modern/Dark"],
+  );
+
+  // Legacy entry: 26-color palette converted to tokens + input-border override.
+  const converted = record.customSkins[0];
+  assert.equal(converted.schemaVersion, 2);
+  assert.equal(converted.scheme, "Sample");
+  assert.equal(converted.palette, "Dusk");
+  assert.equal(converted.brightness, "dark");
+  assert.deepEqual(converted.overrides, { "input-border": "#12345699" });
+  assert.equal((converted.tokens as Record<string, string>).surface, customColors.mantle);
+  assert.equal((converted.tokens as Record<string, string>).primary, customColors.mauve);
+  assert.equal(Object.hasOwn(converted, "colors"), false);
+  assert.equal(Object.hasOwn(converted, "source"), false);
+
+  // Already-v2 entry is kept as a canonical v2 theme definition.
+  assert.deepEqual(
+    record.customSkins[1],
+    JSON.parse(serializeThemeDefinition(parsedTheme(alreadyV2))),
+  );
+
+  assert.equal(result.state.layout, "affection");
+  assert.equal(result.state.skinId, "Sample/Dusk");
+  assert.deepEqual(
+    result.state.customSkins.map((theme) => theme.id),
+    ["Sample/Dusk", "Modern/Dark"],
+  );
+  assert.equal(serializeAppearanceRecordV2(result.state), migratedRecord);
+});
+
+test("migrateAppearanceRecordToV2 is idempotent and deterministic", () => {
+  const customColors = { ...getSkinById("Catppuccin/Mocha").colors, overlay0: "#334455" };
+  const raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Sample/Dusk",
+    customSkins: [
+      {
+        id: "Sample/Dusk",
+        scheme: "Sample",
+        palette: "Dusk",
+        brightness: "dark",
+        colors: customColors,
+      },
+    ],
+  });
+
+  const first = migrateAppearanceRecordToV2(raw);
+  const second = migrateAppearanceRecordToV2(raw);
+  assert.equal(first.ok, true);
+  assert.deepEqual(first, second);
+  if (!first.ok) return;
+  assert.equal(first.migrated, true);
+  assert.equal(first.backup, raw);
+  const firstRecord = first.record;
+  assert.ok(firstRecord);
+  if (firstRecord === null) return;
+
+  // Re-running on the migrated v2 record is a no-op that returns the same record.
+  const third = migrateAppearanceRecordToV2(firstRecord);
+  assert.equal(third.ok, true);
+  if (!third.ok) return;
+  assert.equal(third.migrated, false);
+  assert.equal(third.record, firstRecord);
+  assert.equal(third.backup, null);
+  assert.deepEqual(third.state, first.state);
+
+  // The migrated state serializes back to the exact same v2 record string.
+  assert.equal(serializeAppearanceRecordV2(first.state), firstRecord);
+  assert.equal(serializeAppearanceRecordV2(third.state), firstRecord);
+});
+
+test("migrateAppearanceRecordToV2 resolves the active skin against builtins and migrated custom themes", () => {
+  const migrateSkin = (skin: unknown, customSkins: unknown[] = []) =>
+    migrateAppearanceRecordToV2(
+      JSON.stringify({ version: 1, layout: "affection", skin, customSkins }),
+    );
+
+  const builtin = migrateSkin("Catppuccin/Mocha");
+  assert.equal(builtin.ok, true);
+  if (builtin.ok) assert.equal(builtin.state.skinId, "Catppuccin/Mocha");
+
+  const affection = migrateSkin("Affection/Dark");
+  assert.equal(affection.ok, true);
+  if (affection.ok) assert.equal(affection.state.skinId, "Affection/Dark");
+
+  const customSkin = {
+    id: "Sample/Dusk",
+    scheme: "Sample",
+    palette: "Dusk",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+  };
+  const custom = migrateSkin("Sample/Dusk", [customSkin]);
+  assert.equal(custom.ok, true);
+  if (custom.ok) assert.equal(custom.state.skinId, "Sample/Dusk");
+
+  // Deleted or invalid active skins fall back to Catppuccin/Latte.
+  const deleted = migrateSkin("Deleted/Skin");
+  assert.equal(deleted.ok, true);
+  if (deleted.ok) assert.equal(deleted.state.skinId, DEFAULT_SKIN_ID);
+
+  const nonString = migrateSkin(42, [customSkin]);
+  assert.equal(nonString.ok, true);
+  if (nonString.ok) assert.equal(nonString.state.skinId, DEFAULT_SKIN_ID);
+
+  const skippedCustom = migrateSkin("Broken/One", [
+    {
+      id: "Broken/One",
+      scheme: "Broken",
+      palette: "One",
+      brightness: "dark",
+      colors: { ...LATTE_COLORS, text: "red" },
+    },
+  ]);
+  assert.equal(skippedCustom.ok, true);
+  if (skippedCustom.ok) {
+    assert.deepEqual(skippedCustom.state.customSkins, []);
+    assert.equal(skippedCustom.state.skinId, "Catppuccin/Latte");
+  }
+
+  const unknownLayout = migrateAppearanceRecordToV2(
+    JSON.stringify({ version: 1, layout: "split", skin: "Catppuccin/Mocha", customSkins: [] }),
+  );
+  assert.equal(unknownLayout.ok, true);
+  if (unknownLayout.ok) {
+    assert.equal(unknownLayout.state.layout, DEFAULT_LAYOUT_ID);
+    assert.equal(unknownLayout.state.skinId, "Catppuccin/Mocha");
+  }
+});
+
+test("migrateAppearanceRecordToV2 treats empty and corrupt records as a no-op and rejects unsupported versions", () => {
+  const noopInputs: Array<string | null | undefined> = [
+    null,
+    undefined,
+    "",
+    "   ",
+    "not json",
+    "{",
+    "[]",
+    "null",
+    '"text"',
+    "42",
+    "true",
+  ];
+  for (const raw of noopInputs) {
+    assert.deepEqual(
+      migrateAppearanceRecordToV2(raw),
+      {
+        ok: true,
+        migrated: false,
+        record: null,
+        backup: null,
+        state: V1_MIGRATION_DEFAULT_STATE,
+      },
+      String(raw),
+    );
+  }
+
+  // Each no-op returns fresh state objects.
+  const firstNoop = migrateAppearanceRecordToV2("not json");
+  const secondNoop = migrateAppearanceRecordToV2("not json");
+  assert.equal(firstNoop.ok, true);
+  assert.equal(secondNoop.ok, true);
+  if (firstNoop.ok && secondNoop.ok) {
+    assert.notEqual(firstNoop.state, secondNoop.state);
+    assert.notEqual(firstNoop.state.customSkins, secondNoop.state.customSkins);
+  }
+
+  // Oversized records are ignored.
+  const oversized = `{"version":1,"layout":"affection","skin":"Catppuccin/Latte","customSkins":[],"note":"${"a".repeat(MAX_APPEARANCE_RECORD_LENGTH)}"}`;
+  assert.equal(oversized.length > MAX_APPEARANCE_RECORD_LENGTH, true);
+  assert.deepEqual(migrateAppearanceRecordToV2(oversized), {
+    ok: true,
+    migrated: false,
+    record: null,
+    backup: null,
+    state: V1_MIGRATION_DEFAULT_STATE,
+  });
+
+  // Root prototype pollution keys reject the whole record as a no-op.
+  const polluted = `{"version":1,"layout":"affection","skin":"Catppuccin/Latte","customSkins":[],"__proto__":{"polluted":"record"}}`;
+  assert.deepEqual(migrateAppearanceRecordToV2(polluted), {
+    ok: true,
+    migrated: false,
+    record: null,
+    backup: null,
+    state: V1_MIGRATION_DEFAULT_STATE,
+  });
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+
+  // Already-v2 records are returned unchanged.
+  const v2Raw = serializeAppearanceRecordV2({
+    layout: "affection",
+    skinId: "Catppuccin/Mocha",
+    customSkins: [parsedTheme(validThemeInput())],
+  });
+  const alreadyV2 = migrateAppearanceRecordToV2(v2Raw);
+  assert.equal(alreadyV2.ok, true);
+  if (!alreadyV2.ok) return;
+  assert.equal(alreadyV2.migrated, false);
+  assert.equal(alreadyV2.record, v2Raw);
+  assert.equal(alreadyV2.backup, null);
+  assert.deepEqual(alreadyV2.state, parseAppearanceRecordV2(v2Raw));
+  assert.equal(alreadyV2.state.skinId, "Catppuccin/Mocha");
+
+  // Unsupported record versions are rejected instead of converted.
+  for (const version of [3, 0, "2", "1", null, true, {}]) {
+    const result = migrateAppearanceRecordToV2(
+      JSON.stringify({
+        version,
+        layout: "affection",
+        skin: "Catppuccin/Latte",
+        customSkins: [],
+      }),
+    );
+    assert.equal(result.ok, false, String(version));
+    if (result.ok) continue;
+    assert.deepEqual(
+      result.errors.map((error) => [error.field, error.code]),
+      [["version", "unsupported_schema_version"]],
+      String(version),
+    );
+  }
+
+  // A legacy record without a version field still migrates.
+  const omittedVersion = JSON.stringify({
+    layout: "affection",
+    skin: "Catppuccin/Mocha",
+    customSkins: [],
+  });
+  const omitted = migrateAppearanceRecordToV2(omittedVersion);
+  assert.equal(omitted.ok, true);
+  if (omitted.ok) {
+    assert.equal(omitted.migrated, true);
+    assert.equal(omitted.backup, omittedVersion);
+    assert.equal(omitted.state.skinId, "Catppuccin/Mocha");
+  }
+});
+
+test("migrateAppearanceRecordToV2 aborts when a v1-valid skin cannot be converted", () => {
+  // v1 name rules accept '<' and ';'; the v2 text rules reject them.
+  const unsafeScheme = {
+    id: "Bad<Scheme>/Dusk",
+    scheme: "Bad<Scheme>",
+    palette: "Dusk",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+  };
+  assert.equal(validateCustomSkin(unsafeScheme, BUILTIN_SKINS).ok, true);
+  const unsafeRaw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Catppuccin/Mocha",
+    customSkins: [unsafeScheme],
+  });
+  const unsafeResult = migrateAppearanceRecordToV2(unsafeRaw);
+  assert.equal(unsafeResult.ok, false);
+  if (!unsafeResult.ok) {
+    assert.deepEqual(
+      unsafeResult.errors.map((error) => [error.field, error.code]),
+      [["customSkins[0].scheme", "unsafe_text"]],
+    );
+  }
+
+  const unsafePalette = {
+    id: "Ok/Bad;Palette",
+    scheme: "Ok",
+    palette: "Bad;Palette",
+    brightness: "dark",
+    colors: { ...LATTE_COLORS },
+  };
+  assert.equal(validateCustomSkin(unsafePalette, BUILTIN_SKINS).ok, true);
+  const paletteResult = migrateAppearanceRecordToV2(
+    JSON.stringify({
+      version: 1,
+      layout: "affection",
+      skin: "Catppuccin/Mocha",
+      customSkins: [unsafePalette],
+    }),
+  );
+  assert.equal(paletteResult.ok, false);
+  if (!paletteResult.ok) {
+    assert.deepEqual(
+      paletteResult.errors.map((error) => [error.field, error.code]),
+      [["customSkins[0].palette", "unsafe_text"]],
+    );
+  }
+
+  // An entry with an unsupported schemaVersion aborts the whole migration too.
+  const future = {
+    schemaVersion: 3,
+    scheme: "Future",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const futureResult = migrateAppearanceRecordToV2(
+    JSON.stringify({
+      version: 1,
+      layout: "affection",
+      skin: "Catppuccin/Latte",
+      customSkins: [future],
+    }),
+  );
+  assert.equal(futureResult.ok, false);
+  if (!futureResult.ok) {
+    assert.deepEqual(
+      futureResult.errors.map((error) => [error.field, error.code]),
+      [["customSkins[0].schemaVersion", "unsupported_schema_version"]],
+    );
+  }
+});
+
+test("migrateStoredAppearanceToV2 backs up v1 before overwriting and never overwrites an existing backup", () => {
+  const v1Raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Sample/Dusk",
+    customSkins: [
+      {
+        id: "Sample/Dusk",
+        scheme: "Sample",
+        palette: "Dusk",
+        brightness: "dark",
+        colors: { ...getSkinById("Catppuccin/Mocha").colors },
+      },
+    ],
+  });
+
+  const fake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: v1Raw });
+  const first = migrateStoredAppearanceToV2({ storage: fake.storage });
+  assert.equal(first.status, "migrated");
+  if (first.status !== "migrated") return;
+  assert.equal(first.state.skinId, "Sample/Dusk");
+  assert.equal(first.state.customSkins.length, 1);
+  assert.equal(first.state.customSkins[0]?.id, "Sample/Dusk");
+
+  // Backup is written before the main key is overwritten, and holds the original v1 JSON.
+  assert.equal(APPEARANCE_V1_BACKUP_KEY, "pda:appearance:v1-backup");
+  assert.equal(APPEARANCE_STORAGE_KEY, "pda:appearance");
+  assert.deepEqual(
+    fake.writes.map((write) => write.key),
+    [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY],
+  );
+  assert.equal(fake.entries.get(APPEARANCE_V1_BACKUP_KEY), v1Raw);
+  const storedV2 = fake.entries.get(APPEARANCE_STORAGE_KEY);
+  assert.ok(storedV2);
+  if (storedV2 === undefined) return;
+  assert.notEqual(storedV2, v1Raw);
+  assert.equal((JSON.parse(storedV2) as { version: number }).version, APPEARANCE_STORAGE_VERSION_V2);
+  assert.deepEqual(parseAppearanceRecordV2(storedV2), first.state);
+
+  // A second run is a no-op: same state, no new writes, same backup.
+  const second = migrateStoredAppearanceToV2({ storage: fake.storage });
+  assert.equal(second.status, "unchanged");
+  assert.deepEqual(second.state, first.state);
+  assert.equal(fake.writes.length, 2);
+  assert.equal(fake.entries.get(APPEARANCE_V1_BACKUP_KEY), v1Raw);
+  assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), storedV2);
+
+  // An existing backup is never overwritten.
+  const existing = fakeStorage({
+    [APPEARANCE_STORAGE_KEY]: v1Raw,
+    [APPEARANCE_V1_BACKUP_KEY]: "earlier-backup",
+  });
+  const third = migrateStoredAppearanceToV2({ storage: existing.storage });
+  assert.equal(third.status, "migrated");
+  assert.equal(existing.entries.get(APPEARANCE_V1_BACKUP_KEY), "earlier-backup");
+  assert.deepEqual(
+    existing.writes.map((write) => write.key),
+    [APPEARANCE_STORAGE_KEY],
+  );
+});
+
+test("migrateStoredAppearanceToV2 preserves v1 and rolls back on conversion and storage failures", () => {
+  const v1Raw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Catppuccin/Mocha",
+    customSkins: [],
+  });
+  const unconvertibleRaw = JSON.stringify({
+    version: 1,
+    layout: "affection",
+    skin: "Catppuccin/Mocha",
+    customSkins: [
+      {
+        id: "Bad<Scheme>/Dusk",
+        scheme: "Bad<Scheme>",
+        palette: "Dusk",
+        brightness: "dark",
+        colors: { ...LATTE_COLORS },
+      },
+    ],
+  });
+
+  // Conversion failure: v1 untouched, no backup written, theme error reported.
+  {
+    const fake = fakeStorage({ [APPEARANCE_STORAGE_KEY]: unconvertibleRaw });
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") {
+      assert.equal(result.error.kind, "theme");
+      if (result.error.kind === "theme") {
+        assert.deepEqual(
+          result.error.errors.map((error) => [error.field, error.code]),
+          [["customSkins[0].scheme", "unsafe_text"]],
+        );
+      }
+    }
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), unconvertibleRaw);
+    assert.equal(fake.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
+    assert.deepEqual(fake.writes, []);
+  }
+
+  // Backup write failure: v1 untouched.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { failSetKeys: [APPEARANCE_V1_BACKUP_KEY] },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.equal(fake.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
+    assert.deepEqual(fake.writes, []);
+  }
+
+  // Backup lookup failure: migration refuses to run without knowing the backup state.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { failGetKeys: [APPEARANCE_V1_BACKUP_KEY] },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.deepEqual(fake.writes, []);
+  }
+
+  // Initial read failure: no writes happen and v1 stays in storage.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { failGetKeys: [APPEARANCE_STORAGE_KEY] },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.deepEqual(fake.writes, []);
+  }
+
+  // Main write failure: rollback is attempted and the backup stays available.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { failSetKeys: [APPEARANCE_STORAGE_KEY] },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.equal(fake.entries.get(APPEARANCE_V1_BACKUP_KEY), v1Raw);
+    assert.deepEqual(
+      fake.writes.map((write) => write.key),
+      [APPEARANCE_V1_BACKUP_KEY],
+    );
+    assert.deepEqual(
+      fake.attempts.map((attempt) => attempt.key),
+      [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY, APPEARANCE_STORAGE_KEY],
+    );
+    assert.equal(fake.attempts[2]?.value, v1Raw);
+  }
+
+  // Read-back failure after the main write: rollback restores the original v1 record.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { failGetAfterWriteKey: APPEARANCE_STORAGE_KEY },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.deepEqual(
+      fake.attempts.map((attempt) => attempt.key),
+      [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY, APPEARANCE_STORAGE_KEY],
+    );
+    assert.equal(fake.attempts[2]?.value, v1Raw);
+  }
+
+  // Silent write loss (read-back mismatch): rollback is attempted and v1 remains stored.
+  {
+    const fake = fakeStorage(
+      { [APPEARANCE_STORAGE_KEY]: v1Raw },
+      { ignoreSetKeys: [APPEARANCE_STORAGE_KEY] },
+    );
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    if (result.status === "failed") assert.equal(result.error.kind, "storage");
+    assert.equal(fake.entries.get(APPEARANCE_STORAGE_KEY), v1Raw);
+    assert.deepEqual(
+      fake.attempts.map((attempt) => attempt.key),
+      [APPEARANCE_V1_BACKUP_KEY, APPEARANCE_STORAGE_KEY, APPEARANCE_STORAGE_KEY],
+    );
+    assert.equal(fake.attempts[2]?.value, v1Raw);
+  }
+});
+
+test("migrateStoredAppearanceToV2 handles empty, corrupt, oversized, already-v2, and missing storage", () => {
+  // No window storage in the unit-test runtime and no explicit storage option.
+  assert.deepEqual(migrateStoredAppearanceToV2(), {
+    status: "unchanged",
+    state: V1_MIGRATION_DEFAULT_STATE,
+  });
+  assert.deepEqual(migrateStoredAppearanceToV2({}), {
+    status: "unchanged",
+    state: V1_MIGRATION_DEFAULT_STATE,
+  });
+
+  // Missing, empty, corrupt, and oversized records leave storage untouched.
+  const untouched: Array<string | undefined> = [
+    undefined,
+    "",
+    "not json",
+    "[]",
+    `{"version":1,"note":"${"a".repeat(MAX_APPEARANCE_RECORD_LENGTH)}"}`,
+  ];
+  for (const raw of untouched) {
+    const fake = fakeStorage(raw === undefined ? {} : { [APPEARANCE_STORAGE_KEY]: raw });
+    const result = migrateStoredAppearanceToV2({ storage: fake.storage });
+    assert.equal(result.status, "unchanged", String(raw));
+    assert.deepEqual(result.state, V1_MIGRATION_DEFAULT_STATE);
+    assert.deepEqual(fake.writes, []);
+    assert.equal(fake.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
+  }
+
+  // Already-v2 records are returned as parsed state without any writes or backup.
+  const v2Raw = serializeAppearanceRecordV2({
+    layout: "affection",
+    skinId: "Catppuccin/Mocha",
+    customSkins: [parsedTheme(validThemeInput())],
+  });
+  const already = fakeStorage({ [APPEARANCE_STORAGE_KEY]: v2Raw });
+  const result = migrateStoredAppearanceToV2({ storage: already.storage });
+  assert.equal(result.status, "unchanged");
+  assert.deepEqual(result.state, parseAppearanceRecordV2(v2Raw));
+  assert.equal(result.state.skinId, "Catppuccin/Mocha");
+  assert.equal(result.state.customSkins.length, 1);
+  assert.deepEqual(already.writes, []);
+  assert.equal(already.entries.has(APPEARANCE_V1_BACKUP_KEY), false);
+  assert.equal(already.entries.get(APPEARANCE_STORAGE_KEY), v2Raw);
 });
