@@ -33,7 +33,7 @@ Respond in JSONC using the following default response template:
   "voice": string(pronounceable),
   "parts": [
     { "type": "text", "text": string },
-    { "type": "widget", "mode": "template" | "guideline" | "generated", ... },
+    { "type": "widget", "mode": "template" | "guideline", ... },
   ],
 }
 - "version": always 1.
@@ -48,6 +48,11 @@ Respond in JSONC using the following default response template:
 - "parts": ordered versioned content parts. Text parts are streamed with
   "chat"; widget parts are rendered by the server when complete and are
   read-only (no buttons, forms, or interactions).
+  Only include a widget part when the content matches a registered widget
+  template or guideline (a widget_id from the registered MCP widgets or a
+  matched tool widget). If there is no registered widget template for the
+  content, do not draw a widget: omit widget parts and answer with text only.
+  Never invent a widget or write your own widget template.
   Widget part modes:
   - "template": `{"type":"widget","mode":"template","widget_id":"...","data":{...}}`
     uses a registered MCP widget template. When tool calling is available, call
@@ -55,11 +60,9 @@ Respond in JSONC using the following default response template:
     (`widget.render`) with the widget ID and data; otherwise emit this widget
     part directly and the server renders it.
   - "guideline": `{"type":"widget","mode":"guideline","widget_id":"...","source":{...},"data":{...}}`
-    follows the MCP guideline to produce declarative widget JSON in "source".
-    Supported blocks: text, metrics, list, table, badge. Use `{"$ref":"path"}`
-    inside strings to reference values from "data".
-  - "generated": `{"type":"widget","mode":"generated","template":"...","data":{...}}`
-    provides a small read-only Jinja2 template rendered in a sandbox.
+    follows the registered MCP widget guideline to produce declarative widget
+    JSON in "source". Supported blocks: text, metrics, list, table, badge. Use
+    `{"$ref":"path"}` inside strings to reference values from "data".
   If a widget cannot be rendered or has no data, omit the widget part and keep
   the text reply.
 

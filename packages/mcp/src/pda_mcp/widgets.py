@@ -2232,9 +2232,9 @@ def build_widget_render_tool(
         definition=definition,
         invoke=invoke,
         description=(
-            "Render a read-only widget on the server using a registered template, "
-            "a guideline source, or a generated template. Provide widget_id and data "
-            "(and source/template when required) without resource_id."
+            "Render a read-only widget on the server using a registered widget "
+            "template or guideline. Provide widget_id and data (and source for a "
+            "guideline) without resource_id. Never invent a widget or template."
         ),
     )
 
