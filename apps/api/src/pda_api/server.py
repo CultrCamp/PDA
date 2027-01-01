@@ -103,7 +103,10 @@ from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
-from pda_persistence.attachments import reap_pending_delete_blobs
+from pda_persistence.attachments import (
+    backfill_legacy_attachment_blobs,
+    reap_pending_delete_blobs,
+)
 from pda_persistence.auth_store import PostgresNormalizedAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
@@ -1192,6 +1195,21 @@ def create_server_app(
                         exception_class, reason = classify_exception(exc)
                         logger.error(
                             "attachment_reap_error exception_class=%s reason=%s "
+                            "traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
+                    try:
+                        await backfill_legacy_attachment_blobs(
+                            sessions, getattr(app.state, "file_storage", None)
+                        )
+                    except Exception as exc:  # noqa: BLE001 - backfill stays isolated.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "attachment_backfill_error exception_class=%s reason=%s "
                             "traceback=%s",
                             exception_class,
                             reason,

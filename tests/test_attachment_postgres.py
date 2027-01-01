@@ -4,13 +4,13 @@ import asyncio
 import logging
 import struct
 import zlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from pda_attachments import parse_attachment
@@ -22,8 +22,11 @@ from pda_file_storage import (
 )
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.attachments import (
+    BackfillResult,
     attachment_storage_key,
+    backfill_legacy_attachment_blobs,
     blob_binding,
+    name_binding,
     reap_pending_delete_blobs,
 )
 from pda_persistence.chat import (
@@ -75,6 +78,7 @@ class _ProviderSpy:
         write_before_failure: bool = False,
         adapter_override: str | None = None,
         fingerprint_override: str | None = None,
+        write_hook: Callable[[str, bytes], Awaitable[None]] | None = None,
     ) -> None:
         self._inner = inner
         self._read_error = read_error
@@ -85,6 +89,7 @@ class _ProviderSpy:
         self._write_before_failure = write_before_failure
         self._adapter_override = adapter_override
         self._fingerprint_override = fingerprint_override
+        self._write_hook = write_hook
         self.calls: list[tuple[str, str]] = []
 
     @property
@@ -97,6 +102,8 @@ class _ProviderSpy:
 
     async def write(self, key: str, data: bytes) -> None:
         self.calls.append(("write", key))
+        if self._write_hook is not None:
+            await self._write_hook(key, data)
         if self._write_error is None and not self._cancel_write:
             await self._inner.write(key, data)
             return
@@ -214,6 +221,54 @@ async def _seed(dsn: str):
             )
         )
     return engine, sessions, cipher, owner_id, conversation_id
+
+
+async def _seed_legacy_blob(
+    sessions,
+    cipher: ChatCipher,
+    owner_id: UUID,
+    conversation_id: UUID,
+    data: bytes,
+    *,
+    filename: str = "legacy.txt",
+    with_attachment: bool = True,
+    created_at: datetime | None = None,
+) -> tuple[UUID, UUID, bytes, int]:
+    attachment_id, ref = uuid4(), uuid4()
+    ciphertext, key_version = cipher.encrypt_bytes(data, blob_binding(ref))
+    blob_values: dict[str, object] = {
+        "ref": ref,
+        "owner_id": owner_id,
+        "content_cipher": ciphertext,
+        "key_version": key_version,
+    }
+    if created_at is not None:
+        blob_values["created_at"] = created_at
+    async with sessions() as session, session.begin():
+        await session.execute(insert(attachment_blob).values(**blob_values))
+        if with_attachment:
+            filename_cipher, filename_version = cipher.encrypt(
+                filename, name_binding(attachment_id)
+            )
+            await session.execute(
+                insert(message_attachment).values(
+                    id=attachment_id,
+                    owner_id=owner_id,
+                    conversation_id=conversation_id,
+                    message_id=None,
+                    ref=ref,
+                    filename_cipher=filename_cipher,
+                    filename_key_version=filename_version,
+                    kind="text",
+                    mime="text/plain",
+                    size=len(data),
+                    content_hash="0" * 64,
+                    consent=True,
+                    persistence=True,
+                    status="uploaded",
+                )
+            )
+    return attachment_id, ref, ciphertext, key_version
 
 
 def test_postgres_attachment_upload_attach_load_and_scope(
@@ -1653,5 +1708,479 @@ async def _exercise_reap_partial_failure(dsn: str, tmp_path: Path) -> None:
         assert retry.deleted == 1
         assert await _blob_count(sessions, owner_id) == 0
         assert await _provider_object_missing(provider, fail_key)
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_migrates_legacy_blobs_in_batches_and_is_idempotent(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_batches(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_batches(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    try:
+        seeded: list[tuple[UUID, UUID, bytes, bytes, int]] = []
+        base = datetime.now(UTC)
+        for index in range(3):
+            data = f"legacy batch original {index}".encode()
+            attachment_id, ref, ciphertext, key_version = await _seed_legacy_blob(
+                sessions,
+                cipher,
+                owner_id,
+                conversation_id,
+                data,
+                filename=f"legacy-{index}.txt",
+                created_at=base + timedelta(seconds=index),
+            )
+            seeded.append((attachment_id, ref, data, ciphertext, key_version))
+        first = await backfill_legacy_attachment_blobs(
+            sessions, provider, batch_size=2
+        )
+        assert first == BackfillResult(migrated=2, skipped=0, failed=0)
+        second = await backfill_legacy_attachment_blobs(
+            sessions, provider, batch_size=2
+        )
+        assert second == BackfillResult(migrated=1, skipped=0, failed=0)
+        for attachment_id, ref, data, ciphertext, key_version in seeded:
+            key = attachment_storage_key(owner_id, ref)
+            blob = await _blob_row(sessions, ref)
+            assert blob is not None
+            assert blob["storage_adapter"] == provider.adapter_type
+            assert blob["storage_key"] == key
+            assert blob["storage_fingerprint"] == provider.fingerprint
+            assert blob["storage_state"] == "stored"
+            assert bytes(blob["content_cipher"]) == ciphertext
+            assert blob["key_version"] == key_version
+            assert await provider.read_bytes(key, max_bytes=4096) == ciphertext
+            content, view = await chat.attachment_content(owner_id, attachment_id)
+            assert content == data
+            assert view.id == attachment_id
+        third = await backfill_legacy_attachment_blobs(
+            sessions, provider, batch_size=2
+        )
+        assert third == BackfillResult(migrated=0, skipped=0, failed=0)
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_failure_leaves_legacy_rows_and_retries(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_retry(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_retry(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    try:
+        seeded: list[tuple[UUID, bytes]] = []
+        for index in range(2):
+            _attachment_id, ref, ciphertext, _version = await _seed_legacy_blob(
+                sessions,
+                cipher,
+                owner_id,
+                conversation_id,
+                f"legacy retry {index}".encode(),
+                with_attachment=False,
+            )
+            seeded.append((ref, ciphertext))
+        failing = _ProviderSpy(provider, write_error="unavailable")
+        failed = await backfill_legacy_attachment_blobs(sessions, failing)
+        assert failed == BackfillResult(migrated=0, skipped=0, failed=2)
+        for ref, ciphertext in seeded:
+            blob = await _blob_row(sessions, ref)
+            assert blob is not None
+            assert blob["storage_adapter"] is None
+            assert blob["storage_key"] is None
+            assert blob["storage_fingerprint"] is None
+            assert blob["storage_state"] == "stored"
+            assert bytes(blob["content_cipher"]) == ciphertext
+        migrated = await backfill_legacy_attachment_blobs(sessions, provider)
+        assert migrated == BackfillResult(migrated=2, skipped=0, failed=0)
+        for ref, ciphertext in seeded:
+            key = attachment_storage_key(owner_id, ref)
+            blob = await _blob_row(sessions, ref)
+            assert blob is not None
+            assert blob["storage_key"] == key
+            assert await provider.read_bytes(key, max_bytes=4096) == ciphertext
+        spy = _ProviderSpy(provider)
+        again = await backfill_legacy_attachment_blobs(sessions, spy)
+        assert again == BackfillResult(migrated=0, skipped=0, failed=0)
+        assert spy.calls == []
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_failure_logs_only_safe_fields(
+    postgres_dsn: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pda_persistence.attachments")
+    asyncio.run(_exercise_backfill_safe_log(postgres_dsn, tmp_path, caplog))
+
+
+async def _exercise_backfill_safe_log(
+    dsn: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    filename = "confidential-backfill.txt"
+    plaintext = "confidential-backfill-plaintext"
+    secret = "sk-backfill-secret-never-logged"
+    data = f"{plaintext} {secret}".encode()
+    try:
+        _attachment_id, ref, ciphertext, _version = await _seed_legacy_blob(
+            sessions, cipher, owner_id, conversation_id, data, filename=filename
+        )
+        key = attachment_storage_key(owner_id, ref)
+        failing = _ProviderSpy(provider, write_error="unavailable")
+        result = await backfill_legacy_attachment_blobs(sessions, failing)
+        assert result == BackfillResult(migrated=0, skipped=0, failed=1)
+        log_text = caplog.text
+        assert "attachment_backfill_write_failed" in log_text
+        assert provider.adapter_type in log_text
+        assert key in log_text
+        assert "unavailable" in log_text
+        assert filename not in log_text
+        assert plaintext not in log_text
+        assert secret not in log_text
+        assert ciphertext.hex() not in log_text
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_noop_without_provider_or_legacy_rows(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_noop(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_noop(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    try:
+        assert await backfill_legacy_attachment_blobs(sessions, None) == (
+            BackfillResult()
+        )
+        _attachment_id, ref, _ciphertext, _version = await _seed_legacy_blob(
+            sessions,
+            cipher,
+            owner_id,
+            conversation_id,
+            b"noop legacy original",
+            with_attachment=False,
+        )
+        assert await backfill_legacy_attachment_blobs(sessions, None) == (
+            BackfillResult()
+        )
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_adapter"] is None
+        assert blob["storage_state"] == "stored"
+        # Remove the legacy row so only a provider-backed row remains.
+        async with sessions() as session, session.begin():
+            await session.execute(
+                delete(attachment_blob).where(attachment_blob.c.ref == ref)
+            )
+        parsed = parse_attachment(b"provider original", "provider.txt", "text/plain")
+        await chat.create_attachment(
+            owner_id,
+            conversation_id,
+            parsed,
+            b"provider original",
+            consent=True,
+            persistence=True,
+        )
+        spy = _ProviderSpy(provider)
+        assert await backfill_legacy_attachment_blobs(sessions, spy) == (
+            BackfillResult()
+        )
+        assert spy.calls == []
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_deletes_orphan_object_when_row_deleted_during_write(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_row_deleted(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_row_deleted(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    try:
+        _attachment_id, ref, _ciphertext, _version = await _seed_legacy_blob(
+            sessions,
+            cipher,
+            owner_id,
+            conversation_id,
+            b"deleted during write original",
+            with_attachment=False,
+        )
+        key = attachment_storage_key(owner_id, ref)
+
+        async def delete_row(_key: str, _data: bytes) -> None:
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    delete(attachment_blob).where(attachment_blob.c.ref == ref)
+                )
+
+        hooked = _ProviderSpy(provider, write_hook=delete_row)
+        result = await backfill_legacy_attachment_blobs(sessions, hooked)
+        assert result == BackfillResult(migrated=0, skipped=1, failed=0)
+        assert await _blob_row(sessions, ref) is None
+        assert ("delete", key) in hooked.calls
+        assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_keeps_object_when_concurrent_backfill_wins(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_concurrent_winner(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_concurrent_winner(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    try:
+        _attachment_id, ref, ciphertext, _version = await _seed_legacy_blob(
+            sessions,
+            cipher,
+            owner_id,
+            conversation_id,
+            b"concurrent winner original",
+            with_attachment=False,
+        )
+        key = attachment_storage_key(owner_id, ref)
+
+        async def claim_row(_key: str, _data: bytes) -> None:
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(attachment_blob)
+                    .where(attachment_blob.c.ref == ref)
+                    .values(
+                        storage_adapter=provider.adapter_type,
+                        storage_key=key,
+                        storage_fingerprint=provider.fingerprint,
+                        storage_state="stored",
+                    )
+                )
+
+        hooked = _ProviderSpy(provider, write_hook=claim_row)
+        result = await backfill_legacy_attachment_blobs(sessions, hooked)
+        assert result == BackfillResult(migrated=0, skipped=1, failed=0)
+        assert ("delete", key) not in hooked.calls
+        assert await provider.read_bytes(key, max_bytes=4096) == ciphertext
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_adapter"] == provider.adapter_type
+        assert blob["storage_key"] == key
+        assert blob["storage_fingerprint"] == provider.fingerprint
+        assert blob["storage_state"] == "stored"
+    finally:
+        await engine.dispose()
+
+
+def test_backfill_skips_pending_delete_row_and_reaper_cleans_it(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_pending_delete(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_pending_delete(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    try:
+        _attachment_id, ref, ciphertext, _version = await _seed_legacy_blob(
+            sessions,
+            cipher,
+            owner_id,
+            conversation_id,
+            b"detached during write original",
+            with_attachment=False,
+        )
+        key = attachment_storage_key(owner_id, ref)
+
+        async def detach_row(_key: str, _data: bytes) -> None:
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(attachment_blob)
+                    .where(attachment_blob.c.ref == ref)
+                    .values(
+                        storage_adapter=provider.adapter_type,
+                        storage_key=key,
+                        storage_fingerprint=provider.fingerprint,
+                        storage_state="pending_delete",
+                    )
+                )
+
+        hooked = _ProviderSpy(provider, write_hook=detach_row)
+        result = await backfill_legacy_attachment_blobs(sessions, hooked)
+        assert result == BackfillResult(migrated=0, skipped=1, failed=0)
+        assert ("delete", key) not in hooked.calls
+        assert await provider.read_bytes(key, max_bytes=4096) == ciphertext
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_state"] == "pending_delete"
+        reaped = await reap_pending_delete_blobs(sessions, provider)
+        assert reaped.deleted == 1
+        assert await _blob_row(sessions, ref) is None
+        assert await _provider_object_missing(provider, key)
+    finally:
+        await engine.dispose()
+
+
+class _UpdateFailingSession:
+    """AsyncSession proxy that raises on the first attachment_blob UPDATE."""
+
+    def __init__(self, session, owner) -> None:
+        self._session = session
+        self._owner = owner
+
+    async def __aenter__(self):
+        await self._session.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return await self._session.__aexit__(exc_type, exc, tb)
+
+    def begin(self):
+        return self._session.begin()
+
+    async def execute(self, statement, *args, **kwargs):
+        if self._owner.fail_update and getattr(statement, "is_update", False):
+            self._owner.fail_update = False
+            self._owner.update_attempts += 1
+            raise RuntimeError("simulated backfill update failure")
+        return await self._session.execute(statement, *args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._session, name)
+
+
+class _UpdateFailingSessionFactory:
+    """Wrap a session factory to fail one backfill CAS update after the write."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.fail_update = True
+        self.update_attempts = 0
+
+    def __call__(self) -> _UpdateFailingSession:
+        return _UpdateFailingSession(self._inner(), self)
+
+
+def test_backfill_update_failure_resumes_without_duplicate_objects(
+    postgres_dsn: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pda_persistence.attachments")
+    asyncio.run(_exercise_backfill_update_failure(postgres_dsn, tmp_path, caplog))
+
+
+async def _exercise_backfill_update_failure(
+    dsn: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    filename = "confidential-update-failure.txt"
+    plaintext = "confidential-update-failure-plaintext"
+    secret = "sk-update-secret-never-logged"
+    data = f"{plaintext} {secret}".encode()
+    try:
+        attachment_id, ref, ciphertext, _version = await _seed_legacy_blob(
+            sessions, cipher, owner_id, conversation_id, data, filename=filename
+        )
+        key = attachment_storage_key(owner_id, ref)
+        failing_sessions = _UpdateFailingSessionFactory(sessions)
+        interrupted = await backfill_legacy_attachment_blobs(
+            failing_sessions, provider
+        )
+        assert failing_sessions.update_attempts == 1
+        assert interrupted == BackfillResult(migrated=0, skipped=0, failed=1)
+        # The provider write completed before the DB CAS update failed, so the
+        # object is already on disk while the row is still legacy.
+        assert await provider.read_bytes(key, max_bytes=4096) == ciphertext
+        blob = await _blob_row(sessions, ref)
+        assert blob is not None
+        assert blob["storage_adapter"] is None
+        assert blob["storage_key"] is None
+        assert blob["storage_fingerprint"] is None
+        assert blob["storage_state"] == "stored"
+        assert bytes(blob["content_cipher"]) == ciphertext
+        log_text = caplog.text
+        assert "attachment_backfill_update_failed" in log_text
+        assert provider.adapter_type in log_text
+        assert key in log_text
+        assert "RuntimeError" in log_text
+        assert filename not in log_text
+        assert plaintext not in log_text
+        assert secret not in log_text
+        assert ciphertext.hex() not in log_text
+
+        # A later run resumes cleanly over the already-written object.
+        resumed = await backfill_legacy_attachment_blobs(sessions, provider)
+        assert resumed == BackfillResult(migrated=1, skipped=0, failed=0)
+        stored = await _blob_row(sessions, ref)
+        assert stored is not None
+        assert stored["storage_adapter"] == provider.adapter_type
+        assert stored["storage_key"] == key
+        assert stored["storage_fingerprint"] == provider.fingerprint
+        assert stored["storage_state"] == "stored"
+        files = sorted(
+            path.relative_to(tmp_path / "files").as_posix()
+            for path in (tmp_path / "files").rglob("*")
+            if path.is_file()
+        )
+        assert files == [f"attachments/{owner_id}/{ref}"]
+        content, view = await chat.attachment_content(owner_id, attachment_id)
+        assert content == data
+        assert view.id == attachment_id
+    finally:
+        await engine.dispose()
+
+
+def test_backfilled_attachment_compat_read_falls_back_to_db_cipher(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_backfill_compat(postgres_dsn, tmp_path))
+
+
+async def _exercise_backfill_compat(dsn: str, tmp_path: Path) -> None:
+    engine, sessions, cipher, owner_id, conversation_id = await _seed(dsn)
+    provider = _provider(tmp_path)
+    chat = PostgresChat(sessions, cipher, file_storage=provider)
+    data = b"backfilled compat original"
+    try:
+        attachment_id, ref, _ciphertext, _version = await _seed_legacy_blob(
+            sessions, cipher, owner_id, conversation_id, data
+        )
+        result = await backfill_legacy_attachment_blobs(sessions, provider)
+        assert result == BackfillResult(migrated=1, skipped=0, failed=0)
+        key = attachment_storage_key(owner_id, ref)
+        assert (await chat.attachment_content(owner_id, attachment_id))[0] == data
+        await provider.delete(key)
+        content, view = await chat.attachment_content(owner_id, attachment_id)
+        assert content == data
+        assert view.id == attachment_id
+        async with sessions() as session, session.begin():
+            await session.execute(
+                update(attachment_blob)
+                .where(attachment_blob.c.ref == ref)
+                .values(storage_adapter="s3_compatible")
+            )
+        with pytest.raises(AttachmentGone):
+            await chat.attachment_content(owner_id, attachment_id)
     finally:
         await engine.dispose()
