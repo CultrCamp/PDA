@@ -113,6 +113,23 @@ file_storage:
 
 **첨부 저장 전환과 `0049_attachment_file_storage`:** 첨부 원문은 활성 `FileStorageProvider`에 애플리케이션 암호문으로 저장하고 메타데이터는 DB에 유지하며, 기존 PostgreSQL `attachment_blob` 암호문은 호환 기간 동안 이중 읽기로 계속 읽습니다. 임시 대화 첨부는 메모리 기반 임시 저장소에만 두고 프로바이더에 쓰지 않습니다. 서버 기동 시 Alembic이 head까지 자동 적용하므로 새 버전으로 재기동할 때 `0049_attachment_file_storage`가 적용됩니다(기존 행은 DB 암호문 기반 `stored`로 해석). 호환 기간 동안 서버 정리 루프의 자동 백그라운드 백필이 `content_cipher`만 있는 레거시 행을 활성 프로바이더의 `attachments/{owner_id}/{ref}`로 멱등·유한 배치 복사해 `storage_adapter`·`storage_key`·`storage_fingerprint`·`storage_state='stored'`를 기록하며, `content_cipher`는 호환·롤백을 위해 유지합니다. 레거시 행이 없으면 아무 작업도 하지 않고, 일시적인 프로바이더 장애 시 다음 주기에 재시도하며 채팅 처리를 차단하지 않습니다. `0049` downgrade 전에는 프로바이더에만 있는 신규 첨부를 역방향 복사로 DB `content_cipher`에 되돌려야 합니다. 그렇지 않으면 이전 버전에서 해당 첨부를 읽을 수 없습니다. 삭제·만료된 첨부의 프로바이더 객체 삭제는 비동기로 재시도하며, 일시적인 저장소 장애 중에는 DB 삭제가 먼저 완료되어 프로바이더 객체가 잠시 뒤처질 수 있고 이후 정리 주기에서 제거되며 채팅 처리를 차단하지 않습니다.
 
+**첨부 마이그레이션 CLI(`pda_persistence.attachment_migration`):** `0049_attachment_file_storage` 전환과 롤백을 위해 운영자는 다음 명령으로 기존 첨부 암호문을 활성 `file_storage` 프로바이더로 일괄 이전하거나 되돌립니다.
+
+```bash
+uv run --locked python -m pda_persistence.attachment_migration --mode forward
+uv run --locked python -m pda_persistence.attachment_migration --mode reverse
+```
+
+- 설정 파일은 `--config` > `PDA_CONFIG_FILE` > 기본값 `deploy/config.yaml` 순서로 결정하며 `system_file_io`와 `s3_compatible`을 모두 지원합니다.
+- `system_file_io`(특히 상대 `root_dir`)에서는 CLI를 서버의 작업 디렉터리에서 실행하거나 서버 컨테이너 안에서 동일한 마운트 볼륨과 설정으로 실행해야 `storage_fingerprint`가 서버와 일치합니다. 지문이 다른 환경에서 실행하면 `storage_fingerprint_mismatch`로 중단됩니다.
+- `--mode forward`(기본값)는 PostgreSQL `attachment_blob.content_cipher`만 있는 레거시 행을 활성 프로바이더로 복사하고 호환 기간 동안 `content_cipher`를 유지합니다. 서버 자동 백필과 같은 백필 경계를 사용하므로 서버 자동 백필과 함께 실행해도 안전합니다.
+- `--mode reverse`는 프로바이더에만 있고 `storage_state='stored'`인 첨부를 DB `content_cipher`로 되돌립니다. `0049_attachment_file_storage`를 downgrade하기 전에 유지보수 창에서 신규 업로드를 중지한 뒤 실행해야 하며, 그래야 이전 버전에서도 해당 첨부를 읽을 수 있습니다.
+- 옵션: `--dry-run`(쓰기 없이 대상 수만 확인), `--batch-size`, `--max-retries`, `--retry-delay-seconds`. 실행은 멱등·재개 가능하며 중단 후 다시 실행하면 남은 대상을 이어서 처리합니다. 결과는 개수만 담은 JSON 요약으로 출력합니다.
+- 종료 코드: `0` 정상 완료, `1` 미완료 또는 일부 실패, `2` 설정·CLI 인자 오류, `130` 중단(인터럽트).
+- `0049` downgrade 전에 `pending`과 `pending_delete` 행이 남아 있지 않도록 정리해야 합니다. downgrade는 `content_cipher`가 NULL인 행이 하나라도 있으면 거부됩니다.
+- `0049_attachment_file_storage` downgrade가 성공한 뒤 이전 서버 버전을 재개하기 전에, 마이그레이션된 `attachments/` 객체를 파일 저장소 프로바이더에서 퍼지·정리해야 삭제·만료된 첨부가 외부 저장소에 관리되지 않은 채 남지 않습니다.
+- 출력과 로그에는 비밀값, 서명 URL, 파일 이름, 평문, 개인 경로를 포함하지 않습니다.
+
 **번들 일정 MCP 저장 경로:** 선택적 `server.mcp_schedule_data_dir`는 번들 일정 MCP의 로컬 저장 디렉터리입니다. 기본값은 `./deploy/.smoke-secrets/schedule`이며, 서버 작업 디렉터리 기준 상대 경로는 번들 시딩 시 절대 경로로 해석되어 일정 MCP의 `--data-dir` 인수로 전달됩니다. 일정·할 일(VTODO)·리마인더는 리소스별 `<resource>.json` 파일(`version: 1`)에 저장되고, 현재 번들 시딩은 `default` 리소스를 사용합니다. 이 디렉터리는 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 읽기 전용 루트 파일시스템이나 Compose 프로필에서는 쓰기 가능한 볼륨(예: `/state/schedule`)을 마운트하고 경로를 설정합니다. 파일에는 개인 일정 내용이 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다. 값을 바꾸면 다음 기동 또는 초기 설정 완료 시 번들 일정 통합의 인수가 갱신되며 기존 활성·위젯 토글은 유지됩니다. 필드가 없는 기존 YAML은 기본값을 사용합니다.
 
 **로그 파일·회전·보존(`server.logging.file`):** 선택적 `server.logging.file`을 설정하면 서버는 콘솔과 같은 이벤트를 해당 파일에 추가(append)합니다. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다. POSIX에서는 서버가 새로 생성한 부모 디렉터리만 `0700`으로 설정하고, 이미 존재하던 부모 디렉터리의 권한은 변경하지 않습니다. 로그 파일은 새로 생성하거나 기존 권한을 `0600`으로 보정하고, 회전된 파일(`<file>.1` … `<file>.N`)도 `0600`을 유지합니다. Windows에서는 POSIX 권한 비트를 적용하지 않으며 대상 디렉터리의 상속된 NTFS ACL을 따릅니다. 서비스 사용자 소유의 전용 로그 디렉터리 사용을 권장하며 `/tmp` 같은 공유 디렉터리는 피합니다. 기존 부모 디렉터리의 권한은 서버가 바꾸지 않으므로 운영자가 별도로 제한해야 합니다. 운영 로그는 `server.logging.max_bytes`(기본 `10485760` = 10 MiB, 허용 범위 1024–1073741824)에 도달하면 크기 기준으로 회전하고, `server.logging.backup_count`(기본 `5`, 허용 범위 0–100)개의 이전 파일을 보존한 뒤 가장 오래된 파일을 삭제합니다. 따라서 보존 로그 용량은 대략 `(backup_count + 1) × max_bytes`로 제한됩니다. 운영 로그에는 `retention_days`를 적용하지 않습니다. 파일 sink를 열 수 없으면 예외를 요청 처리 경로로 전파하지 않고 파일 로그 없이 콘솔 로그로 계속 기동합니다. sink 쓰기 실패는 `SafeSink`가 격리해 `logging_sink_failed` 대체 기록과 실패 집계만 남깁니다. `server.logging.file`이 `null`이면 운영 로그는 콘솔에만 출력합니다. 대화 원문은 운영 로그 파일이 아니라 아래의 격리 content sink에만 기록됩니다.

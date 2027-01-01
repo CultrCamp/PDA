@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
@@ -63,6 +64,51 @@ class BackfillResult:
     migrated: int = 0
     skipped: int = 0
     failed: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RowMigrationOutcome:
+    outcome: Literal["migrated", "skipped", "failed"]
+    retries: int = 0
+
+
+class _ProviderFailure(Exception):
+    """Safe internal carrier for a provider failure after retries."""
+
+    def __init__(self, error: BaseException, retries: int) -> None:
+        super().__init__()
+        self.error = error
+        self.retries = retries
+
+
+async def _retry_provider_operation[T](
+    operation: Callable[[], Awaitable[T]],
+    *,
+    max_retries: int,
+    retry_delay_seconds: float,
+) -> tuple[T, int]:
+    """Run one provider call, retrying only retryable ``FileStorageError``."""
+    retries = 0
+    while True:
+        try:
+            return await operation(), retries
+        except asyncio.CancelledError:
+            raise
+        except FileStorageError as exc:
+            if not exc.retryable or retries >= max_retries:
+                raise _ProviderFailure(exc, retries) from None
+            delay = retry_delay_seconds * (2**retries)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            retries += 1
+        except Exception as exc:  # noqa: BLE001 - row helper reports a safe code.
+            raise _ProviderFailure(exc, retries) from None
+
+
+def _provider_failure_code(error: BaseException) -> str:
+    if isinstance(error, FileStorageError):
+        return error.code
+    return type(error).__name__
 
 
 def attachment_storage_key(owner_id: UUID, ref: UUID) -> str:
@@ -867,6 +913,172 @@ class PostgresAttachmentStore:
         return items
 
 
+async def migrate_legacy_blob_row(
+    session_factory,
+    file_storage: FileStorageProvider,
+    *,
+    ref: UUID,
+    owner_id: UUID,
+    max_retries: int = 0,
+    retry_delay_seconds: float = 0.0,
+) -> RowMigrationOutcome:
+    """Copy one legacy database-only blob into the active file storage provider.
+
+    Existing ciphertext is copied verbatim (no decrypt/re-encrypt) and the row
+    keeps ``content_cipher`` and ``key_version`` during the compatibility
+    period. Provider I/O never happens inside a DB transaction.
+    """
+    key = attachment_storage_key(owner_id, ref)
+    # Fetch only this row's ciphertext in a short read session so peak
+    # memory stays at one attachment at a time.
+    async with session_factory() as session:
+        content_row = (
+            await session.execute(
+                select(attachment_blob.c.content_cipher).where(
+                    attachment_blob.c.ref == ref,
+                    attachment_blob.c.content_cipher.is_not(None),
+                    attachment_blob.c.storage_adapter.is_(None),
+                    attachment_blob.c.storage_state == "stored",
+                )
+            )
+        ).first()
+    if content_row is None or content_row[0] is None:
+        # The row disappeared or was already migrated/detached.
+        return RowMigrationOutcome("skipped")
+    ciphertext = bytes(content_row[0])
+    try:
+        _result, retries = await _retry_provider_operation(
+            lambda: file_storage.write(key, ciphertext),
+            max_retries=max_retries,
+            retry_delay_seconds=retry_delay_seconds,
+        )
+    except _ProviderFailure as failure:
+        logger.warning(
+            "attachment_backfill_write_failed adapter=%s key=%s code=%s",
+            file_storage.adapter_type,
+            key,
+            _provider_failure_code(failure.error),
+        )
+        return RowMigrationOutcome("failed", failure.retries)
+
+    try:
+        async with session_factory() as session, session.begin():
+            result = await session.execute(
+                update(attachment_blob)
+                .where(
+                    attachment_blob.c.ref == ref,
+                    attachment_blob.c.storage_adapter.is_(None),
+                    attachment_blob.c.storage_state == "stored",
+                )
+                .values(
+                    storage_adapter=file_storage.adapter_type,
+                    storage_key=key,
+                    storage_fingerprint=file_storage.fingerprint,
+                    storage_state="stored",
+                )
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one row must not block others.
+        logger.warning(
+            "attachment_backfill_update_failed adapter=%s key=%s code=%s",
+            file_storage.adapter_type,
+            key,
+            type(exc).__name__,
+        )
+        return RowMigrationOutcome("failed", retries)
+    if affected_rows(result) == 1:
+        return RowMigrationOutcome("migrated", retries)
+
+    # The CAS lost: a concurrent backfill won, the row changed, or it was
+    # deleted. Only drop the object we just wrote when nobody references it.
+    async with session_factory() as session:
+        current = (
+            (
+                await session.execute(
+                    select(
+                        attachment_blob.c.storage_adapter,
+                        attachment_blob.c.storage_key,
+                        attachment_blob.c.storage_fingerprint,
+                    ).where(attachment_blob.c.ref == ref)
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if (
+        current is not None
+        and current["storage_adapter"] == file_storage.adapter_type
+        and current["storage_key"] == key
+        and current["storage_fingerprint"] == file_storage.fingerprint
+    ):
+        return RowMigrationOutcome("skipped", retries)
+    with suppress(FileStorageError):
+        await file_storage.delete(key)
+    return RowMigrationOutcome("skipped", retries)
+
+
+async def restore_provider_blob_row(
+    session_factory,
+    file_storage: FileStorageProvider,
+    *,
+    ref: UUID,
+    storage_key: str,
+    max_retries: int = 0,
+    retry_delay_seconds: float = 0.0,
+) -> RowMigrationOutcome:
+    """Copy one provider-backed ciphertext back into ``attachment_blob``.
+
+    The provider object and its storage pointer fields are preserved so the
+    current read path stays consistent and the ``0049`` downgrade guard passes
+    only after every blob has a database copy again.
+    """
+    try:
+        ciphertext, retries = await _retry_provider_operation(
+            lambda: file_storage.read_bytes(
+                storage_key, max_bytes=DEFAULT_LIMITS.max_bytes + 4096
+            ),
+            max_retries=max_retries,
+            retry_delay_seconds=retry_delay_seconds,
+        )
+    except _ProviderFailure as failure:
+        logger.warning(
+            "attachment_reverse_read_failed adapter=%s key=%s code=%s",
+            file_storage.adapter_type,
+            storage_key,
+            _provider_failure_code(failure.error),
+        )
+        return RowMigrationOutcome("failed", failure.retries)
+
+    try:
+        async with session_factory() as session, session.begin():
+            result = await session.execute(
+                update(attachment_blob)
+                .where(
+                    attachment_blob.c.ref == ref,
+                    attachment_blob.c.content_cipher.is_(None),
+                    attachment_blob.c.storage_adapter == file_storage.adapter_type,
+                    attachment_blob.c.storage_fingerprint == file_storage.fingerprint,
+                    attachment_blob.c.storage_key == storage_key,
+                    attachment_blob.c.storage_state == "stored",
+                )
+                .values(content_cipher=ciphertext)
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one row must not block others.
+        logger.warning(
+            "attachment_reverse_update_failed adapter=%s key=%s code=%s",
+            file_storage.adapter_type,
+            storage_key,
+            type(exc).__name__,
+        )
+        return RowMigrationOutcome("failed", retries)
+    if affected_rows(result) == 1:
+        return RowMigrationOutcome("migrated", retries)
+    return RowMigrationOutcome("skipped", retries)
+
+
 async def backfill_legacy_attachment_blobs(
     session_factory,
     file_storage: FileStorageProvider | None,
@@ -913,107 +1125,19 @@ async def backfill_legacy_attachment_blobs(
     skipped = 0
     failed = 0
     for row in legacy:
-        ref = row["ref"]
-        key = attachment_storage_key(row["owner_id"], ref)
-        # Fetch only this row's ciphertext in a short read session so peak
-        # memory stays at one attachment at a time.
-        async with session_factory() as session:
-            content_row = (
-                await session.execute(
-                    select(attachment_blob.c.content_cipher).where(
-                        attachment_blob.c.ref == ref,
-                        attachment_blob.c.content_cipher.is_not(None),
-                        attachment_blob.c.storage_adapter.is_(None),
-                        attachment_blob.c.storage_state == "stored",
-                    )
-                )
-            ).first()
-        if content_row is None or content_row[0] is None:
-            # The row disappeared or was already migrated/detached.
-            skipped += 1
-            continue
-        ciphertext = bytes(content_row[0])
-        try:
-            await file_storage.write(key, ciphertext)
-        except asyncio.CancelledError:
-            raise
-        except FileStorageError as exc:
-            failed += 1
-            logger.warning(
-                "attachment_backfill_write_failed adapter=%s key=%s code=%s",
-                file_storage.adapter_type,
-                key,
-                exc.code,
-            )
-            continue
-        except Exception as exc:  # noqa: BLE001 - one row must not block others.
-            failed += 1
-            logger.warning(
-                "attachment_backfill_write_failed adapter=%s key=%s code=%s",
-                file_storage.adapter_type,
-                key,
-                type(exc).__name__,
-            )
-            continue
-
-        try:
-            async with session_factory() as session, session.begin():
-                result = await session.execute(
-                    update(attachment_blob)
-                    .where(
-                        attachment_blob.c.ref == ref,
-                        attachment_blob.c.storage_adapter.is_(None),
-                        attachment_blob.c.storage_state == "stored",
-                    )
-                    .values(
-                        storage_adapter=file_storage.adapter_type,
-                        storage_key=key,
-                        storage_fingerprint=file_storage.fingerprint,
-                        storage_state="stored",
-                    )
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - one row must not block others.
-            failed += 1
-            logger.warning(
-                "attachment_backfill_update_failed adapter=%s key=%s code=%s",
-                file_storage.adapter_type,
-                key,
-                type(exc).__name__,
-            )
-            continue
-        if affected_rows(result) == 1:
+        outcome = await migrate_legacy_blob_row(
+            session_factory,
+            file_storage,
+            ref=row["ref"],
+            owner_id=row["owner_id"],
+            max_retries=0,
+        )
+        if outcome.outcome == "migrated":
             migrated += 1
-            continue
-
-        # The CAS lost: a concurrent backfill won, the row changed, or it was
-        # deleted. Only drop the object we just wrote when nobody references it.
-        async with session_factory() as session:
-            current = (
-                (
-                    await session.execute(
-                        select(
-                            attachment_blob.c.storage_adapter,
-                            attachment_blob.c.storage_key,
-                            attachment_blob.c.storage_fingerprint,
-                        ).where(attachment_blob.c.ref == ref)
-                    )
-                )
-                .mappings()
-                .first()
-            )
-        if (
-            current is not None
-            and current["storage_adapter"] == file_storage.adapter_type
-            and current["storage_key"] == key
-            and current["storage_fingerprint"] == file_storage.fingerprint
-        ):
+        elif outcome.outcome == "skipped":
             skipped += 1
-            continue
-        with suppress(FileStorageError):
-            await file_storage.delete(key)
-        skipped += 1
+        else:
+            failed += 1
 
     return BackfillResult(migrated=migrated, skipped=skipped, failed=failed)
 
