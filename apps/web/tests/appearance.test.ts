@@ -5439,3 +5439,583 @@ test("#137 AppearanceSettings exposes non-color contrast warning cues", () => {
   assert.ok(source.includes("대비 기준 미달 {previewWarnings.length}건"));
   assert.ok(source.includes('<span aria-hidden="true">⚠</span>'));
 });
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: migration, regression, and visual test gaps (#138)
+// ---------------------------------------------------------------------------
+
+const SAMPLE_DUSK_COLORS: PaletteColors = {
+  ...getSkinById("Catppuccin/Mocha").colors,
+  overlay0: "#4b5563",
+  surface1: "#374151",
+  surface2: "#1f2937",
+};
+
+// Frozen literal snapshot of the 32 v1 `--color-*` tokens for the four
+// Catppuccin skins and the sample custom v1 skin `Sample/Dusk`
+// (docs/COLOR_SCHEME.md §5.2 and §9). Any change to a value is a visible
+// regression that must be justified explicitly.
+const V1_32_TOKEN_SNAPSHOT: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "Catppuccin/Latte": {
+    "--color-bg": "#dce0e8",
+    "--color-base": "#eff1f5",
+    "--color-surface": "#e6e9ef",
+    "--color-surface-2": "#ccd0da",
+    "--color-border": "#bcc0cc",
+    "--color-border-strong": "#acb0be",
+    "--color-text": "#4c4f69",
+    "--color-text-muted": "#5c5f77",
+    "--color-primary": "#8839ef",
+    "--color-on-primary": "#eff1f5",
+    "--color-primary-soft": "#dcd0f4",
+    "--color-focus": "#1e66f5",
+    "--color-danger": "#d20f39",
+    "--color-danger-bg": "#eacdd7",
+    "--color-danger-border": "#e28ba0",
+    "--color-warning": "#df8e1d",
+    "--color-warning-bg": "#ebdbc5",
+    "--color-warning-border": "#e7c089",
+    "--color-success": "#40a02b",
+    "--color-success-bg": "#d0e2d1",
+    "--color-info": "#1e66f5",
+    "--color-info-bg": "#cedbf5",
+    "--color-info-border": "#91b2f5",
+    "--color-stage-bg": "radial-gradient(circle at 50% 24%, #eaecf1 0%, #e6e9ef 100%)",
+    "--color-overlay-bg": "rgba(239, 241, 245, 0.92)",
+    "--color-backdrop": "rgba(220, 224, 232, 0.5)",
+    "--color-shadow": "rgba(220, 224, 232, 0.35)",
+    "--color-text-shadow": "rgba(239, 241, 245, 0.85)",
+    "--color-input-bg": "rgba(239, 241, 245, 0.55)",
+    "--color-input-border": "rgba(156, 160, 176, 0.6)",
+    "--color-scrim": "rgba(220, 224, 232, 0.72)",
+    "--color-scrim-end": "rgba(220, 224, 232, 0)",
+  },
+  "Catppuccin/Frappé": {
+    "--color-bg": "#232634",
+    "--color-base": "#303446",
+    "--color-surface": "#292c3c",
+    "--color-surface-2": "#414559",
+    "--color-border": "#51576d",
+    "--color-border-strong": "#626880",
+    "--color-text": "#c6d0f5",
+    "--color-text-muted": "#b5bfe2",
+    "--color-primary": "#ca9ee6",
+    "--color-on-primary": "#303446",
+    "--color-primary-soft": "#4c4763",
+    "--color-focus": "#8caaee",
+    "--color-danger": "#e78284",
+    "--color-danger-bg": "#4d4050",
+    "--color-danger-border": "#825762",
+    "--color-warning": "#e5c890",
+    "--color-warning-bg": "#585556",
+    "--color-warning-border": "#8b7e6b",
+    "--color-success": "#a6d189",
+    "--color-success-bg": "#455052",
+    "--color-info": "#8caaee",
+    "--color-info-bg": "#3f4761",
+    "--color-info-border": "#596992",
+    "--color-stage-bg": "radial-gradient(circle at 50% 24%, #333749 0%, #292c3c 100%)",
+    "--color-overlay-bg": "rgba(48, 52, 70, 0.92)",
+    "--color-backdrop": "rgba(35, 38, 52, 0.5)",
+    "--color-shadow": "rgba(35, 38, 52, 0.35)",
+    "--color-text-shadow": "rgba(48, 52, 70, 0.85)",
+    "--color-input-bg": "rgba(48, 52, 70, 0.55)",
+    "--color-input-border": "rgba(115, 121, 148, 0.6)",
+    "--color-scrim": "rgba(35, 38, 52, 0.72)",
+    "--color-scrim-end": "rgba(35, 38, 52, 0)",
+  },
+  "Catppuccin/Macchiato": {
+    "--color-bg": "#181926",
+    "--color-base": "#24273a",
+    "--color-surface": "#1e2030",
+    "--color-surface-2": "#363a4f",
+    "--color-border": "#494d64",
+    "--color-border-strong": "#5b6078",
+    "--color-text": "#cad3f5",
+    "--color-text-muted": "#b8c0e0",
+    "--color-primary": "#c6a0f6",
+    "--color-on-primary": "#24273a",
+    "--color-primary-soft": "#413d5c",
+    "--color-focus": "#8aadf4",
+    "--color-danger": "#ed8796",
+    "--color-danger-bg": "#443649",
+    "--color-danger-border": "#7e5263",
+    "--color-warning": "#eed49f",
+    "--color-warning-bg": "#504d50",
+    "--color-warning-border": "#897e6d",
+    "--color-success": "#a6da95",
+    "--color-success-bg": "#3b474a",
+    "--color-info": "#8aadf4",
+    "--color-info-bg": "#343c58",
+    "--color-info-border": "#52638e",
+    "--color-stage-bg": "radial-gradient(circle at 50% 24%, #272a3d 0%, #1e2030 100%)",
+    "--color-overlay-bg": "rgba(36, 39, 58, 0.92)",
+    "--color-backdrop": "rgba(24, 25, 38, 0.5)",
+    "--color-shadow": "rgba(24, 25, 38, 0.35)",
+    "--color-text-shadow": "rgba(36, 39, 58, 0.85)",
+    "--color-input-bg": "rgba(36, 39, 58, 0.55)",
+    "--color-input-border": "rgba(110, 115, 141, 0.6)",
+    "--color-scrim": "rgba(24, 25, 38, 0.72)",
+    "--color-scrim-end": "rgba(24, 25, 38, 0)",
+  },
+  "Catppuccin/Mocha": {
+    "--color-bg": "#11111b",
+    "--color-base": "#1e1e2e",
+    "--color-surface": "#181825",
+    "--color-surface-2": "#313244",
+    "--color-border": "#45475a",
+    "--color-border-strong": "#585b70",
+    "--color-text": "#cdd6f4",
+    "--color-text-muted": "#bac2de",
+    "--color-primary": "#cba6f7",
+    "--color-on-primary": "#1e1e2e",
+    "--color-primary-soft": "#3d3652",
+    "--color-focus": "#89b4fa",
+    "--color-danger": "#f38ba8",
+    "--color-danger-bg": "#402f42",
+    "--color-danger-border": "#7e4f65",
+    "--color-warning": "#f9e2af",
+    "--color-warning-bg": "#4e494a",
+    "--color-warning-border": "#8c806f",
+    "--color-success": "#a6e3a1",
+    "--color-success-bg": "#364143",
+    "--color-info": "#89b4fa",
+    "--color-info-bg": "#2f364f",
+    "--color-info-border": "#4e628a",
+    "--color-stage-bg": "radial-gradient(circle at 50% 24%, #212131 0%, #181825 100%)",
+    "--color-overlay-bg": "rgba(30, 30, 46, 0.92)",
+    "--color-backdrop": "rgba(17, 17, 27, 0.5)",
+    "--color-shadow": "rgba(17, 17, 27, 0.35)",
+    "--color-text-shadow": "rgba(30, 30, 46, 0.85)",
+    "--color-input-bg": "rgba(30, 30, 46, 0.55)",
+    "--color-input-border": "rgba(108, 112, 134, 0.6)",
+    "--color-scrim": "rgba(17, 17, 27, 0.72)",
+    "--color-scrim-end": "rgba(17, 17, 27, 0)",
+  },
+  "Sample/Dusk": {
+    "--color-bg": "#11111b",
+    "--color-base": "#1e1e2e",
+    "--color-surface": "#181825",
+    "--color-surface-2": "#313244",
+    "--color-border": "#374151",
+    "--color-border-strong": "#1f2937",
+    "--color-text": "#cdd6f4",
+    "--color-text-muted": "#bac2de",
+    "--color-primary": "#cba6f7",
+    "--color-on-primary": "#1e1e2e",
+    "--color-primary-soft": "#3d3652",
+    "--color-focus": "#89b4fa",
+    "--color-danger": "#f38ba8",
+    "--color-danger-bg": "#402f42",
+    "--color-danger-border": "#7e4f65",
+    "--color-warning": "#f9e2af",
+    "--color-warning-bg": "#4e494a",
+    "--color-warning-border": "#8c806f",
+    "--color-success": "#a6e3a1",
+    "--color-success-bg": "#364143",
+    "--color-info": "#89b4fa",
+    "--color-info-bg": "#2f364f",
+    "--color-info-border": "#4e628a",
+    "--color-stage-bg": "radial-gradient(circle at 50% 24%, #212131 0%, #181825 100%)",
+    "--color-overlay-bg": "rgba(30, 30, 46, 0.92)",
+    "--color-backdrop": "rgba(17, 17, 27, 0.5)",
+    "--color-shadow": "rgba(17, 17, 27, 0.35)",
+    "--color-text-shadow": "rgba(30, 30, 46, 0.85)",
+    "--color-input-bg": "rgba(30, 30, 46, 0.55)",
+    "--color-input-border": "rgba(75, 85, 99, 0.6)",
+    "--color-scrim": "rgba(17, 17, 27, 0.72)",
+    "--color-scrim-end": "rgba(17, 17, 27, 0)",
+  },
+};
+
+const SAMPLE_DUSK_V1_SKIN = {
+  id: "Sample/Dusk",
+  scheme: "Sample",
+  palette: "Dusk",
+  brightness: "dark",
+  colors: SAMPLE_DUSK_COLORS,
+};
+
+function sampleDuskV2Theme(): ThemeDefinition {
+  const validated = validateCustomSkin(
+    {
+      scheme: "Sample",
+      palette: "Dusk",
+      brightness: "dark",
+      colors: SAMPLE_DUSK_COLORS,
+    },
+    BUILTIN_SKINS,
+  );
+  if (!validated.ok) assert.fail("Sample/Dusk must validate as a v1 skin");
+  const adapted = adaptLegacyColorSkinToV2(validated.skin);
+  if (!adapted.ok) assert.fail("Sample/Dusk must adapt to a v2 theme");
+  return adapted.theme;
+}
+
+function v2ThemeForSnapshot(label: string): ThemeSkin {
+  if (label === "Sample/Dusk") return sampleDuskV2Theme();
+  const preset = BUILTIN_THEME_PRESETS.find((item) => item.id === label);
+  if (!preset) assert.fail(`missing built-in preset: ${label}`);
+  return preset;
+}
+
+function assertV1SnapshotParity(
+  cssVars: Readonly<Record<string, string>>,
+  expected: Readonly<Record<string, string>>,
+  label: string,
+): void {
+  let exactMatches = 0;
+  let semanticMatches = 0;
+  for (const [name, v1Value] of Object.entries(expected)) {
+    const value = cssVars[name];
+    assert.notEqual(value, undefined, `${label}: ${name}`);
+    if (name === "--color-input-border") {
+      // v1 rgba(overlay0, 0.6) and the v2 #rrggbb99 override are equal colors.
+      assert.notEqual(value, v1Value, `${label}: ${name}`);
+      assert.deepEqual(
+        parseCssColorChannels(value),
+        parseCssColorChannels(v1Value),
+        `${label}: ${name}`,
+      );
+      semanticMatches += 1;
+    } else {
+      assert.equal(value, v1Value, `${label}: ${name}`);
+      exactMatches += 1;
+    }
+  }
+  assert.equal(exactMatches, 31, label);
+  assert.equal(semanticMatches, 1, label);
+}
+
+function projectToV1Names(
+  cssVars: Readonly<Record<string, string>>,
+  expected: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(Object.keys(expected).map((name) => [name, cssVars[name] ?? ""]));
+}
+
+test("#138 G1 frozen literal 32-token snapshot matches deriveColorTokens for Catppuccin 4 and Sample/Dusk", () => {
+  const labels = Object.keys(V1_32_TOKEN_SNAPSHOT);
+  assert.deepEqual(labels, [
+    "Catppuccin/Latte",
+    "Catppuccin/Frappé",
+    "Catppuccin/Macchiato",
+    "Catppuccin/Mocha",
+    "Sample/Dusk",
+  ]);
+  for (const [label, expected] of Object.entries(V1_32_TOKEN_SNAPSHOT)) {
+    assert.equal(Object.keys(expected).length, 32, label);
+    const colors = label === "Sample/Dusk" ? SAMPLE_DUSK_COLORS : getSkinById(label).colors;
+    assert.deepEqual(deriveColorTokens(colors), expected, label);
+  }
+});
+
+test("#138 G1 v2 resolution and v1 -> v2 migration reproduce the frozen 32-token snapshot", () => {
+  for (const [label, expected] of Object.entries(V1_32_TOKEN_SNAPSHOT)) {
+    // (b) v2 resolution projected onto the 32 v1 token names.
+    const v2Vars = resolvedThemeCssVariables(resolveSkinTheme(v2ThemeForSnapshot(label)));
+    assert.equal(Object.keys(v2Vars).length, 41, label);
+    const projected = projectToV1Names(v2Vars, expected);
+    assert.deepEqual(Object.keys(projected), Object.keys(expected), label);
+    assertV1SnapshotParity(projected, expected, `v2 ${label}`);
+
+    // (c) migrating a seeded v1 record and resolving its active skin.
+    const raw =
+      label === "Sample/Dusk"
+        ? JSON.stringify({
+            version: 1,
+            layout: "affection",
+            skin: "Sample/Dusk",
+            customSkins: [SAMPLE_DUSK_V1_SKIN],
+          })
+        : JSON.stringify({ version: 1, layout: "affection", skin: label, customSkins: [] });
+    const migrated = migrateAppearanceRecordToV2(raw);
+    assert.equal(migrated.ok, true, label);
+    if (!migrated.ok) continue;
+    assert.equal(migrated.migrated, true, label);
+    const activeSkin = getSkinForId(migrated.state.skinId, migrated.state.customSkins);
+    assert.equal(activeSkin.id, label, label);
+    const migratedVars = resolvedThemeCssVariables(resolveSkinTheme(activeSkin));
+    assert.equal(Object.keys(migratedVars).length, 41, label);
+    assertV1SnapshotParity(
+      projectToV1Names(migratedVars, expected),
+      expected,
+      `migrated ${label}`,
+    );
+  }
+});
+
+test("#138 G2 all 16 presets round-trip in one consolidated v2 record and resolve deterministically", () => {
+  assert.equal(BUILTIN_THEME_PRESETS.length, 16);
+
+  const copies: ThemeDefinition[] = [];
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    // Provenance metadata never embeds a URL (docs/COLOR_SCHEME.md §4.1).
+    for (const value of Object.values(preset.source ?? {})) {
+      assert.equal(value.includes("://"), false, preset.id);
+    }
+    // Only the 25 derived color tokens are overridable.
+    for (const key of Object.keys(preset.overrides ?? {})) {
+      assert.equal(
+        (OVERRIDABLE_TOKEN_KEYS as readonly string[]).includes(key),
+        true,
+        `${preset.id}: ${key}`,
+      );
+    }
+
+    const result = parseThemeDefinition({
+      schemaVersion: THEME_SCHEMA_VERSION,
+      scheme: `${preset.scheme} Copy`,
+      palette: preset.palette,
+      brightness: preset.brightness,
+      tokens: { ...preset.tokens },
+      ...(preset.overrides ? { overrides: { ...preset.overrides } } : {}),
+      ...(preset.source ? { source: { ...preset.source } } : {}),
+    });
+    assert.equal(result.ok, true, preset.id);
+    if (!result.ok) continue;
+    const copy = result.theme;
+    assert.equal(copy.id, `${preset.scheme} Copy/${preset.palette}`, preset.id);
+    for (const value of Object.values(copy.source ?? {})) {
+      assert.equal(value.includes("://"), false, copy.id);
+    }
+    copies.push(copy);
+  }
+  assert.equal(copies.length, 16);
+  assert.equal(new Set(copies.map((theme) => theme.id)).size, 16);
+
+  const state: AppearanceStateV2 = {
+    layout: "affection",
+    skinId: copies[0].id,
+    customSkins: copies,
+  };
+  const serialized = serializeAppearanceRecordV2(state);
+  assert.equal(serialized.length < MAX_APPEARANCE_RECORD_LENGTH, true);
+  const parsed = parseAppearanceRecordV2(serialized);
+  assert.deepEqual(parsed, state);
+  assert.equal(serializeAppearanceRecordV2(parsed), serialized);
+
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    const first = resolveSkinTheme(preset);
+    const second = resolveSkinTheme(preset);
+    assert.deepEqual(first, second, preset.id);
+    assert.equal(JSON.stringify(first), JSON.stringify(second), preset.id);
+    assert.notEqual(first, second, preset.id);
+    assert.deepEqual(Object.keys(first), [...SEMANTIC_TOKEN_KEYS], preset.id);
+  }
+});
+
+test("#138 G3 v2 storage helpers survive throwing storage and keep the memory fallback", () => {
+  const throwingStorage: AppearanceMigrationStorage = {
+    getItem() {
+      throw new Error("storage blocked");
+    },
+    setItem() {
+      throw new Error("storage blocked");
+    },
+  };
+  const defaultState = {
+    layout: DEFAULT_LAYOUT_ID,
+    skinId: DEFAULT_SKIN_ID,
+    customSkins: [],
+  };
+
+  // Explicit storage failures never throw and return the normalized state.
+  const normalized = writeStoredAppearanceV2(
+    { layout: "unknown", skinId: "Missing/Skin", customSkins: [] } as unknown as AppearanceStateV2,
+    throwingStorage,
+  );
+  assert.deepEqual(normalized, defaultState);
+  const valid = writeStoredAppearanceV2(
+    { layout: "affection", skinId: "Catppuccin/Mocha", customSkins: [] },
+    throwingStorage,
+  );
+  assert.equal(valid.skinId, "Catppuccin/Mocha");
+
+  // Readers with an explicit throwing storage fall back to fresh defaults.
+  assert.deepEqual(readStoredAppearanceV2(throwingStorage), DEFAULT_APPEARANCE_V2);
+  assert.deepEqual(readStoredAppearanceV2(throwingStorage), defaultState);
+  assert.deepEqual(initializeStoredAppearanceV2(throwingStorage), DEFAULT_APPEARANCE_V2);
+  assert.deepEqual(initializeStoredAppearanceV2(throwingStorage), defaultState);
+
+  // A throwing window.localStorage flips the v2 writer into the memory fallback.
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: throwingStorage,
+    dispatchEvent() {},
+  };
+  try {
+    clearAppearanceMemoryV2();
+    const written = writeStoredAppearanceV2({
+      layout: "affection",
+      skinId: "Catppuccin/Mocha",
+      customSkins: [],
+    });
+    assert.equal(written.skinId, "Catppuccin/Mocha");
+    assert.deepEqual(readStoredAppearanceV2(), written);
+    assert.equal(readStoredAppearanceV2().skinId, "Catppuccin/Mocha");
+    clearAppearanceMemoryV2();
+    assert.deepEqual(readStoredAppearanceV2(), defaultState);
+  } finally {
+    clearAppearanceMemoryV2();
+    (globalThis as { window?: unknown }).window = previousWindow;
+  }
+
+  // A throwing window.localStorage getter makes startup migration a safe no-op.
+  (globalThis as { window?: unknown }).window = {
+    get localStorage() {
+      throw new Error("storage blocked");
+    },
+    dispatchEvent() {},
+  };
+  try {
+    assert.deepEqual(migrateStoredAppearanceToV2(), {
+      status: "unchanged",
+      state: defaultState,
+    });
+  } finally {
+    (globalThis as { window?: unknown }).window = previousWindow;
+  }
+});
+
+test("#138 G4 unsafe CSS, URL, HTML, script, and control characters are rejected across every theme surface", () => {
+  const unsafeValues = [
+    "url(https://evil.example/x)",
+    "URL(https://evil.example/x)",
+    "var(--color-bg)",
+    "calc(1 + 2)",
+    "expression(alert(1))",
+    "eval(1)",
+    "attr(data-x)",
+    "env(secret)",
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "color: red; background: blue",
+    "a { color: red }",
+    "`${alert(1)}`",
+    "@import url(x)",
+    "@IMPORT 'x'",
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "vbscript:msgbox(1)",
+    "data:text/html,<script>",
+    "https://example.com/theme",
+    "http://example.com",
+    "line\nbreak",
+    "tab\tchar",
+    "nul\u0000byte",
+    "del\u007fchar",
+  ];
+
+  for (const value of unsafeValues) {
+    const label = JSON.stringify(value);
+
+    for (const key of ["scheme", "license", "attribution"] as const) {
+      assert.deepEqual(
+        themeErrorPairs(validThemeInput({ source: { [key]: value } })),
+        [[`source.${key}`, "unsafe_text"]],
+        `${label} source.${key}`,
+      );
+    }
+
+    // An explicit id must match the canonical {scheme}/{palette} id.
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ id: value })),
+      [["id", "invalid_id"]],
+      `${label} id`,
+    );
+    // Unsafe scheme text is rejected before any id comparison; names with '/'
+    // fail the name rule first, everything else fails the unsafe-text rule.
+    const unsafeScheme = parseThemeDefinition(validThemeInput({ scheme: value }));
+    assert.equal(unsafeScheme.ok, false, `${label} scheme`);
+    if (!unsafeScheme.ok) {
+      assert.deepEqual(
+        unsafeScheme.errors.map((error) => [error.field, error.code]),
+        [["scheme", value.includes("/") ? "invalid_scheme" : "unsafe_text"]],
+        `${label} scheme`,
+      );
+    }
+
+    // Overrides only accept normalized 6/8-digit hex colors.
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ overrides: { "input-border": value } })),
+      [["overrides.input-border", "invalid_color"]],
+      `${label} overrides`,
+    );
+
+    // validateThemeEditorInput maps the same rejections onto editor fields.
+    const schemeEditor = validateThemeEditorInput(themeEditorInput({ scheme: value }), []);
+    assert.equal(schemeEditor.ok, false, `${label} editor scheme`);
+    if (!schemeEditor.ok) assert.ok(schemeEditor.errors.scheme, `${label} editor scheme`);
+
+    const tokenEditor = validateThemeEditorInput(
+      themeEditorInput({ tokens: { ...VALID_THEME_TOKENS, base: value } }),
+      [],
+    );
+    assert.equal(tokenEditor.ok, false, `${label} editor token`);
+    if (!tokenEditor.ok) assert.ok(tokenEditor.errors.tokens?.base, `${label} editor token`);
+
+    const overrideEditor = validateThemeEditorInput(
+      themeEditorInput({ overrides: { "input-border": value } }),
+      [],
+    );
+    assert.equal(overrideEditor.ok, false, `${label} editor override`);
+    if (!overrideEditor.ok) {
+      assert.ok(overrideEditor.errors.overrides?.["input-border"], `${label} editor override`);
+    }
+  }
+
+  // parseAppearanceRecordV2 keeps valid entries and skips unsafe/proto entries.
+  const validTheme = {
+    schemaVersion: 2,
+    scheme: "Mine",
+    palette: "Dusk",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const unsafeSourceTheme = {
+    schemaVersion: 2,
+    scheme: "BadSource",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+    source: { license: "<script>alert(1)</script>" },
+  };
+  const unsafeSchemeTheme = {
+    schemaVersion: 2,
+    scheme: "Bad<Scheme>",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const unsafeOverrideTheme = {
+    schemaVersion: 2,
+    scheme: "BadOverride",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { "input-border": "url(https://evil.example/x)" },
+  };
+  const protoThemeJson = `{"schemaVersion":2,"scheme":"Proto","palette":"Entry","brightness":"dark","tokens":${JSON.stringify(VALID_THEME_TOKENS)},"__proto__":{"polluted":"custom"}}`;
+  const recordV2 = `{"version":2,"layout":"affection","skin":"<script>alert(1)</script>","customSkins":[${JSON.stringify(validTheme)},${JSON.stringify(unsafeSourceTheme)},${JSON.stringify(unsafeSchemeTheme)},${JSON.stringify(unsafeOverrideTheme)},${protoThemeJson}]}`;
+  const parsedV2 = parseAppearanceRecordV2(recordV2);
+  assert.equal(parsedV2.layout, "affection");
+  assert.equal(parsedV2.skinId, DEFAULT_SKIN_ID);
+  assert.equal(parsedV2.skinId, "Catppuccin/Latte");
+  assert.deepEqual(
+    parsedV2.customSkins.map((theme) => theme.id),
+    ["Mine/Dusk"],
+  );
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // The v1 reader ignores root prototype keys without polluting Object.prototype.
+  const pollutedV1 = `{"version":1,"layout":"affection","skin":"Catppuccin/Mocha","customSkins":[],"__proto__":{"polluted":"v1"},"constructor":{"prototype":{"polluted":"v1"}},"prototype":{"polluted":"v1"}}`;
+  assert.deepEqual(parseAppearanceRecord(pollutedV1), {
+    layout: "affection",
+    skinId: "Catppuccin/Mocha",
+    customSkins: [],
+  });
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});

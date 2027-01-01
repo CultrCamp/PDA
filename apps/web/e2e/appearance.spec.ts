@@ -703,3 +703,628 @@ test("custom skins can be added, grouped, edited, deleted, validated, and synced
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// #138 migration, regression, and visual coverage
+// ---------------------------------------------------------------------------
+
+const SAMPLE_DUSK_COLORS: Record<(typeof PALETTE_KEYS)[number], string> = {
+  ...MOCHA_COLORS,
+  overlay0: "#4b5563",
+  surface1: "#374151",
+  surface2: "#1f2937",
+};
+
+const V1_TOKEN_NAMES = [
+  "--color-bg",
+  "--color-base",
+  "--color-surface",
+  "--color-surface-2",
+  "--color-border",
+  "--color-border-strong",
+  "--color-text",
+  "--color-text-muted",
+  "--color-primary",
+  "--color-on-primary",
+  "--color-primary-soft",
+  "--color-focus",
+  "--color-danger",
+  "--color-danger-bg",
+  "--color-danger-border",
+  "--color-warning",
+  "--color-warning-bg",
+  "--color-warning-border",
+  "--color-success",
+  "--color-success-bg",
+  "--color-info",
+  "--color-info-bg",
+  "--color-info-border",
+  "--color-stage-bg",
+  "--color-overlay-bg",
+  "--color-backdrop",
+  "--color-shadow",
+  "--color-text-shadow",
+  "--color-input-bg",
+  "--color-input-border",
+  "--color-scrim",
+  "--color-scrim-end",
+] as const;
+
+// Frozen literal values aligned with V1_TOKEN_NAMES (docs/COLOR_SCHEME.md §9).
+const V1_TOKEN_EXPECTATIONS: Record<string, readonly string[]> = {
+  "Catppuccin/Latte": [
+    "#dce0e8",
+    "#eff1f5",
+    "#e6e9ef",
+    "#ccd0da",
+    "#bcc0cc",
+    "#acb0be",
+    "#4c4f69",
+    "#5c5f77",
+    "#8839ef",
+    "#eff1f5",
+    "#dcd0f4",
+    "#1e66f5",
+    "#d20f39",
+    "#eacdd7",
+    "#e28ba0",
+    "#df8e1d",
+    "#ebdbc5",
+    "#e7c089",
+    "#40a02b",
+    "#d0e2d1",
+    "#1e66f5",
+    "#cedbf5",
+    "#91b2f5",
+    "radial-gradient(circle at 50% 24%, #eaecf1 0%, #e6e9ef 100%)",
+    "rgba(239, 241, 245, 0.92)",
+    "rgba(220, 224, 232, 0.5)",
+    "rgba(220, 224, 232, 0.35)",
+    "rgba(239, 241, 245, 0.85)",
+    "rgba(239, 241, 245, 0.55)",
+    "rgba(156, 160, 176, 0.6)",
+    "rgba(220, 224, 232, 0.72)",
+    "rgba(220, 224, 232, 0)",
+  ],
+  "Catppuccin/Frappé": [
+    "#232634",
+    "#303446",
+    "#292c3c",
+    "#414559",
+    "#51576d",
+    "#626880",
+    "#c6d0f5",
+    "#b5bfe2",
+    "#ca9ee6",
+    "#303446",
+    "#4c4763",
+    "#8caaee",
+    "#e78284",
+    "#4d4050",
+    "#825762",
+    "#e5c890",
+    "#585556",
+    "#8b7e6b",
+    "#a6d189",
+    "#455052",
+    "#8caaee",
+    "#3f4761",
+    "#596992",
+    "radial-gradient(circle at 50% 24%, #333749 0%, #292c3c 100%)",
+    "rgba(48, 52, 70, 0.92)",
+    "rgba(35, 38, 52, 0.5)",
+    "rgba(35, 38, 52, 0.35)",
+    "rgba(48, 52, 70, 0.85)",
+    "rgba(48, 52, 70, 0.55)",
+    "rgba(115, 121, 148, 0.6)",
+    "rgba(35, 38, 52, 0.72)",
+    "rgba(35, 38, 52, 0)",
+  ],
+  "Catppuccin/Macchiato": [
+    "#181926",
+    "#24273a",
+    "#1e2030",
+    "#363a4f",
+    "#494d64",
+    "#5b6078",
+    "#cad3f5",
+    "#b8c0e0",
+    "#c6a0f6",
+    "#24273a",
+    "#413d5c",
+    "#8aadf4",
+    "#ed8796",
+    "#443649",
+    "#7e5263",
+    "#eed49f",
+    "#504d50",
+    "#897e6d",
+    "#a6da95",
+    "#3b474a",
+    "#8aadf4",
+    "#343c58",
+    "#52638e",
+    "radial-gradient(circle at 50% 24%, #272a3d 0%, #1e2030 100%)",
+    "rgba(36, 39, 58, 0.92)",
+    "rgba(24, 25, 38, 0.5)",
+    "rgba(24, 25, 38, 0.35)",
+    "rgba(36, 39, 58, 0.85)",
+    "rgba(36, 39, 58, 0.55)",
+    "rgba(110, 115, 141, 0.6)",
+    "rgba(24, 25, 38, 0.72)",
+    "rgba(24, 25, 38, 0)",
+  ],
+  "Catppuccin/Mocha": [
+    "#11111b",
+    "#1e1e2e",
+    "#181825",
+    "#313244",
+    "#45475a",
+    "#585b70",
+    "#cdd6f4",
+    "#bac2de",
+    "#cba6f7",
+    "#1e1e2e",
+    "#3d3652",
+    "#89b4fa",
+    "#f38ba8",
+    "#402f42",
+    "#7e4f65",
+    "#f9e2af",
+    "#4e494a",
+    "#8c806f",
+    "#a6e3a1",
+    "#364143",
+    "#89b4fa",
+    "#2f364f",
+    "#4e628a",
+    "radial-gradient(circle at 50% 24%, #212131 0%, #181825 100%)",
+    "rgba(30, 30, 46, 0.92)",
+    "rgba(17, 17, 27, 0.5)",
+    "rgba(17, 17, 27, 0.35)",
+    "rgba(30, 30, 46, 0.85)",
+    "rgba(30, 30, 46, 0.55)",
+    "rgba(108, 112, 134, 0.6)",
+    "rgba(17, 17, 27, 0.72)",
+    "rgba(17, 17, 27, 0)",
+  ],
+  "Sample/Dusk": [
+    "#11111b",
+    "#1e1e2e",
+    "#181825",
+    "#313244",
+    "#374151",
+    "#1f2937",
+    "#cdd6f4",
+    "#bac2de",
+    "#cba6f7",
+    "#1e1e2e",
+    "#3d3652",
+    "#89b4fa",
+    "#f38ba8",
+    "#402f42",
+    "#7e4f65",
+    "#f9e2af",
+    "#4e494a",
+    "#8c806f",
+    "#a6e3a1",
+    "#364143",
+    "#89b4fa",
+    "#2f364f",
+    "#4e628a",
+    "radial-gradient(circle at 50% 24%, #212131 0%, #181825 100%)",
+    "rgba(30, 30, 46, 0.92)",
+    "rgba(17, 17, 27, 0.5)",
+    "rgba(17, 17, 27, 0.35)",
+    "rgba(30, 30, 46, 0.85)",
+    "rgba(30, 30, 46, 0.55)",
+    "rgba(75, 85, 99, 0.6)",
+    "rgba(17, 17, 27, 0.72)",
+    "rgba(17, 17, 27, 0)",
+  ],
+};
+
+const V1_SKIN_META: Record<string, { brightness: "light" | "dark"; screenshot: string }> = {
+  "Catppuccin/Latte": { brightness: "light", screenshot: "latte" },
+  "Catppuccin/Frappé": { brightness: "dark", screenshot: "frappe" },
+  "Catppuccin/Macchiato": { brightness: "dark", screenshot: "macchiato" },
+  "Catppuccin/Mocha": { brightness: "dark", screenshot: "mocha" },
+  "Sample/Dusk": { brightness: "dark", screenshot: "sample-dusk" },
+};
+
+const ADDITIVE_TOKEN_NAMES = [
+  "--color-text-subtle",
+  "--color-text-disabled",
+  "--color-primary-hover",
+  "--color-primary-active",
+  "--color-success-border",
+  "--color-on-danger",
+  "--color-on-warning",
+  "--color-on-success",
+  "--color-on-info",
+] as const;
+
+// The 9 additive v2 tokens that complete the 41-token root inventory.
+const CATPPUCCIN_ADDITIVE_TOKEN_VALUES: Record<string, readonly string[]> = {
+  "Catppuccin/Latte": [
+    "#85889a",
+    "#adafbc",
+    "#534c79",
+    "#5a4a89",
+    "#a0cd9a",
+    "#eff1f5",
+    "#4c4f69",
+    "#eff1f5",
+    "#eff1f5",
+  ],
+  "Catppuccin/Frappé": [
+    "#9098b6",
+    "#6c738c",
+    "#c6caf3",
+    "#c7c4f1",
+    "#657b64",
+    "#232634",
+    "#232634",
+    "#232634",
+    "#232634",
+  ],
+  "Catppuccin/Macchiato": [
+    "#8f95b2",
+    "#676c85",
+    "#cacdf5",
+    "#c9c7f5",
+    "#5f7863",
+    "#181926",
+    "#181926",
+    "#181926",
+    "#181926",
+  ],
+  "Catppuccin/Mocha": [
+    "#8e94ad",
+    "#64687d",
+    "#cdd0f4",
+    "#cdcaf5",
+    "#5b7762",
+    "#11111b",
+    "#11111b",
+    "#11111b",
+    "#11111b",
+  ],
+};
+
+function skinRadio(page: Page, skinId: string) {
+  const escaped = skinId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("radio", { name: new RegExp(escaped) });
+}
+
+function colorChannels(value: string): [number, number, number, number] {
+  const trimmed = value.trim();
+  const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(trimmed);
+  if (hex) {
+    const rgb = hex[1];
+    return [
+      Number.parseInt(rgb.slice(0, 2), 16),
+      Number.parseInt(rgb.slice(2, 4), 16),
+      Number.parseInt(rgb.slice(4, 6), 16),
+      hex[2] === undefined ? 255 : Number.parseInt(hex[2], 16),
+    ];
+  }
+  const rgba = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9]*\.?[0-9]+)\s*\)$/i.exec(
+    trimmed,
+  );
+  if (rgba) {
+    return [
+      Number(rgba[1]),
+      Number(rgba[2]),
+      Number(rgba[3]),
+      Math.round(Number(rgba[4]) * 255),
+    ];
+  }
+  throw new Error(`unsupported color value: ${value}`);
+}
+
+async function rootColorTokenValues(page: Page): Promise<Record<string, string>> {
+  return page.evaluate(() => {
+    const values: Record<string, string> = {};
+    const style = document.documentElement.style;
+    for (let index = 0; index < style.length; index += 1) {
+      const name = style.item(index);
+      if (name.startsWith("--color-")) values[name] = style.getPropertyValue(name).trim();
+    }
+    return values;
+  });
+}
+
+async function expectV1TokenParity(
+  page: Page,
+  skinId: string,
+): Promise<Record<string, string>> {
+  const expected = V1_TOKEN_EXPECTATIONS[skinId];
+  if (!expected) throw new Error(`missing v1 token expectation: ${skinId}`);
+  const values = await rootColorTokenValues(page);
+  expect(Object.keys(values), skinId).toHaveLength(41);
+  for (let index = 0; index < V1_TOKEN_NAMES.length; index += 1) {
+    const name = V1_TOKEN_NAMES[index];
+    const expectedValue = expected[index];
+    if (name === "--color-input-border") {
+      // v1 renders rgba(overlay0, 0.6); v2 stores the equal #rrggbb99 override.
+      expect(colorChannels(values[name] ?? ""), `${skinId} ${name}`).toEqual(
+        colorChannels(expectedValue),
+      );
+    } else {
+      expect(values[name], `${skinId} ${name}`).toBe(expectedValue);
+    }
+  }
+  return values;
+}
+
+test("#138 E1 seeded v1 record migrates to v2 with backup preservation and 32-token parity", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
+
+    const v1Raw = JSON.stringify({
+      version: 1,
+      layout: "affection",
+      skin: "Sample/Dusk",
+      customSkins: [
+        {
+          id: "Sample/Dusk",
+          scheme: "Sample",
+          palette: "Dusk",
+          brightness: "dark",
+          colors: SAMPLE_DUSK_COLORS,
+        },
+      ],
+    });
+    await page.evaluate((raw) => {
+      localStorage.removeItem("pda:appearance:v1-backup");
+      localStorage.setItem("pda:appearance", raw);
+    }, v1Raw);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "화면 설정" })).toBeVisible();
+    await expect(skinRadio(page, "Sample/Dusk")).toBeChecked();
+
+    const migrated = await page.evaluate(() => {
+      const raw = localStorage.getItem("pda:appearance");
+      const parsed: unknown = raw === null ? null : JSON.parse(raw);
+      return {
+        record: parsed,
+        backup: localStorage.getItem("pda:appearance:v1-backup"),
+      };
+    });
+    expect(migrated.backup).toBe(v1Raw);
+    const record = migrated.record as {
+      version: number;
+      layout: string;
+      skin: string;
+      customSkins: Array<Record<string, unknown>>;
+    };
+    expect(record.version).toBe(2);
+    expect(record.layout).toBe("affection");
+    expect(record.skin).toBe("Sample/Dusk");
+    expect(record.customSkins).toHaveLength(1);
+    expect(record.customSkins[0]).toMatchObject({
+      schemaVersion: 2,
+      id: "Sample/Dusk",
+      scheme: "Sample",
+      palette: "Dusk",
+      brightness: "dark",
+      overrides: { "input-border": "#4b556399" },
+    });
+    expect(Object.hasOwn(record.customSkins[0], "colors")).toBe(false);
+
+    // Catppuccin 4 built-ins and the converted Sample/Dusk keep exact parity.
+    for (const skinId of [
+      "Catppuccin/Latte",
+      "Catppuccin/Frappé",
+      "Catppuccin/Macchiato",
+      "Catppuccin/Mocha",
+      "Sample/Dusk",
+    ]) {
+      await skinRadio(page, skinId).check();
+      await expect(skinRadio(page, skinId)).toBeChecked();
+      await expectV1TokenParity(page, skinId);
+      expect(
+        await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+        skinId,
+      ).toBe(V1_SKIN_META[skinId].brightness);
+      await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute(
+        "content",
+        V1_TOKEN_EXPECTATIONS[skinId][0],
+      );
+    }
+
+    // Reload is idempotent: the v2 record and v1 backup stay byte-identical.
+    const beforeReload = await page.evaluate(() => ({
+      record: localStorage.getItem("pda:appearance"),
+      backup: localStorage.getItem("pda:appearance:v1-backup"),
+    }));
+    expect(beforeReload.backup).toBe(v1Raw);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "화면 설정" })).toBeVisible();
+    await expect(skinRadio(page, "Sample/Dusk")).toBeChecked();
+    const afterReload = await page.evaluate(() => ({
+      record: localStorage.getItem("pda:appearance"),
+      backup: localStorage.getItem("pda:appearance:v1-backup"),
+    }));
+    expect(afterReload).toEqual(beforeReload);
+    await expectV1TokenParity(page, "Sample/Dusk");
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("#138 E2 unconvertible v1 record is preserved with no backup and Latte fallback", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
+
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    const v1Raw = JSON.stringify({
+      version: 1,
+      layout: "affection",
+      skin: "Catppuccin/Mocha",
+      customSkins: [
+        {
+          id: "Bad<Scheme>/Dusk",
+          scheme: "Bad<Scheme>",
+          palette: "Dusk",
+          brightness: "dark",
+          colors: { ...LATTE_COLORS },
+        },
+      ],
+    });
+    await page.evaluate((raw) => {
+      localStorage.removeItem("pda:appearance:v1-backup");
+      localStorage.setItem("pda:appearance", raw);
+    }, v1Raw);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "화면 설정" })).toBeVisible();
+    await expect(skinRadio(page, "Catppuccin/Latte")).toBeChecked();
+    expect(await cssToken(page, "--color-base")).toBe("#eff1f5");
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(
+      "light",
+    );
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#dce0e8");
+
+    const storage = await page.evaluate(() => ({
+      record: localStorage.getItem("pda:appearance"),
+      backup: localStorage.getItem("pda:appearance:v1-backup"),
+    }));
+    expect(storage.record).toBe(v1Raw);
+    expect(storage.backup).toBeNull();
+    expect(pageErrors).toEqual([]);
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("#138 E3 v1 migration in one tab syncs the migrated skin to another open tab", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
+    expect(await cssToken(page, "--color-base")).toBe("#eff1f5");
+
+    const secondTab = await page.context().newPage();
+    try {
+      await secondTab.goto(`${meta.origin}/app`);
+      await waitForConnection(secondTab);
+      expect(await cssToken(secondTab, "--color-base")).toBe("#eff1f5");
+
+      const v1Raw = JSON.stringify({
+        version: 1,
+        layout: "affection",
+        skin: "Catppuccin/Mocha",
+        customSkins: [],
+      });
+      await page.evaluate((raw) => {
+        localStorage.removeItem("pda:appearance:v1-backup");
+        localStorage.setItem("pda:appearance", raw);
+      }, v1Raw);
+      await page.reload();
+      await expect(skinRadio(page, "Catppuccin/Mocha")).toBeChecked();
+      expect(await cssToken(page, "--color-base")).toBe("#1e1e2e");
+
+      // The v2 record written by tab A's startup migration reaches tab B.
+      await expect.poll(() => cssToken(secondTab, "--color-base")).toBe("#1e1e2e");
+      expect(
+        await secondTab.evaluate(() => localStorage.getItem("pda:appearance:v1-backup")),
+      ).toBe(v1Raw);
+    } finally {
+      await secondTab.close();
+    }
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("#138 E4 Catppuccin 4 presets render exact root tokens and pinned visual baselines", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await prepareOwnerAndProvider(page, meta);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+
+    // Visual baseline pinning: the Live2D avatar animates and loads
+    // asynchronously, so `.avatar-pane` is masked; animations are disabled,
+    // the caret hidden and CSS-pixel scaling is fixed by
+    // playwright.appearance.config.ts, and the 0.2% diff / 0.008 channel
+    // tolerances follow docs/COLOR_SCHEME.md §9. Snapshots are isolated per
+    // platform by snapshotPathTemplate.
+    for (const skinId of [
+      "Catppuccin/Latte",
+      "Catppuccin/Frappé",
+      "Catppuccin/Macchiato",
+      "Catppuccin/Mocha",
+    ]) {
+      await openAppearanceSettings(page, meta);
+      await skinRadio(page, skinId).check();
+      await expect(skinRadio(page, skinId)).toBeChecked();
+
+      await page.goto(`${meta.origin}/app`);
+      await waitForConnection(page);
+      const values = await expectV1TokenParity(page, skinId);
+      const additive = CATPPUCCIN_ADDITIVE_TOKEN_VALUES[skinId];
+      if (!additive) throw new Error(`missing additive token expectation: ${skinId}`);
+      for (let index = 0; index < ADDITIVE_TOKEN_NAMES.length; index += 1) {
+        expect(values[ADDITIVE_TOKEN_NAMES[index]], `${skinId} ${ADDITIVE_TOKEN_NAMES[index]}`).toBe(
+          additive[index],
+        );
+      }
+      expect(
+        await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+        skinId,
+      ).toBe(V1_SKIN_META[skinId].brightness);
+      await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute(
+        "content",
+        V1_TOKEN_EXPECTATIONS[skinId][0],
+      );
+      await expect(page).toHaveScreenshot(`catppuccin-${V1_SKIN_META[skinId].screenshot}.png`, {
+        mask: [page.locator(".avatar-pane")],
+      });
+    }
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
