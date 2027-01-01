@@ -23,6 +23,8 @@ from pda_persistence.emergency import (
     EmergencyCoordinator,
     EmergencyJournal,
     EmergencyStore,
+    JournalReplayer,
+    ReplayTarget,
     SnapshotProjector,
 )
 
@@ -48,6 +50,25 @@ class EmergencyRuntime:
     projector: SnapshotProjector
     journal: EmergencyJournal
     coordinator: EmergencyCoordinator
+    replayer: JournalReplayer | None = None
+
+
+class ReplaySummaryView(BaseModel):
+    """Scalar-only replay summary without entity IDs, payloads or paths."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["completed", "degraded", "failed"]
+    frozen_sequence: int = 0
+    applied_count: int = 0
+    skipped_duplicate_count: int = 0
+    tombstone_first_count: int = 0
+    conflict_count: int = 0
+    unknown_effect_count: int = 0
+    checksum_verified: bool = False
+    measured_rpo_seconds: float | None = None
+    measured_rto_seconds: float | None = None
+    loss_window_seconds: float | None = None
 
 
 class EmergencyView(BaseModel):
@@ -68,6 +89,7 @@ class EmergencyView(BaseModel):
     settings_fresh: bool = False
     secrets_fresh: bool = False
     reason: str | None = None
+    replay: ReplaySummaryView | None = None
 
 
 def build_emergency_runtime(
@@ -78,6 +100,7 @@ def build_emergency_runtime(
     writer_id: str | None = None,
     failure_threshold: int = 3,
     min_free_bytes: int = DEFAULT_MIN_FREE_BYTES,
+    replay_target: ReplayTarget | None = None,
 ) -> EmergencyRuntime:
     """Build the local emergency store, projector, journal and coordinator.
 
@@ -108,6 +131,7 @@ def build_emergency_runtime(
         writer_id=writer_id,
         min_free_bytes=min_free_bytes,
     )
+    replayer: JournalReplayer | None = None
     try:
         projector = SnapshotProjector(store, cipher)
         journal = EmergencyJournal(store, cipher)
@@ -116,6 +140,15 @@ def build_emergency_runtime(
             store=store,
             writer_id=writer_id,
         )
+        if replay_target is not None:
+            replayer = JournalReplayer(
+                store=store,
+                journal=journal,
+                projector=projector,
+                coordinator=coordinator,
+                target=replay_target,
+            )
+        coordinator.resume_persisted_recovery()
     except BaseException:
         store.close()
         raise
@@ -124,6 +157,7 @@ def build_emergency_runtime(
         projector=projector,
         journal=journal,
         coordinator=coordinator,
+        replayer=replayer,
     )
 
 
@@ -148,6 +182,64 @@ def journal_available_from_app(app: FastAPI) -> bool:
     return bool(coordinator.status().journal_available)
 
 
+def _scalar_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
+
+
+def _scalar_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _replay_status(value: object) -> Literal["completed", "degraded", "failed"] | None:
+    if value == "completed":
+        return "completed"
+    if value == "degraded":
+        return "degraded"
+    if value == "failed":
+        return "failed"
+    return None
+
+
+def _replay_count(report: object, items_attr: str, count_attr: str) -> int:
+    items = getattr(report, items_attr, None)
+    if isinstance(items, (tuple, list)):
+        return len(items)
+    return _scalar_int(getattr(report, count_attr, 0))
+
+
+def _replay_summary(report: object | None) -> ReplaySummaryView | None:
+    if report is None:
+        return None
+    status = _replay_status(getattr(report, "status", None))
+    if status is None:
+        return None
+    return ReplaySummaryView(
+        status=status,
+        frozen_sequence=_scalar_int(getattr(report, "frozen_sequence", 0)),
+        applied_count=_scalar_int(getattr(report, "applied_count", 0)),
+        skipped_duplicate_count=_scalar_int(
+            getattr(report, "skipped_duplicate_count", 0)
+        ),
+        tombstone_first_count=_scalar_int(getattr(report, "tombstone_first_count", 0)),
+        conflict_count=_replay_count(report, "conflicts", "conflict_count"),
+        unknown_effect_count=_replay_count(
+            report, "unknown_effects", "unknown_effect_count"
+        ),
+        checksum_verified=bool(getattr(report, "checksum_verified", False)),
+        measured_rpo_seconds=_scalar_float(
+            getattr(report, "measured_rpo_seconds", None)
+        ),
+        measured_rto_seconds=_scalar_float(
+            getattr(report, "measured_rto_seconds", None)
+        ),
+        loss_window_seconds=_scalar_float(getattr(report, "loss_window_seconds", None)),
+    )
+
+
 def emergency_view_from_app(app: FastAPI) -> EmergencyView:
     coordinator = _coordinator(app)
     if coordinator is None:
@@ -167,6 +259,9 @@ def emergency_view_from_app(app: FastAPI) -> EmergencyView:
             reason="unconfigured",
         )
     status = coordinator.status()
+    report = getattr(app.state, "emergency_replay_report", None) or getattr(
+        coordinator, "replay_report", None
+    )
     return EmergencyView(
         mode=status.mode,
         banner=status.banner,
@@ -181,6 +276,7 @@ def emergency_view_from_app(app: FastAPI) -> EmergencyView:
         settings_fresh=bool(status.settings_fresh),
         secrets_fresh=bool(status.secrets_fresh),
         reason=status.reason,
+        replay=_replay_summary(report),
     )
 
 

@@ -334,6 +334,13 @@ def _safe_store_reason(exc: BaseException) -> str:
     return "store_validation_failed"
 
 
+def _recovery_failure_reason(exc: BaseException) -> str:
+    """Map a persisted-recovery failure to a bounded fail-closed reason."""
+    if isinstance(exc, EmergencyError):
+        return _safe_store_reason(exc)
+    return "ownership_unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class EmergencyStatus:
     mode: EmergencyMode = "normal"
@@ -378,11 +385,13 @@ class EmergencyCoordinator:
             raise ValueError("quiesce_timeout must be >= 0")
         if store_factory is not None and store is not None:
             raise ValueError("pass either store_factory or store, not both")
+        initial_store: EmergencyStore | None = None
         if store_factory is not None:
             self._store_factory: Callable[[], EmergencyStore] = store_factory
         elif store is not None:
             provided_store: EmergencyStore = store
             self._store_factory = lambda: provided_store
+            initial_store = provided_store
         else:
             raise ValueError("store_factory or store is required")
         self._failure_threshold = failure_threshold
@@ -400,10 +409,11 @@ class EmergencyCoordinator:
         self._consecutive_pg_successes = 0
         self._mode: EmergencyMode = "normal"
         self._reason: str | None = None
-        self._store: EmergencyStore | None = None
+        self._store: EmergencyStore | None = initial_store
         self._fence: FenceToken | None = None
         self._meta: dict[str, Any] | None = None
         self._freshness = FreshnessResult()
+        self._replay_report: object | None = None
 
     # ------------------------------------------------------------------
     # Public accessors
@@ -496,7 +506,7 @@ class EmergencyCoordinator:
         if store is not None and _store_is_writer(store):
             with suppress(Exception):
                 store.update_meta(mode="recovering")
-        self._notifier.notify(
+        self.notify(
             "emergency_recovering",
             reason="journal_replay_pending",
         )
@@ -538,6 +548,82 @@ class EmergencyCoordinator:
             if self._mode != "recovering":
                 return self._status_locked()
             self._return_to_normal_locked(now=now, reason="replay_complete")
+            return self._status_locked()
+
+    @property
+    def replay_report(self) -> object | None:
+        with self._lock:
+            return self._replay_report
+
+    def notify(
+        self,
+        event: str,
+        *,
+        reason: str,
+        details: Mapping[str, object] | None = None,
+    ) -> None:
+        """Forward an event to the notifier without letting it break recovery."""
+        safe_details = None if details is None else _safe_details(details)
+        with suppress(Exception):
+            self._notifier.notify(event, reason=reason, details=safe_details)
+
+    def record_replay_report(
+        self,
+        report: object,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Store the latest replay report without opening the gates."""
+        with self._lock:
+            self._replay_report = report
+            if self._mode == "recovering" and reason is not None:
+                self._reason = reason
+
+    def resume_persisted_recovery(self) -> EmergencyStatus:
+        """Re-enter recovering mode when a restart left replay pending."""
+        with self._lock:
+            store = self._store
+            temporary = False
+            if store is None:
+                try:
+                    store = self._store_factory()
+                except Exception as exc:  # noqa: BLE001 - unknown state must fail closed
+                    self._enter_blocked_locked(
+                        reason=_recovery_failure_reason(exc),
+                        notify_event="emergency_recovery_blocked",
+                    )
+                    return self._status_locked()
+                temporary = True
+            try:
+                meta = store.read_meta()
+            except Exception as exc:  # noqa: BLE001 - unreadable meta must fail closed
+                if temporary:
+                    with suppress(Exception):
+                        store.close()
+                self._enter_blocked_locked(
+                    reason=_recovery_failure_reason(exc),
+                    notify_event="emergency_recovery_blocked",
+                )
+                return self._status_locked()
+            self._meta = meta
+            persisted_mode = _meta_text(meta, "mode")
+            if persisted_mode == "blocked":
+                self._store = store
+                self._enter_blocked_locked(
+                    reason="persisted_blocked",
+                    notify_event="emergency_recovery_blocked",
+                )
+                return self._status_locked()
+            if persisted_mode == "recovering" or (
+                persisted_mode == "emergency"
+                and _meta_int(meta, "journal_sequence") > 0
+            ):
+                self._store = store
+                self._enter_recovering_locked()
+                return self._status_locked()
+            if temporary:
+                with suppress(Exception):
+                    store.close()
             return self._status_locked()
 
     def record_redis_result(self, ok: bool) -> None:
@@ -621,7 +707,7 @@ class EmergencyCoordinator:
         self._mode = "blocked"
         self._reason = reason
         self._fence = None
-        self._notifier.notify(notify_event, reason=reason)
+        self.notify(notify_event, reason=reason)
 
     def _freshness_from_store(self) -> FreshnessSnapshot:
         store = self._store

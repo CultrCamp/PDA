@@ -57,6 +57,10 @@ class JournalValidationError(EmergencyError, ValueError):
     """The journal append arguments are invalid."""
 
 
+class JournalFrozenError(EmergencyError):
+    """The journal is frozen while recovery replays the pending entries."""
+
+
 @dataclass(frozen=True, slots=True)
 class JournalEntry:
     sequence: int
@@ -236,11 +240,13 @@ class EmergencyJournal:
         trace_id: str,
     ) -> JournalEntry:
         meta = conn.execute(
-            "SELECT owner_epoch, writer_id, journal_sequence FROM emergency_meta "
-            "WHERE id = 1"
+            "SELECT owner_epoch, writer_id, journal_sequence, mode "
+            "FROM emergency_meta WHERE id = 1"
         ).fetchone()
         if meta is None:
             raise CorruptionDetected("emergency meta row is missing")
+        if str(meta[3]) == "recovering":
+            raise JournalFrozenError("emergency journal is frozen for replay")
         owner_epoch = int(meta[0])
         writer_id = None if meta[1] is None else str(meta[1])
         journal_sequence = int(meta[2])
@@ -496,6 +502,40 @@ class EmergencyJournal:
         with self._store.read_connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._entry_from_row(row) for row in rows]
+
+    def entries_through(self, sequence: int) -> list[JournalEntry]:
+        """Return decrypted entries up to the frozen replay boundary."""
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise ValueError("sequence must be >= 0")
+        with self._store.read_connection() as conn:
+            rows = conn.execute(
+                f"SELECT {_JOURNAL_COLUMNS} FROM journal_entries "
+                "WHERE sequence <= ? ORDER BY sequence ASC",
+                (sequence,),
+            ).fetchall()
+        return [self._entry_from_row(row) for row in rows]
+
+    def clear_through(self, sequence: int) -> int:
+        """Delete replayed entries up to ``sequence`` while recovering.
+
+        Outbox rows cascade with their journal entries. ``journal_sequence``
+        stays monotonic so later emergency episodes keep advancing.
+        """
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise ValueError("sequence must be >= 0")
+        with self._store.write_transaction() as conn:
+            meta = conn.execute(
+                "SELECT mode FROM emergency_meta WHERE id = 1"
+            ).fetchone()
+            if meta is None:
+                raise CorruptionDetected("emergency meta row is missing")
+            if str(meta[0]) != "recovering":
+                raise EmergencyError("journal clearing requires recovering mode")
+            cursor = conn.execute(
+                "DELETE FROM journal_entries WHERE sequence <= ?",
+                (sequence,),
+            )
+            return int(cursor.rowcount)
 
     def _entry_from_row(self, row: tuple[Any, ...]) -> JournalEntry:
         (

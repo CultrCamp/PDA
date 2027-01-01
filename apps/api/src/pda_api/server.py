@@ -114,7 +114,11 @@ from pda_persistence.db import (
     create_null_pool_engine,
     create_sessionmaker,
 )
-from pda_persistence.emergency import EmergencyError, SnapshotEntity
+from pda_persistence.emergency import (
+    EmergencyError,
+    PostgresReplayTarget,
+    SnapshotEntity,
+)
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     DEFAULT_ORIGIN,
@@ -206,6 +210,9 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
 _OPERATIONAL_LOG_RING_BUFFER = OperationalLogRingBuffer(maxlen=2000)
 POLL_INTERVAL_SECONDS = 1.0
+_TRANSIENT_REPLAY_FAILURES: frozenset[str] = frozenset(
+    {"stabilization_failed", "target_state_unavailable"}
+)
 
 
 def build_content_capture(
@@ -1186,12 +1193,23 @@ def create_server_app(
 
             outbox_repository = PostgresOutboxRepository(sessions)
             emergency_dir = config.provider_slot_root.parent / "emergency"
+            replay_target = getattr(app.state, "emergency_replay_target", None)
+            if replay_target is None:
+                async with sessions() as session:
+                    emergency_owner_id = (
+                        await session.execute(select(owner.c.id).limit(1))
+                    ).scalar_one_or_none()
+                replay_target = PostgresReplayTarget(
+                    config.postgres_dsn,
+                    owner_id=emergency_owner_id,
+                )
             runtime: EmergencyRuntime | None = None
             try:
                 runtime = build_emergency_runtime(
                     emergency_dir / "emergency.sqlite3",
                     emergency_dir / "emergency-keys.json",
                     chat_keys_ref=config.chat_keys_ref,
+                    replay_target=replay_target,
                 )
             except EmergencyError as exc:
                 exception_class, reason = classify_exception(exc)
@@ -1230,6 +1248,7 @@ def create_server_app(
 
             async def outbox_loop() -> None:
                 owner_id: UUID | None = None
+                replay_attempted_sequence: int | None = None
                 while True:
                     try:
                         if owner_id is None:
@@ -1245,6 +1264,46 @@ def create_server_app(
                             await poller.tick()
                             if runtime is not None:
                                 runtime.coordinator.record_pg_result(True)
+                                if runtime.coordinator.mode == "recovering":
+                                    journal_sequence = (
+                                        runtime.coordinator.status().journal_sequence
+                                    )
+                                    if runtime.replayer is None:
+                                        if (
+                                            replay_attempted_sequence
+                                            != journal_sequence
+                                        ):
+                                            runtime.coordinator.notify(
+                                                "emergency_replay_unavailable",
+                                                reason="replay_target_unavailable",
+                                            )
+                                            replay_attempted_sequence = journal_sequence
+                                    elif replay_attempted_sequence != journal_sequence:
+                                        report = await asyncio.to_thread(
+                                            runtime.replayer.replay
+                                        )
+                                        if (
+                                            report.status == "completed"
+                                            or report.failure_reason
+                                            not in _TRANSIENT_REPLAY_FAILURES
+                                        ):
+                                            replay_attempted_sequence = (
+                                                report.frozen_sequence
+                                            )
+                                        app.state.emergency_replay_report = report
+                                        runtime.coordinator.record_replay_report(
+                                            report,
+                                            reason=(
+                                                None
+                                                if report.status == "completed"
+                                                else (
+                                                    report.failure_reason
+                                                    or "replay_degraded"
+                                                )
+                                            ),
+                                        )
+                                else:
+                                    replay_attempted_sequence = None
                                 if snapshot_payloads:
                                     entities = [
                                         SnapshotEntity(
@@ -1408,6 +1467,7 @@ def create_server_app(
                 app.state.emergency_store = None
                 app.state.emergency_projector = None
                 app.state.emergency_journal = None
+                app.state.emergency_replay_report = None
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1472,6 +1532,7 @@ def create_server_app(
                 app.state.emergency_store = None
                 app.state.emergency_projector = None
                 app.state.emergency_journal = None
+                app.state.emergency_replay_report = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
@@ -1487,6 +1548,7 @@ def create_server_app(
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
     outbox_handlers: dict[str, Callable[[OutboxEvent], Awaitable[None]]] = {}
     app.state.outbox_handlers = outbox_handlers
+    app.state.emergency_replay_report = None
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
     # Keep request logging inside the existing request_context middleware so the
