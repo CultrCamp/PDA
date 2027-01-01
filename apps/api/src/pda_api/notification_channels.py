@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.model import MailUnavailable
 from pda_mail.service import MailAccountService
@@ -41,6 +42,7 @@ from pda_notifications.delivery import NotificationDeliveryOrchestrator
 from pda_notifications.model import Notification
 from pda_notifications.policy import Severity
 from pda_notifications.store import InMemoryNotificationStore
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.notifications import NotificationUnavailable
 
 logger = logging.getLogger(__name__)
@@ -568,7 +570,9 @@ def install_notification_channels(
             request,
             409,
             "notification_channel_conflict",
-            "알림 채널 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "notifications.channel_version_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(NotificationChannelNotConfigured)
@@ -579,7 +583,9 @@ def install_notification_channels(
             request,
             409,
             "notification_channel_not_configured",
-            "알림 채널이 설정되지 않았습니다.",
+            translate_server_message(
+                "notifications.channel_not_configured", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(UnsafeDestinationError)
@@ -588,7 +594,9 @@ def install_notification_channels(
             request,
             422,
             "unsafe_destination",
-            "허용되지 않은 대상 주소입니다.",
+            translate_server_message(
+                "notifications.target_not_allowed", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(NotificationUnavailable)
@@ -608,7 +616,9 @@ def install_notification_channels(
             request,
             503,
             "storage_unavailable",
-            "알림 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "notifications.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     Owner = Annotated[UUID, Depends(authorize)]
@@ -752,10 +762,15 @@ def install_notification_channels(
             has_secret=record.has_secret,
         )
         severity: Severity = body.severity if body is not None else "NORMAL"
+        locale = current_locale(request.app)
         result = await orchestrator.test_channel(
             owner_id,
             channel_kind,
             severity=severity,
+            summary=translate_server_message("notifications.test_summary", locale),
+            email_subject=translate_server_message(
+                "notifications.email_subject", locale, severity=severity
+            ),
             trace_id=getattr(request.state, "trace_id", None),
         )
         notification = await orchestrator.service.get(owner_id, result.notification.id)

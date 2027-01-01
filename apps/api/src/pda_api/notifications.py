@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.sidechannel import SidechannelMailDispatcher, SidechannelMailOutcome
 from pda_notifications.channels.config import ChannelKind
@@ -46,6 +47,7 @@ from pda_notifications.store import (
     NotificationMissing,
 )
 from pda_notifications.webpush import VapidKeys
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.notifications import NotificationUnavailable
 from pda_persistence.server_timezone import ServerTimezoneResolver
 
@@ -108,7 +110,7 @@ class NotificationDetail(_Input):
 
 class NotificationTestInput(_Input):
     severity: Severity = "NORMAL"
-    summary: str = Field(default="테스트 알림입니다.", min_length=1, max_length=2000)
+    summary: str | None = Field(default=None, min_length=1, max_length=2000)
     deep_link: str | None = None
     mail_account_id: UUID | None = None
     mail_to: list[str] = Field(default_factory=list, max_length=50)
@@ -273,7 +275,12 @@ def install_notifications(
     @app.exception_handler(NotificationMissing)
     async def notification_missing(request: Request, _exc: NotificationMissing):
         return error_response(
-            request, 404, "not_found", "요청한 항목을 찾을 수 없습니다."
+            request,
+            404,
+            "not_found",
+            translate_server_message(
+                "notifications.not_found", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(NotificationConflict)
@@ -282,7 +289,9 @@ def install_notifications(
             request,
             409,
             "notification_policy_conflict",
-            "알림 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "notifications.policy_version_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(NotificationMailUnavailable)
@@ -293,7 +302,9 @@ def install_notifications(
             request,
             503,
             "mail_unavailable",
-            "메일 발송 경로를 사용할 수 없습니다.",
+            translate_server_message(
+                "notifications.mail_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(NotificationUnavailable)
@@ -308,7 +319,12 @@ def install_notifications(
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error_response(
-            request, 503, "storage_unavailable", "알림 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "notifications.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     Owner = Annotated[UUID, Depends(authorize)]
@@ -460,6 +476,12 @@ def install_notifications(
         mail_dispatcher = sidechannel_mail(request)
         if body.mail_account_id is not None and mail_dispatcher is None:
             raise NotificationMailUnavailable
+        locale = current_locale(request.app)
+        summary = (
+            body.summary
+            if body.summary is not None
+            else translate_server_message("notifications.test_summary", locale)
+        )
         svc = service(request)
         notification = await svc.create(
             owner_id,
@@ -467,7 +489,7 @@ def install_notifications(
                 severity=body.severity,
                 type="notification.test",
                 source_ref=f"test:{uuid4()}",
-                summary=body.summary,
+                summary=summary,
                 dedup_key=f"test:{uuid4()}",
                 deep_link=body.deep_link,
             ),
@@ -493,7 +515,11 @@ def install_notifications(
                 notification.id,
                 account_id=body.mail_account_id,
                 recipients=body.mail_to,
-                subject=f"[PDA] {notification.severity} 알림",
+                subject=translate_server_message(
+                    "notifications.email_subject",
+                    locale,
+                    severity=notification.severity,
+                ),
                 body=notification.summary,
                 correlation_id=getattr(request.state, "trace_id", None),
             )

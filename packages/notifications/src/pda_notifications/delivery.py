@@ -509,6 +509,8 @@ class NotificationDeliveryOrchestrator:
         kind: ChannelKind,
         *,
         severity: Severity = "NORMAL",
+        summary: str | None = None,
+        email_subject: str | None = None,
         trace_id: UUID | None = None,
     ) -> ChannelTestResult:
         del trace_id
@@ -525,7 +527,7 @@ class NotificationDeliveryOrchestrator:
                 severity=severity,
                 type="notification.channel_test",
                 source_ref=f"channel_test:{kind}:{uuid4()}",
-                summary="테스트 알림입니다.",
+                summary=summary if summary is not None else "테스트 알림입니다.",
                 dedup_key=f"channel_test:{kind}:{uuid4()}",
                 deep_link=None,
             ),
@@ -549,6 +551,8 @@ class NotificationDeliveryOrchestrator:
                 include_summary=record.config.include_summary,
                 recipient=recipient,
             )
+            if email_subject is not None:
+                envelope = envelope.model_copy(update={"email_subject": email_subject})
             try:
                 async with asyncio.timeout(float(routing.timeout_seconds)):
                     result = await provider.send(envelope)

@@ -1,5 +1,7 @@
 // Pure, dependency-free notification helpers shared by UI and tests.
 
+import { t } from "./i18n/store.ts";
+
 export type PushPermissionState = "granted" | "denied" | "default" | "unsupported";
 
 export type PushSupport = {
@@ -57,27 +59,31 @@ export function urlBase64ToUint8Array(value: string): Uint8Array<ArrayBuffer> {
 
 export function readPushSupport(): PushSupport {
   if (typeof window === "undefined") {
-    return { permission: "unsupported", supported: false, reason: "브라우저 환경이 아닙니다." };
+    return {
+      permission: "unsupported",
+      supported: false,
+      reason: t("push.reason.notBrowser"),
+    };
   }
   if (!("Notification" in window) || !("serviceWorker" in navigator)) {
     return {
       permission: "unsupported",
       supported: false,
-      reason: "이 브라우저에서는 Web Push가 지원되지 않습니다. 인박스에서 알림을 확인할 수 있습니다.",
+      reason: t("push.reason.unsupported"),
     };
   }
   if (!("PushManager" in window)) {
     return {
       permission: "unsupported",
       supported: false,
-      reason: "PushManager를 지원하지 않습니다. 인박스에서 알림을 확인할 수 있습니다.",
+      reason: t("push.reason.noPushManager"),
     };
   }
   if (!window.isSecureContext) {
     return {
       permission: "unsupported",
       supported: false,
-      reason: "HTTPS 연결이 아니어서 Web Push를 사용할 수 없습니다. 인박스에서 확인해 주세요.",
+      reason: t("push.reason.insecure"),
     };
   }
   const permission = Notification.permission;
@@ -86,9 +92,9 @@ export function readPushSupport(): PushSupport {
     supported: true,
     reason:
       permission === "granted"
-        ? "브라우저 알림이 허용되어 있습니다."
+        ? t("push.reason.granted")
         : permission === "denied"
-          ? "알림 권한이 거부되었습니다. 브라우저 설정에서 허용하거나 인박스에서 확인하세요."
-          : "알림 권한을 허용하면 백그라운드에서도 알림을 받을 수 있습니다.",
+          ? t("push.reason.denied")
+          : t("push.reason.default"),
   };
 }

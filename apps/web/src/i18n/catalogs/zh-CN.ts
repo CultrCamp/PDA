@@ -1,6 +1,7 @@
 import { shellCatalogs } from "./domains/shell.ts";
 import { chatCatalogs } from "./domains/chat.ts";
 import { historyCatalogs } from "./domains/history.ts";
+import { notificationsCatalogs } from "./domains/notifications.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhCN: Record<MessageKey, string> = {
@@ -141,4 +142,5 @@ export const zhCN: Record<MessageKey, string> = {
   ...shellCatalogs["zh-CN"],
   ...chatCatalogs["zh-CN"],
   ...historyCatalogs["zh-CN"],
+  ...notificationsCatalogs["zh-CN"],
 };

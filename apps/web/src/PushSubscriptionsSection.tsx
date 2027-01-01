@@ -7,8 +7,11 @@ import {
   readPushSupport,
   subscribeForWebPush,
 } from "./notifications.ts";
-import type { PushSubscriptionView } from "./notifications.ts";
+import type { PushPermissionState, PushSubscriptionView } from "./notifications.ts";
 import { Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
 export interface PushSubscriptionsSectionProps {
   readonly swRegistration?: ServiceWorkerRegistration | null;
@@ -16,9 +19,23 @@ export interface PushSubscriptionsSectionProps {
 
 type ListState = "loading" | "ready" | "error";
 
-type Feedback = {
-  readonly text: string;
-  readonly tone: "status" | "alert";
+type Feedback =
+  | {
+      readonly kind: "key";
+      readonly key: MessageKey;
+      readonly tone: "status" | "alert";
+    }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly tone: "status" | "alert";
+    };
+
+const PERMISSION_LABEL_KEYS: Record<PushPermissionState, MessageKey> = {
+  granted: "push.permission.granted",
+  denied: "push.permission.denied",
+  unsupported: "push.permission.unsupported",
+  default: "push.permission.default",
 };
 
 function readLocalDeviceId(): string | null {
@@ -48,15 +65,19 @@ function ensureLocalDeviceId(): string {
 function subscriptionLabel(
   item: PushSubscriptionView,
   localDeviceId: string | null,
+  t: I18n["t"],
 ): string {
-  if (item.device_id === localDeviceId) return "이 기기";
+  if (item.device_id === localDeviceId) return t("push.thisDevice");
   const prefix = item.device_id.slice(0, 12);
-  return `기기 ${prefix}${item.device_id.length > 12 ? "…" : ""}`;
+  return t("push.deviceLabel", {
+    id: `${prefix}${item.device_id.length > 12 ? "…" : ""}`,
+  });
 }
 
 export function PushSubscriptionsSection({
   swRegistration = null,
 }: PushSubscriptionsSectionProps): ReactNode {
+  const { t } = useI18n();
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionView[]>([]);
   const [listState, setListState] = useState<ListState>("loading");
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -143,7 +164,8 @@ export function PushSubscriptionsSection({
       }
       if (!registration) {
         setFeedback({
-          text: "알림 구독을 준비할 수 없습니다. 앱을 다시 열거나 잠시 후 다시 시도해 주세요.",
+          kind: "key",
+          key: "push.error.prepare",
           tone: "alert",
         });
         return;
@@ -155,17 +177,16 @@ export function PushSubscriptionsSection({
         saved,
       ]);
       setFeedback({
-        text: "이 기기의 Web Push 구독이 등록되었습니다.",
+        kind: "key",
+        key: "push.subscribed",
         tone: "status",
       });
     } catch (reason) {
-      setFeedback({
-        text:
-          reason instanceof Error
-            ? reason.message
-            : "Web Push를 구독하지 못했습니다. 인박스에서 알림을 확인할 수 있습니다.",
-        tone: "alert",
-      });
+      setFeedback(
+        reason instanceof Error
+          ? { kind: "text", text: reason.message, tone: "alert" }
+          : { kind: "key", key: "push.error.subscribe", tone: "alert" },
+      );
     } finally {
       setPushBusy(false);
     }
@@ -177,7 +198,7 @@ export function PushSubscriptionsSection({
     try {
       const result = await deletePushSubscription(item.id);
       if (result.deleted !== true) {
-        throw new Error("구독 삭제가 확인되지 않았습니다.");
+        throw new Error(t("push.error.deleteUnconfirmed"));
       }
       setSubscriptions((previous) =>
         previous.filter((candidate) => candidate.id !== item.id),
@@ -201,15 +222,15 @@ export function PushSubscriptionsSection({
           // Local browser subscription cleanup is best-effort.
         }
       }
-      setFeedback({ text: "구독을 삭제했습니다.", tone: "status" });
+      setFeedback({ kind: "key", key: "push.deleted", tone: "status" });
     } catch (reason) {
       if (reason instanceof ChatRequestError && reason.status === 404) {
         setSubscriptions((previous) =>
           previous.filter((candidate) => candidate.id !== item.id),
         );
-        setFeedback({ text: "이미 삭제된 구독입니다.", tone: "status" });
+        setFeedback({ kind: "key", key: "push.alreadyDeleted", tone: "status" });
       } else {
-        setFeedback({ text: "구독을 삭제하지 못했습니다.", tone: "alert" });
+        setFeedback({ kind: "key", key: "push.error.delete", tone: "alert" });
       }
     } finally {
       setDeletingId(null);
@@ -224,52 +245,49 @@ export function PushSubscriptionsSection({
         className="pwa-guidance"
         data-notification-permission={notificationPermission}
       >
-        {notificationPermission === "granted"
-          ? "브라우저 알림이 허용되어 있습니다."
-          : notificationPermission === "denied"
-            ? "알림 권한이 거부되어 있습니다."
-            : notificationPermission === "unsupported"
-              ? "이 브라우저 환경에서는 웹 알림이 지원되지 않습니다."
-              : "알림 권한이 아직 설정되지 않았습니다."}
+        {t(PERMISSION_LABEL_KEYS[notificationPermission])}
       </p>
       <p className="pwa-note">{pushSupport.reason}</p>
 
       {listState === "loading" && (
         <p className="pwa-note" role="status">
-          구독 목록을 불러오는 중입니다.
+          {t("push.listLoading")}
         </p>
       )}
 
       {listState === "error" && (
         <>
           <p className="pwa-note" role="alert">
-            구독 목록을 불러오지 못했습니다.
+            {t("push.listError")}
           </p>
           <Button
             type="button"
             size="sm"
             onClick={() => setReloadNonce((value) => value + 1)}
           >
-            다시 시도
+            {t("push.retry")}
           </Button>
         </>
       )}
 
       {listState === "ready" && subscriptions.length === 0 && (
-        <p className="pwa-note">등록된 Web Push 구독이 없습니다.</p>
+        <p className="pwa-note">{t("push.empty")}</p>
       )}
 
       {listState === "ready" && subscriptions.length > 0 && (
         <>
           <p className="pwa-note">
-            등록된 기기 구독 {subscriptions.length}개 (활성 {activeCount}개)
+            {t("push.summary", {
+              total: subscriptions.length,
+              active: activeCount,
+            })}
           </p>
           <ul
             className="pwa-subscription-list"
-            aria-label="등록된 Web Push 구독"
+            aria-label={t("push.listLabel")}
           >
             {subscriptions.map((item) => {
-              const label = subscriptionLabel(item, localDeviceId);
+              const label = subscriptionLabel(item, localDeviceId, t);
               const deleting = deletingId === item.id;
               return (
                 <li
@@ -280,7 +298,9 @@ export function PushSubscriptionsSection({
                 >
                   <span className="pwa-subscription-meta">
                     <span>{label}</span>
-                    <span className="badge">{item.active ? "활성" : "비활성"}</span>
+                    <span className="badge">
+                      {item.active ? t("push.active") : t("push.inactive")}
+                    </span>
                   </span>
                   <Button
                     type="button"
@@ -288,10 +308,10 @@ export function PushSubscriptionsSection({
                     variant="ghost"
                     disabled={pushBusy || deletingId !== null}
                     aria-busy={deleting}
-                    aria-label={`${label} 구독 삭제`}
+                    aria-label={t("push.removeAria", { label })}
                     onClick={() => void onDeleteSubscription(item)}
                   >
-                    {deleting ? "삭제 중…" : "구독 삭제"}
+                    {deleting ? t("push.removing") : t("push.remove")}
                   </Button>
                 </li>
               );
@@ -313,7 +333,7 @@ export function PushSubscriptionsSection({
           }
           onClick={() => void onEnablePush()}
         >
-          {pushBusy ? "구독 중…" : "이 기기에서 Web Push 켜기"}
+          {pushBusy ? t("push.subscribing") : t("push.enable")}
         </Button>
       </div>
 
@@ -324,13 +344,14 @@ export function PushSubscriptionsSection({
           tabIndex={-1}
           ref={feedbackRef}
         >
-          {feedback.text}
+          {feedback.kind === "key" ? t(feedback.key) : feedback.text}
         </p>
       )}
 
       <p className="pwa-note">
-        알림이 거부되었거나 오프라인·미지원 환경에서는 인박스(
-        <a href="/app/inbox">/app/inbox</a>)에서 항상 알림을 확인할 수 있습니다.
+        {t("push.fallbackBefore")}
+        <a href="/app/inbox">/app/inbox</a>
+        {t("push.fallbackAfter")}
       </p>
     </div>
   );

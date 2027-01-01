@@ -259,6 +259,17 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "tool.fallback": "도구 정책 또는 실행 상태를 확인해 주세요.",
         "chat.conflict_state": "대화 상태가 변경되어 처리할 수 없습니다.",
         "chat.idempotency_conflict": "이미 사용된 요청 ID입니다.",
+        "notifications.test_summary": "테스트 알림입니다.",
+        "notifications.not_found": "요청한 항목을 찾을 수 없습니다.",
+        "notifications.policy_version_conflict": "알림 설정 버전을 확인해 주세요.",
+        "notifications.mail_unavailable": "메일 발송 경로를 사용할 수 없습니다.",
+        "notifications.storage_unavailable": "알림 저장소에 연결할 수 없습니다.",
+        "notifications.channel_version_conflict": (
+            "알림 채널 설정 버전을 확인해 주세요."
+        ),
+        "notifications.channel_not_configured": "알림 채널이 설정되지 않았습니다.",
+        "notifications.target_not_allowed": "허용되지 않은 대상 주소입니다.",
+        "notifications.email_subject": "[PDA] {severity} 알림",
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -526,6 +537,17 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "tool.fallback": "ツールポリシーまたは実行状態を確認してください。",
         "chat.conflict_state": "会話の状態が変更されたため処理できません。",
         "chat.idempotency_conflict": "すでに使用されたリクエスト ID です。",
+        "notifications.test_summary": "テスト通知です。",
+        "notifications.not_found": "要求された項目が見つかりません。",
+        "notifications.policy_version_conflict": "通知設定のバージョンを確認してください。",
+        "notifications.mail_unavailable": "メール送信経路を使用できません。",
+        "notifications.storage_unavailable": "通知ストレージに接続できません。",
+        "notifications.channel_version_conflict": (
+            "通知チャネル設定のバージョンを確認してください。"
+        ),
+        "notifications.channel_not_configured": "通知チャネルが設定されていません。",
+        "notifications.target_not_allowed": "許可されていない宛先アドレスです。",
+        "notifications.email_subject": "[PDA] {severity} 通知",
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -722,6 +744,15 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "tool.fallback": "请确认工具策略或执行状态。",
         "chat.conflict_state": "对话状态已更改，无法处理。",
         "chat.idempotency_conflict": "该请求 ID 已被使用。",
+        "notifications.test_summary": "这是一条测试通知。",
+        "notifications.not_found": "找不到请求的项目。",
+        "notifications.policy_version_conflict": "请确认通知设置版本。",
+        "notifications.mail_unavailable": "邮件发送通道不可用。",
+        "notifications.storage_unavailable": "无法连接到通知存储。",
+        "notifications.channel_version_conflict": "请确认通知渠道设置版本。",
+        "notifications.channel_not_configured": "通知渠道尚未设置。",
+        "notifications.target_not_allowed": "不允许的目标地址。",
+        "notifications.email_subject": "[PDA] {severity} 通知",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -918,6 +949,15 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "tool.fallback": "請確認工具政策或執行狀態。",
         "chat.conflict_state": "對話狀態已變更，無法處理。",
         "chat.idempotency_conflict": "該請求 ID 已被使用。",
+        "notifications.test_summary": "這是一則測試通知。",
+        "notifications.not_found": "找不到請求的項目。",
+        "notifications.policy_version_conflict": "請確認通知設定版本。",
+        "notifications.mail_unavailable": "無法使用郵件傳送路徑。",
+        "notifications.storage_unavailable": "無法連線到通知儲存庫。",
+        "notifications.channel_version_conflict": "請確認通知頻道設定版本。",
+        "notifications.channel_not_configured": "通知頻道尚未設定。",
+        "notifications.target_not_allowed": "不允許的目標位址。",
+        "notifications.email_subject": "[PDA] {severity} 通知",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -1193,6 +1233,25 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "The conversation state changed, so the request cannot be processed."
         ),
         "chat.idempotency_conflict": "This request ID has already been used.",
+        "notifications.test_summary": "This is a test notification.",
+        "notifications.not_found": "The requested item was not found.",
+        "notifications.policy_version_conflict": (
+            "Check the notification settings version."
+        ),
+        "notifications.mail_unavailable": "The mail delivery path is unavailable.",
+        "notifications.storage_unavailable": (
+            "Cannot connect to the notification store."
+        ),
+        "notifications.channel_version_conflict": (
+            "Check the notification channel settings version."
+        ),
+        "notifications.channel_not_configured": (
+            "The notification channel is not configured."
+        ),
+        "notifications.target_not_allowed": (
+            "The destination address is not allowed."
+        ),
+        "notifications.email_subject": "[PDA] {severity} notification",
     },
 }
 

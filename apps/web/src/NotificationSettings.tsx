@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ChatRequestError } from "./chat.ts";
 import { navigateTo } from "./navigation.ts";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import {
   CHANNEL_KINDS,
   CHANNEL_LABELS,
@@ -54,8 +56,19 @@ import { Badge, Button } from "./ui/primitives";
 
 const ROUTING_FIELDS = Object.keys(ROUTING_FIELD_RULES) as RoutingField[];
 
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
+
 function isAuthDenied(reason: unknown): boolean {
   return reason instanceof ChatRequestError && (reason.status === 401 || reason.status === 403);
+}
+
+// Preserve server-supplied messages verbatim; only the unknown-failure fallback
+// is localized.
+function errorMessage(reason: unknown, translate: Translate): string {
+  if (reason instanceof ChatRequestError || reason instanceof Error) {
+    return describeError(reason);
+  }
+  return translate("notifications.error.loadFallback");
 }
 
 function ChannelBadges({
@@ -65,12 +78,13 @@ function ChannelBadges({
   readonly configured: boolean;
   readonly hasSecret: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="provider-badges">
       <Badge tone={configured ? "success" : "neutral"}>
-        {configured ? "설정됨" : "미설정"}
+        {configured ? t("notifications.configured") : t("notifications.unconfigured")}
       </Badge>
-      {hasSecret && <Badge tone="info">비밀값 저장됨</Badge>}
+      {hasSecret && <Badge tone="info">{t("notifications.secretSaved")}</Badge>}
     </div>
   );
 }
@@ -126,6 +140,7 @@ function SmtpChannelCard({
   readonly onSave: () => void;
   readonly onTest: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <form
       className="notification-settings-channel-card"
@@ -148,7 +163,7 @@ function SmtpChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ enabled: event.target.checked })}
             />
-            사용
+            {t("notifications.form.enabled")}
           </label>
           <label>
             <input
@@ -166,7 +181,7 @@ function SmtpChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ includeSummary: event.target.checked })}
             />
-            요약 포함
+            {t("notifications.form.includeSummary")}
           </label>
           <label>
             <input
@@ -175,12 +190,12 @@ function SmtpChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ allowPrivateNetwork: event.target.checked })}
             />
-            사설 네트워크 허용
+            {t("notifications.form.allowPrivateNetwork")}
           </label>
         </div>
         <div className="provider-form-grid">
           <label className="provider-form-row">
-            호스트
+            {t("notifications.form.host")}
             <input
               type="text"
               autoComplete="off"
@@ -196,7 +211,7 @@ function SmtpChannelCard({
             )}
           </label>
           <label className="provider-form-row">
-            포트
+            {t("notifications.form.port")}
             <input
               type="number"
               min={1}
@@ -214,7 +229,7 @@ function SmtpChannelCard({
             )}
           </label>
           <label className="provider-form-row">
-            사용자 이름
+            {t("notifications.form.username")}
             <input
               type="text"
               autoComplete="off"
@@ -224,7 +239,7 @@ function SmtpChannelCard({
             />
           </label>
           <label className="provider-form-row">
-            보낸 주소
+            {t("notifications.form.fromAddress")}
             <input
               type="email"
               autoComplete="off"
@@ -236,7 +251,7 @@ function SmtpChannelCard({
         </div>
         <div className="notification-settings-secret-row">
           <label className="provider-form-row">
-            비밀번호
+            {t("notifications.form.password")}
             <input
               type="password"
               autoComplete="off"
@@ -251,16 +266,16 @@ function SmtpChannelCard({
             disabled={busy || !view.has_password || clearSecret}
             onClick={onClearSecret}
           >
-            비밀값 지우기
+            {t("notifications.form.clearSecret")}
           </Button>
         </div>
       </div>
       <div className="provider-actions">
         <Button type="submit" size="sm" variant="primary" disabled={busy}>
-          저장
+          {t("notifications.form.save")}
         </Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={onTest}>
-          테스트 발송
+          {t("notifications.form.testSend")}
         </Button>
       </div>
       <ChannelTestOutput result={testResult} error={testError} />
@@ -293,6 +308,7 @@ function WebhookChannelCard({
   readonly onSave: () => void;
   readonly onTest: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <form
       className="notification-settings-channel-card"
@@ -315,7 +331,7 @@ function WebhookChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ enabled: event.target.checked })}
             />
-            사용
+            {t("notifications.form.enabled")}
           </label>
           <label>
             <input
@@ -324,7 +340,7 @@ function WebhookChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ includeSummary: event.target.checked })}
             />
-            요약 포함
+            {t("notifications.form.includeSummary")}
           </label>
           <label>
             <input
@@ -333,7 +349,7 @@ function WebhookChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ allowPrivateNetwork: event.target.checked })}
             />
-            사설 네트워크 허용
+            {t("notifications.form.allowPrivateNetwork")}
           </label>
         </div>
         <div className="provider-form-grid">
@@ -354,7 +370,7 @@ function WebhookChannelCard({
             )}
           </label>
           <label className="provider-form-row">
-            인증 방식
+            {t("notifications.form.authType")}
             <select
               value={draft.authType}
               disabled={busy}
@@ -371,7 +387,7 @@ function WebhookChannelCard({
           </label>
           {draft.authType === "header" && (
             <label className="provider-form-row">
-              헤더 이름
+              {t("notifications.form.headerName")}
               <input
                 type="text"
                 autoComplete="off"
@@ -390,7 +406,7 @@ function WebhookChannelCard({
         </div>
         <div className="notification-settings-secret-row">
           <label className="provider-form-row">
-            비밀값
+            {t("notifications.form.secret")}
             <input
               type="password"
               autoComplete="off"
@@ -405,16 +421,16 @@ function WebhookChannelCard({
             disabled={busy || !view.has_secret || clearSecret}
             onClick={onClearSecret}
           >
-            비밀값 지우기
+            {t("notifications.form.clearSecret")}
           </Button>
         </div>
       </div>
       <div className="provider-actions">
         <Button type="submit" size="sm" variant="primary" disabled={busy}>
-          저장
+          {t("notifications.form.save")}
         </Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={onTest}>
-          테스트 발송
+          {t("notifications.form.testSend")}
         </Button>
       </div>
       <ChannelTestOutput result={testResult} error={testError} />
@@ -447,6 +463,7 @@ function MqttChannelCard({
   readonly onSave: () => void;
   readonly onTest: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <form
       className="notification-settings-channel-card"
@@ -469,7 +486,7 @@ function MqttChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ enabled: event.target.checked })}
             />
-            사용
+            {t("notifications.form.enabled")}
           </label>
           <label>
             <input
@@ -487,7 +504,7 @@ function MqttChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ retain: event.target.checked })}
             />
-            유지
+            {t("notifications.form.retain")}
           </label>
           <label>
             <input
@@ -496,7 +513,7 @@ function MqttChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ includeSummary: event.target.checked })}
             />
-            요약 포함
+            {t("notifications.form.includeSummary")}
           </label>
           <label>
             <input
@@ -505,12 +522,12 @@ function MqttChannelCard({
               disabled={busy}
               onChange={(event) => onChange({ allowPrivateNetwork: event.target.checked })}
             />
-            사설 네트워크 허용
+            {t("notifications.form.allowPrivateNetwork")}
           </label>
         </div>
         <div className="provider-form-grid">
           <label className="provider-form-row">
-            호스트
+            {t("notifications.form.host")}
             <input
               type="text"
               autoComplete="off"
@@ -526,7 +543,7 @@ function MqttChannelCard({
             )}
           </label>
           <label className="provider-form-row">
-            포트
+            {t("notifications.form.port")}
             <input
               type="number"
               min={1}
@@ -544,7 +561,7 @@ function MqttChannelCard({
             )}
           </label>
           <label className="provider-form-row">
-            토픽
+            {t("notifications.form.topic")}
             <input
               type="text"
               autoComplete="off"
@@ -571,7 +588,7 @@ function MqttChannelCard({
             </select>
           </label>
           <label className="provider-form-row">
-            클라이언트 ID
+            {t("notifications.form.clientId")}
             <input
               type="text"
               autoComplete="off"
@@ -581,7 +598,7 @@ function MqttChannelCard({
             />
           </label>
           <label className="provider-form-row">
-            사용자 이름
+            {t("notifications.form.username")}
             <input
               type="text"
               autoComplete="off"
@@ -593,7 +610,7 @@ function MqttChannelCard({
         </div>
         <div className="notification-settings-secret-row">
           <label className="provider-form-row">
-            비밀번호
+            {t("notifications.form.password")}
             <input
               type="password"
               autoComplete="off"
@@ -608,16 +625,16 @@ function MqttChannelCard({
             disabled={busy || !view.has_password || clearSecret}
             onClick={onClearSecret}
           >
-            비밀값 지우기
+            {t("notifications.form.clearSecret")}
           </Button>
         </div>
       </div>
       <div className="provider-actions">
         <Button type="submit" size="sm" variant="primary" disabled={busy}>
-          저장
+          {t("notifications.form.save")}
         </Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={onTest}>
-          테스트 발송
+          {t("notifications.form.testSend")}
         </Button>
       </div>
       <ChannelTestOutput result={testResult} error={testError} />
@@ -626,7 +643,7 @@ function MqttChannelCard({
 }
 
 export function NotificationSettings() {
-  const idPrefix = useId();
+  const { t } = useI18n();
   const [data, setData] = useState<NotificationChannelsView | null>(null);
   const [drafts, setDrafts] = useState<ChannelDraftMap | null>(null);
   const [routingDraft, setRoutingDraft] = useState<RoutingDraft>(() =>
@@ -681,18 +698,18 @@ export function NotificationSettings() {
       if (signal.aborted) return;
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         setData(null);
         setDrafts(null);
         return;
       }
-      setError(describeError(reason));
+      setError(errorMessage(reason, t));
       setData(null);
       setDrafts(null);
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -803,14 +820,16 @@ export function NotificationSettings() {
       setClearSecrets((prev) => ({ ...prev, [kind]: false }));
       setTestResults((prev) => ({ ...prev, [kind]: undefined }));
       setTestErrors((prev) => ({ ...prev, [kind]: undefined }));
-      setFeedback(`${CHANNEL_LABELS[kind]} 채널을 저장했습니다.`);
+      setFeedback(
+        t("notifications.channelSaved", { channel: CHANNEL_LABELS[kind] }),
+      );
     } catch (reason) {
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         return;
       }
-      setActionError(describeError(reason));
+      setActionError(errorMessage(reason, t));
     } finally {
       setBusy(null);
     }
@@ -826,10 +845,10 @@ export function NotificationSettings() {
     } catch (reason) {
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         return;
       }
-      setTestErrors((prev) => ({ ...prev, [kind]: describeError(reason) }));
+      setTestErrors((prev) => ({ ...prev, [kind]: errorMessage(reason, t) }));
     } finally {
       setBusy(null);
     }
@@ -883,15 +902,17 @@ export function NotificationSettings() {
       setRoutingDraft(routingDraftFrom(saved.routing));
       setMatrix(routingMatrixFrom(saved.routing));
       setFeedback(
-        source === "policy" ? "알림 정책을 저장했습니다." : "등급별 전달을 저장했습니다.",
+        source === "policy"
+          ? t("notifications.policySaved")
+          : t("notifications.routingSaved"),
       );
     } catch (reason) {
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         return;
       }
-      setActionError(describeError(reason));
+      setActionError(errorMessage(reason, t));
     } finally {
       setBusy(null);
     }
@@ -901,7 +922,7 @@ export function NotificationSettings() {
     event.preventDefault();
     const address = normalizeAllowlistAddress(allowlistInput);
     if (address === "") {
-      setAllowlistError("이메일 주소를 입력해 주세요.");
+      setAllowlistError(t("notifications.allowlistEmailRequired"));
       return;
     }
     setAllowlistError("");
@@ -919,14 +940,14 @@ export function NotificationSettings() {
           : prev,
       );
       setAllowlistInput("");
-      setFeedback("화이트리스트에 주소를 추가했습니다.");
+      setFeedback(t("notifications.allowlistAdded"));
     } catch (reason) {
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         return;
       }
-      setAllowlistError(describeError(reason));
+      setAllowlistError(errorMessage(reason, t));
     } finally {
       setBusy(null);
     }
@@ -947,20 +968,20 @@ export function NotificationSettings() {
             }
           : prev,
       );
-      setFeedback("화이트리스트에서 주소를 삭제했습니다.");
+      setFeedback(t("notifications.allowlistRemoved"));
     } catch (reason) {
       if (isAuthDenied(reason)) {
         setDenied(true);
-        setError("로그인이 필요합니다.");
+        setError(t("notifications.authRequired"));
         return;
       }
-      setAllowlistError(describeError(reason));
+      setAllowlistError(errorMessage(reason, t));
     } finally {
       setBusy(null);
     }
   }
 
-  const asyncState = loading
+  const asyncState: NotificationSettingsAsyncState = loading
     ? "loading"
     : denied
       ? "denied"
@@ -970,34 +991,155 @@ export function NotificationSettings() {
           ? "ready"
           : "loading";
 
+  function changeAllowlistInput(value: string) {
+    setAllowlistInput(value);
+    setAllowlistError("");
+  }
+
+  return (
+    <NotificationSettingsView
+      asyncState={asyncState}
+      error={error}
+      data={data}
+      drafts={drafts}
+      routingDraft={routingDraft}
+      matrix={matrix}
+      busy={busy}
+      feedback={feedback}
+      actionError={actionError}
+      routingErrors={routingErrors}
+      channelErrors={channelErrors}
+      clearSecrets={clearSecrets}
+      testResults={testResults}
+      testErrors={testErrors}
+      allowlistInput={allowlistInput}
+      allowlistError={allowlistError}
+      onRetry={() => setReloadNonce((value) => value + 1)}
+      onSaveRouting={(source) => void saveRouting(source)}
+      onRoutingFieldChange={updateRoutingField}
+      onToggleMatrix={toggleMatrix}
+      onSmtpChange={updateSmtp}
+      onWebhookChange={updateWebhook}
+      onMqttChange={updateMqtt}
+      onClearSmtpSecret={clearSmtpSecret}
+      onClearWebhookSecret={clearWebhookSecret}
+      onClearMqttSecret={clearMqttSecret}
+      onSaveChannel={(kind) => void saveChannel(kind)}
+      onTestChannel={(kind) => void testChannel(kind)}
+      onAllowlistInputChange={changeAllowlistInput}
+      onAddAllowlist={(event) => void addAllowlist(event)}
+      onRemoveAllowlist={(address) => void removeAllowlist(address)}
+    />
+  );
+}
+
+export type NotificationSettingsAsyncState = "loading" | "denied" | "error" | "ready";
+
+export interface NotificationSettingsViewProps {
+  readonly asyncState: NotificationSettingsAsyncState;
+  readonly error: string;
+  readonly data: NotificationChannelsView | null;
+  readonly drafts: ChannelDraftMap | null;
+  readonly routingDraft: RoutingDraft;
+  readonly matrix: RoutingMatrix;
+  readonly busy: string | null;
+  readonly feedback: string;
+  readonly actionError: string;
+  readonly routingErrors: FieldErrors;
+  readonly channelErrors: Partial<Record<ChannelKind, FieldErrors>>;
+  readonly clearSecrets: Record<ChannelKind, boolean>;
+  readonly testResults: Partial<Record<ChannelKind, ChannelTestResult>>;
+  readonly testErrors: Partial<Record<ChannelKind, string>>;
+  readonly allowlistInput: string;
+  readonly allowlistError: string;
+  readonly onRetry: () => void;
+  readonly onSaveRouting: (source: "policy" | "matrix") => void;
+  readonly onRoutingFieldChange: (field: RoutingField, value: string) => void;
+  readonly onToggleMatrix: (
+    mode: "direct" | "fallback",
+    severity: Severity,
+    channel: ChannelKind,
+    enabled: boolean,
+  ) => void;
+  readonly onSmtpChange: (patch: Partial<SmtpChannelDraft>) => void;
+  readonly onWebhookChange: (patch: Partial<WebhookChannelDraft>) => void;
+  readonly onMqttChange: (patch: Partial<MqttChannelDraft>) => void;
+  readonly onClearSmtpSecret: () => void;
+  readonly onClearWebhookSecret: () => void;
+  readonly onClearMqttSecret: () => void;
+  readonly onSaveChannel: (kind: ChannelKind) => void;
+  readonly onTestChannel: (kind: ChannelKind) => void;
+  readonly onAllowlistInputChange: (value: string) => void;
+  readonly onAddAllowlist: (event: FormEvent<HTMLFormElement>) => void;
+  readonly onRemoveAllowlist: (address: string) => void;
+}
+
+export function NotificationSettingsView({
+  asyncState,
+  error,
+  data,
+  drafts,
+  routingDraft,
+  matrix,
+  busy,
+  feedback,
+  actionError,
+  routingErrors,
+  channelErrors,
+  clearSecrets,
+  testResults,
+  testErrors,
+  allowlistInput,
+  allowlistError,
+  onRetry,
+  onSaveRouting,
+  onRoutingFieldChange,
+  onToggleMatrix,
+  onSmtpChange,
+  onWebhookChange,
+  onMqttChange,
+  onClearSmtpSecret,
+  onClearWebhookSecret,
+  onClearMqttSecret,
+  onSaveChannel,
+  onTestChannel,
+  onAllowlistInputChange,
+  onAddAllowlist,
+  onRemoveAllowlist,
+}: NotificationSettingsViewProps) {
+  const { t } = useI18n();
+  const idPrefix = useId();
+  const loading = asyncState === "loading";
+  const denied = asyncState === "denied";
+
   return (
     <div className="notification-settings" data-async-state={asyncState}>
       <section
         className="ui-card notification-settings-section"
         aria-labelledby="notification-push-heading"
       >
-        <h2 id="notification-push-heading">알림 및 Web Push</h2>
+        <h2 id="notification-push-heading">{t("notifications.pageTitle")}</h2>
         <PushSubscriptionsSection />
       </section>
       {loading && (
         <div className="state-box" role="status">
-          <p>알림 설정을 불러오는 중입니다.</p>
+          <p>{t("notifications.loading")}</p>
         </div>
       )}
       {!loading && denied && (
         <div className="state-box state-box-denied" role="alert">
-          <p>로그인이 필요합니다.</p>
+          <p>{t("notifications.authRequired")}</p>
           <Button size="sm" onClick={() => navigateTo("/login")}>
-            로그인
+            {t("notifications.login")}
           </Button>
         </div>
       )}
       {!loading && !denied && error && (
         <div className="state-box state-box-error" role="alert">
-          <p>알림 설정을 불러오지 못했습니다.</p>
+          <p>{t("notifications.loadError")}</p>
           <p className="pwa-note">{error}</p>
-          <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
-            다시 시도
+          <Button size="sm" onClick={onRetry}>
+            {t("notifications.retry")}
           </Button>
         </div>
       )}
@@ -1018,12 +1160,12 @@ export function NotificationSettings() {
             className="ui-card notification-settings-section"
             aria-labelledby="notification-policy-heading"
           >
-            <h2 id="notification-policy-heading">알림 정책</h2>
+            <h2 id="notification-policy-heading">{t("notifications.policyTitle")}</h2>
             <form
               className="notification-settings-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                void saveRouting("policy");
+                onSaveRouting("policy");
               }}
             >
               <div className="settings-form-grid notification-settings-policy-grid">
@@ -1045,7 +1187,7 @@ export function NotificationSettings() {
                         aria-invalid={fieldError ? "true" : undefined}
                         aria-describedby={fieldError ? errorId : undefined}
                         onChange={(event) =>
-                          updateRoutingField(field, event.target.value)
+                          onRoutingFieldChange(field, event.target.value)
                         }
                       />
                       {fieldError && (
@@ -1064,7 +1206,7 @@ export function NotificationSettings() {
                   variant="primary"
                   disabled={busy !== null}
                 >
-                  저장
+                  {t("notifications.form.save")}
                 </Button>
               </div>
             </form>
@@ -1074,7 +1216,7 @@ export function NotificationSettings() {
             className="ui-card notification-settings-section"
             aria-labelledby="notification-channels-heading"
           >
-            <h2 id="notification-channels-heading">채널</h2>
+            <h2 id="notification-channels-heading">{t("notifications.channelsTitle")}</h2>
             <div className="notification-settings-channel-grid">
               <SmtpChannelCard
                 view={data.channels.smtp}
@@ -1084,10 +1226,10 @@ export function NotificationSettings() {
                 busy={busy !== null}
                 testResult={testResults.smtp}
                 testError={testErrors.smtp}
-                onChange={updateSmtp}
-                onClearSecret={clearSmtpSecret}
-                onSave={() => void saveChannel("smtp")}
-                onTest={() => void testChannel("smtp")}
+                onChange={onSmtpChange}
+                onClearSecret={onClearSmtpSecret}
+                onSave={() => onSaveChannel("smtp")}
+                onTest={() => onTestChannel("smtp")}
               />
               <WebhookChannelCard
                 view={data.channels.webhook}
@@ -1097,10 +1239,10 @@ export function NotificationSettings() {
                 busy={busy !== null}
                 testResult={testResults.webhook}
                 testError={testErrors.webhook}
-                onChange={updateWebhook}
-                onClearSecret={clearWebhookSecret}
-                onSave={() => void saveChannel("webhook")}
-                onTest={() => void testChannel("webhook")}
+                onChange={onWebhookChange}
+                onClearSecret={onClearWebhookSecret}
+                onSave={() => onSaveChannel("webhook")}
+                onTest={() => onTestChannel("webhook")}
               />
               <MqttChannelCard
                 view={data.channels.mqtt}
@@ -1110,10 +1252,10 @@ export function NotificationSettings() {
                 busy={busy !== null}
                 testResult={testResults.mqtt}
                 testError={testErrors.mqtt}
-                onChange={updateMqtt}
-                onClearSecret={clearMqttSecret}
-                onSave={() => void saveChannel("mqtt")}
-                onTest={() => void testChannel("mqtt")}
+                onChange={onMqttChange}
+                onClearSecret={onClearMqttSecret}
+                onSave={() => onSaveChannel("mqtt")}
+                onTest={() => onTestChannel("mqtt")}
               />
             </div>
           </section>
@@ -1122,12 +1264,12 @@ export function NotificationSettings() {
             className="ui-card notification-settings-section"
             aria-labelledby="notification-routing-heading"
           >
-            <h2 id="notification-routing-heading">등급별 전달</h2>
+            <h2 id="notification-routing-heading">{t("notifications.routingTitle")}</h2>
             <form
               className="notification-settings-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                void saveRouting("matrix");
+                onSaveRouting("matrix");
               }}
             >
               <div className="notification-settings-matrix-wrap">
@@ -1135,13 +1277,13 @@ export function NotificationSettings() {
                   <thead>
                     <tr>
                       <th scope="col" rowSpan={2}>
-                        등급
+                        {t("notifications.matrix.severity")}
                       </th>
                       <th scope="colgroup" colSpan={CHANNEL_KINDS.length}>
-                        직접
+                        {t("notifications.matrix.direct")}
                       </th>
                       <th scope="colgroup" colSpan={CHANNEL_KINDS.length}>
-                        대체
+                        {t("notifications.matrix.fallback")}
                       </th>
                     </tr>
                     <tr>
@@ -1166,10 +1308,13 @@ export function NotificationSettings() {
                             <input
                               type="checkbox"
                               checked={matrix.direct[severity].includes(channel)}
-                              aria-label={`${severity} 직접 ${CHANNEL_LABELS[channel]}`}
+                              aria-label={t("notifications.matrix.directAria", {
+                                severity,
+                                channel: CHANNEL_LABELS[channel],
+                              })}
                               disabled={busy !== null}
                               onChange={(event) =>
-                                toggleMatrix(
+                                onToggleMatrix(
                                   "direct",
                                   severity,
                                   channel,
@@ -1184,10 +1329,13 @@ export function NotificationSettings() {
                             <input
                               type="checkbox"
                               checked={matrix.fallback[severity].includes(channel)}
-                              aria-label={`${severity} 대체 ${CHANNEL_LABELS[channel]}`}
+                              aria-label={t("notifications.matrix.fallbackAria", {
+                                severity,
+                                channel: CHANNEL_LABELS[channel],
+                              })}
                               disabled={busy !== null}
                               onChange={(event) =>
-                                toggleMatrix(
+                                onToggleMatrix(
                                   "fallback",
                                   severity,
                                   channel,
@@ -1209,7 +1357,7 @@ export function NotificationSettings() {
                   variant="primary"
                   disabled={busy !== null}
                 >
-                  저장
+                  {t("notifications.form.save")}
                 </Button>
               </div>
             </form>
@@ -1219,10 +1367,12 @@ export function NotificationSettings() {
             className="ui-card notification-settings-section"
             aria-labelledby="notification-allowlist-heading"
           >
-            <h2 id="notification-allowlist-heading">수신자 화이트리스트</h2>
+            <h2 id="notification-allowlist-heading">
+              {t("notifications.allowlistTitle")}
+            </h2>
             {(data.allowlist_empty || data.allowlist.length === 0) && (
               <p className="notification-settings-warning" role="alert">
-                화이트리스트가 비어 있어 메일을 보낼 수 없습니다.
+                {t("notifications.allowlistEmptyWarning")}
               </p>
             )}
             {data.allowlist.length > 0 && (
@@ -1234,10 +1384,10 @@ export function NotificationSettings() {
                       size="sm"
                       variant="ghost"
                       disabled={busy !== null}
-                      aria-label={`${address} 삭제`}
-                      onClick={() => void removeAllowlist(address)}
+                      aria-label={t("notifications.allowlistRemoveAria", { address })}
+                      onClick={() => onRemoveAllowlist(address)}
                     >
-                      삭제
+                      {t("notifications.allowlistRemove")}
                     </Button>
                   </li>
                 ))}
@@ -1245,19 +1395,16 @@ export function NotificationSettings() {
             )}
             <form
               className="notification-settings-allowlist-form"
-              onSubmit={(event) => void addAllowlist(event)}
+              onSubmit={onAddAllowlist}
             >
               <label className="notification-settings-field">
-                이메일 주소
+                {t("notifications.allowlistEmailLabel")}
                 <input
                   type="email"
                   autoComplete="off"
                   value={allowlistInput}
                   disabled={busy !== null}
-                  onChange={(event) => {
-                    setAllowlistInput(event.target.value);
-                    setAllowlistError("");
-                  }}
+                  onChange={(event) => onAllowlistInputChange(event.target.value)}
                 />
               </label>
               <Button
@@ -1266,7 +1413,7 @@ export function NotificationSettings() {
                 variant="primary"
                 disabled={busy !== null}
               >
-                주소 추가
+                {t("notifications.allowlistAdd")}
               </Button>
             </form>
             {allowlistError && (

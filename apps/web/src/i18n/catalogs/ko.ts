@@ -1,6 +1,7 @@
 import { shellCatalogs } from "./domains/shell.ts";
 import { chatCatalogs } from "./domains/chat.ts";
 import { historyCatalogs } from "./domains/history.ts";
+import { notificationsCatalogs } from "./domains/notifications.ts";
 
 export const ko = {
   "common.retry": "다시 확인",
@@ -140,6 +141,7 @@ export const ko = {
   ...shellCatalogs.ko,
   ...chatCatalogs.ko,
   ...historyCatalogs.ko,
+  ...notificationsCatalogs.ko,
 } as const;
 
 export type MessageKey = keyof typeof ko;
