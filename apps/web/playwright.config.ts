@@ -16,6 +16,7 @@ export default defineConfig({
     "inbox.spec.ts",
     "integrations.spec.ts",
     "issue32-*.spec.ts",
+    "licenses.spec.ts",
     "notification-settings.spec.ts",
     "providers.spec.ts",
     "pwa-history.spec.ts",
