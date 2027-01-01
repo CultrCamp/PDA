@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import cast
@@ -44,6 +45,8 @@ from pda_security.tools import (
     unavailable_tool_error,
     valid_identifier,
 )
+
+logger = logging.getLogger(__name__)
 
 _PROMPT_GET_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -411,7 +414,23 @@ async def build_owner_tools(
             continue
         tools = await manager.tools_for(integration)
         for item in tools:
-            if not item.enabled or item.input_schema is None:
+            # Safe catalog observability only: integration ID, tool name and
+            # reason code, never raw schemas, descriptions or secrets.
+            if not item.enabled:
+                logger.info(
+                    "mcp_catalog_tool_skipped integration_id=%s tool_name=%s "
+                    "reason=tool_disabled",
+                    integration.id,
+                    item.name,
+                )
+                continue
+            if item.input_schema is None:
+                logger.warning(
+                    "mcp_catalog_tool_skipped integration_id=%s tool_name=%s "
+                    "reason=missing_input_schema",
+                    integration.id,
+                    item.name,
+                )
                 continue
             tool_id, resource_id = _tool_ids(integration, item)
             effective_effect = (
@@ -433,6 +452,12 @@ async def build_owner_tools(
                 )
             except ValidationError:
                 # Never expose an ID that cannot be represented as a server tool.
+                logger.warning(
+                    "mcp_catalog_tool_skipped integration_id=%s tool_name=%s "
+                    "reason=invalid_identifier",
+                    integration.id,
+                    item.name,
+                )
                 continue
             registered.append(
                 RegisteredTool(

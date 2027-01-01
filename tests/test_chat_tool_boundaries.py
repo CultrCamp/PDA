@@ -19,7 +19,12 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
-from pda_mcp.model import IntegrationCreate, IntegrationKind, IntegrationSource
+from pda_mcp.model import (
+    IntegrationCreate,
+    IntegrationKind,
+    IntegrationSource,
+    IntegrationTool,
+)
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
 from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
@@ -1874,5 +1879,180 @@ def test_chat_tool_session_turn_context_excludes_resource_id_and_secrets() -> No
             assert secret not in combined
         assert transport.calls == [("status", {"payload": {}})]
         assert len(tool_store.calls) == 1
+
+    asyncio.run(exercise())
+
+
+def test_user_mcp_tool_large_input_schema_within_storage_cap_is_offered_and_executed(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        large_schema: dict[str, object] = {
+            "type": "object",
+            "properties": {
+                f"field_{index}": {
+                    "type": "string",
+                    "description": "x" * 170,
+                }
+                for index in range(60)
+            },
+            "additionalProperties": False,
+        }
+        encoded = json.dumps(
+            large_schema, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        # Larger than the native 8192-byte cap, within the 32768 storage cap.
+        assert 8192 < len(encoded) <= 32768
+        manager, transport = await _user_mcp_manager(
+            owner,
+            tools=[
+                {
+                    "name": "status",
+                    "description": "Read status",
+                    "inputSchema": large_schema,
+                }
+            ],
+            results={"status": {"state": "ok"}},
+        )
+        permission_filter = _RecordingPermissionFilter()
+        service, _tool_store = _service(owner, permission_filter=permission_filter)
+        alias = tool_alias("monitoring.status")
+
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_agent_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+            result_allowlists={"monitoring.status": {"state"}},
+            permission_filter=permission_filter,
+        )
+        assert session is not None
+        assert alias in session.entries
+        assert session.entries[alias].tool_id == "monitoring.status"
+        assert session.denied == {}
+
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(id="call-1", name=alias, arguments="{}"),
+                    )
+                },
+                {"deltas": ("확인했습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = _worker(
+            tmp_path,
+            owner,
+            claim,
+            store,
+            provider,
+            service,
+            manager,
+            result_allowlists={"monitoring.status": {"state"}},
+        )
+
+        assert await worker.tick() is True
+        assert alias in {tool.name for tool in provider.requests[0].tools}
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        assert '"status":"succeeded"' in tool_messages[0].text
+        assert '"state":"ok"' in tool_messages[0].text
+        assert len(permission_filter.requests) == 1
+        assert permission_filter.requests[0].tool_name == "status"
+        assert transport.calls == [("status", {})]
+        assert store.finished == [("chat.completed", "확인했습니다.", None)]
+
+    asyncio.run(exercise())
+
+
+def test_user_mcp_tool_input_schema_above_storage_cap_is_denied_and_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        transport = _CountingTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"state": "ok"}},
+        )
+        manager = MCPManager(
+            integrations,
+            transport_factory=lambda _, _secret: transport,
+        )
+        integration = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        oversized_schema: dict[str, object] = {
+            "type": "object",
+            "properties": {
+                f"field_{index}": {
+                    "type": "string",
+                    "description": "SCHEMA-SENTINEL-" + "x" * 180,
+                }
+                for index in range(200)
+            },
+        }
+        encoded = json.dumps(
+            oversized_schema, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        assert len(encoded) > 32768
+        # Bypass discovery validation to model a stored schema over the cap.
+        await integrations.replace_tools(
+            owner,
+            integration.id,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="status",
+                    description="DESCRIPTION-SENTINEL",
+                    input_schema=oversized_schema,
+                )
+            ],
+        )
+        service, _tool_store = _service(owner)
+        with caplog.at_level(logging.INFO):
+            session = await build_chat_tool_session(
+                service,
+                owner,
+                principal=_agent_principal(owner),
+                correlation_id=uuid4(),
+                job_id=uuid4(),
+                mcp_manager=manager,
+            )
+        assert session is not None
+        alias = tool_alias("monitoring.status")
+        assert alias not in session.entries
+        assert session.denied[alias].tool_id == "monitoring.status"
+        assert session.denied[alias].code == "invalid_arguments"
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if "chat_tool_catalog_denied" in record.getMessage()
+        ]
+        assert len(messages) == 1
+        message = messages[0]
+        assert "offered_count=1" in message
+        assert "denied_count=1" in message
+        assert "denied_by_code={'invalid_arguments': 1}" in message
+        assert "tool_id" in message
+        assert "monitoring.status" in message
+        assert "SCHEMA-SENTINEL" not in caplog.text
+        assert "DESCRIPTION-SENTINEL" not in caplog.text
 
     asyncio.run(exercise())

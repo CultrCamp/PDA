@@ -722,6 +722,64 @@ def test_tool_catalog_skips_pda_source_profile_integrations() -> None:
     asyncio.run(exercise())
 
 
+def test_build_owner_tools_logs_skipped_disabled_and_schemaless_tools_safely(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        integrations = InMemoryIntegrationStore()
+        manager = MCPManager(
+            integrations,
+            transport_factory=lambda _, _secret: MockMCPTransport(
+                tools=[{"name": "status", "description": "Read status"}]
+            ),
+        )
+        integration = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+            ),
+        )
+        await integrations.replace_tools(
+            owner,
+            integration.id,
+            [
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="legacy",
+                    description="DESCRIPTION-SENTINEL-LEGACY",
+                    input_schema=None,
+                ),
+                IntegrationTool(
+                    integration_id=integration.id,
+                    name="hidden",
+                    description="DESCRIPTION-SENTINEL-HIDDEN",
+                    input_schema={"type": "object"},
+                    enabled=False,
+                ),
+            ],
+        )
+        with caplog.at_level(logging.INFO):
+            registered = await build_owner_tools(manager, owner)
+        assert registered == []
+        skipped = [
+            record.getMessage()
+            for record in caplog.records
+            if "mcp_catalog_tool_skipped" in record.getMessage()
+        ]
+        assert len(skipped) == 2
+        by_reason = {message.rsplit("reason=", 1)[1]: message for message in skipped}
+        assert set(by_reason) == {"missing_input_schema", "tool_disabled"}
+        assert all(str(integration.id) in message for message in skipped)
+        assert "tool_name=legacy" in by_reason["missing_input_schema"]
+        assert "tool_name=hidden" in by_reason["tool_disabled"]
+        assert "DESCRIPTION-SENTINEL" not in caplog.text
+
+    asyncio.run(exercise())
+
+
 def test_catalog_failure_falls_back_to_no_tools_without_failing_turn(
     tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
