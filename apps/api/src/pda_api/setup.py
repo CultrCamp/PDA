@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_api.integrations import seed_bundled_integrations
+from pda_api.server_locale import ServerLocaleError, ServerLocaleService
 from pda_api.server_timezone import (
     ServerTimezoneError,
     ServerTimezoneService,
@@ -26,6 +27,7 @@ from pda_api.server_timezone import (
 from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import ServerEnvConfig, build_redis_client
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import (
     INSTALL_SCHEMA_VERSION,
     InstallConfig,
@@ -41,6 +43,10 @@ from pda_persistence.providers import (
     ProviderNotFound,
     ProviderRepository,
     ProviderUnavailable,
+)
+from pda_persistence.server_locale import (
+    ServerLocaleResolver,
+    ServerLocaleUnavailable,
 )
 from pda_persistence.server_timezone import (
     ServerTimezoneResolver,
@@ -543,6 +549,7 @@ async def backfill_setup_completion(
     repository: ProviderRepository,
     owner_id: UUID | None,
     timezone_service: ServerTimezoneService | None = None,
+    locale_service: ServerLocaleService | None = None,
 ) -> bool:
     """Complete setup for an existing installation created before the state marker."""
     if owner_id is None or not _file_valid(config_path):
@@ -565,6 +572,10 @@ async def backfill_setup_completion(
             await timezone_service.sync_after_setup_write(
                 install_config.server.timezone
             )
+        if locale_service is not None:
+            await locale_service.sync_after_setup_write(
+                install_config.server.locale
+            )
         await state.mark_completed()
     except (
         InstallConfigError,
@@ -573,6 +584,8 @@ async def backfill_setup_completion(
         OSError,
         ProviderNotFound,
         ProviderUnavailable,
+        ServerLocaleError,
+        ServerLocaleUnavailable,
         ServerTimezoneError,
         ServerTimezoneUnavailable,
         SetupStateUnavailable,
@@ -599,6 +612,21 @@ def _server_with_effective_timezone(
 ) -> ServerEnvConfig:
     return server.model_copy(
         update={"timezone": _effective_timezone(request, server.timezone)}
+    )
+
+
+def _effective_locale(request: Request, fallback: str) -> str:
+    resolver = getattr(request.app.state, "server_locale_resolver", None)
+    if isinstance(resolver, ServerLocaleResolver) and resolver.initialized:
+        return resolver.locale
+    return fallback
+
+
+def _server_with_effective_locale(
+    request: Request, server: ServerEnvConfig
+) -> ServerEnvConfig:
+    return server.model_copy(
+        update={"locale": _effective_locale(request, server.locale)}
     )
 
 
@@ -719,7 +747,9 @@ def install_setup(
             config_error=config_error,
             provider_ready=ready,
             server=_server_prefill(
-                _server_with_effective_timezone(request, cfg.server)
+                _server_with_effective_locale(
+                    request, _server_with_effective_timezone(request, cfg.server)
+                )
             ),
         )
 
@@ -765,6 +795,7 @@ def install_setup(
                     "서버 연결 정보를 확인해 주세요.",
                     errors,
                 )
+        server = _server_with_effective_locale(request, server)
         repo = repository(request)
         try:
             if not await _provider_ready(repo, owner_id):
@@ -841,6 +872,43 @@ def install_setup(
                     domain="config", action="setup_complete", denied=False
                 )
 
+        def restore_previous_config(event_prefix: str) -> None:
+            if previous_config is not None:
+                try:
+                    _write_install_config_preserving_notifications(
+                        cfg.config_path, previous_config, preserved
+                    )
+                except (InstallConfigError, OSError) as restore_exc:
+                    exception_class, reason = classify_exception(restore_exc)
+                    logger.error(
+                        "%s_yaml_restore_failed exception_class=%s reason=%s",
+                        event_prefix,
+                        exception_class,
+                        reason,
+                    )
+            elif previous_raw_bytes is not None:
+                try:
+                    _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
+                except OSError as restore_exc:
+                    exception_class, reason = classify_exception(restore_exc)
+                    logger.error(
+                        "%s_yaml_restore_failed exception_class=%s reason=%s",
+                        event_prefix,
+                        exception_class,
+                        reason,
+                    )
+            elif not had_config_file:
+                try:
+                    cfg.config_path.unlink(missing_ok=True)
+                except OSError as remove_exc:
+                    exception_class, reason = classify_exception(remove_exc)
+                    logger.error(
+                        "%s_yaml_remove_failed exception_class=%s reason=%s",
+                        event_prefix,
+                        exception_class,
+                        reason,
+                    )
+
         try:
             _write_install_config_preserving_notifications(
                 cfg.config_path, install_config, preserved
@@ -869,41 +937,7 @@ def install_setup(
                     server.timezone
                 )
             except ServerTimezoneError as exc:
-                if previous_config is not None:
-                    try:
-                        _write_install_config_preserving_notifications(
-                            cfg.config_path, previous_config, preserved
-                        )
-                    except (InstallConfigError, OSError) as restore_exc:
-                        exception_class, reason = classify_exception(restore_exc)
-                        logger.error(
-                            "setup_timezone_yaml_restore_failed exception_class=%s "
-                            "reason=%s",
-                            exception_class,
-                            reason,
-                        )
-                elif previous_raw_bytes is not None:
-                    try:
-                        _restore_raw_bytes(cfg.config_path, previous_raw_bytes)
-                    except OSError as restore_exc:
-                        exception_class, reason = classify_exception(restore_exc)
-                        logger.error(
-                            "setup_timezone_yaml_restore_failed exception_class=%s "
-                            "reason=%s",
-                            exception_class,
-                            reason,
-                        )
-                elif not had_config_file:
-                    try:
-                        cfg.config_path.unlink(missing_ok=True)
-                    except OSError as remove_exc:
-                        exception_class, reason = classify_exception(remove_exc)
-                        logger.error(
-                            "setup_timezone_yaml_remove_failed exception_class=%s "
-                            "reason=%s",
-                            exception_class,
-                            reason,
-                        )
+                restore_previous_config("setup_timezone")
                 logger.error(
                     "setup_timezone_sync_failed code=%s",
                     getattr(exc, "code", type(exc).__name__),
@@ -913,6 +947,24 @@ def install_setup(
                     503,
                     "storage_unavailable",
                     "서버 시간대 저장소에 연결할 수 없습니다.",
+                ) from None
+        locale_service = getattr(request.app.state, "server_locale_service", None)
+        if locale_service is not None:
+            try:
+                await locale_service.sync_after_setup_write(server.locale)
+            except ServerLocaleError as exc:
+                restore_previous_config("setup_locale")
+                logger.error(
+                    "setup_locale_sync_failed code=%s",
+                    getattr(exc, "code", type(exc).__name__),
+                )
+                record_config_audit("failed", reason="unavailable")
+                raise SetupError(
+                    503,
+                    "storage_unavailable",
+                    translate_server_message(
+                        "server_locale_unavailable", server.locale
+                    ),
                 ) from None
         try:
             await state.mark_completed()

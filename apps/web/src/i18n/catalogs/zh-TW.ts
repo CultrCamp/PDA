@@ -1,0 +1,26 @@
+import type { MessageKey } from "./ko.ts";
+
+export const zhTW: Record<MessageKey, string> = {
+  "common.retry": "重試",
+  "common.reloading": "正在載入…",
+  "common.checking": "正在檢查…",
+  "common.saved": "已儲存",
+  "common.saving": "正在儲存…",
+  "server.settings.loading": "正在檢查伺服器設定狀態",
+  "server.settings.loadError": "無法檢查伺服器設定狀態。",
+  "server.settings.retry": "重試",
+  "server.settings.connectionTitle": "DB/Redis 連線設定",
+  "server.locale.title": "介面語言",
+  "server.locale.selectLabel": "顯示語言",
+  "server.locale.current": "目前語言：{language}",
+  "server.locale.loading": "正在檢查介面語言",
+  "server.locale.loadFallback": "無法載入伺服器介面語言。",
+  "server.locale.saveFallback": "無法儲存介面語言。",
+  "server.locale.requestFailed": "無法處理伺服器介面語言請求。",
+  "server.locale.invalidResponse": "無法解析伺服器介面語言回應。",
+  "server.locale.networkError": "無法連線到伺服器。",
+  "server.locale.authError": "請重新確認驗證。",
+  "server.locale.invalid": "不支援此介面語言。",
+  "server.locale.conflict": "伺服器介面語言已變更。請確認最新值。",
+  "server.locale.reloadLatest": "載入最新值",
+};

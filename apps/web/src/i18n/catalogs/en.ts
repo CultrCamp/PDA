@@ -1,0 +1,26 @@
+import type { MessageKey } from "./ko.ts";
+
+export const en: Record<MessageKey, string> = {
+  "common.retry": "Retry",
+  "common.reloading": "Loading…",
+  "common.checking": "Checking…",
+  "common.saved": "Saved",
+  "common.saving": "Saving…",
+  "server.settings.loading": "Checking server settings status",
+  "server.settings.loadError": "Unable to check server settings status.",
+  "server.settings.retry": "Retry",
+  "server.settings.connectionTitle": "DB/Redis connection settings",
+  "server.locale.title": "UI language",
+  "server.locale.selectLabel": "Display language",
+  "server.locale.current": "Current language: {language}",
+  "server.locale.loading": "Checking UI language",
+  "server.locale.loadFallback": "Unable to load the server UI language.",
+  "server.locale.saveFallback": "Unable to save the UI language.",
+  "server.locale.requestFailed": "Unable to process the server UI language request.",
+  "server.locale.invalidResponse": "Unable to read the server UI language response.",
+  "server.locale.networkError": "Unable to connect to the server.",
+  "server.locale.authError": "Please verify your authentication.",
+  "server.locale.invalid": "This UI language is not supported.",
+  "server.locale.conflict": "The server UI language changed. Please check the latest value.",
+  "server.locale.reloadLatest": "Load latest value",
+};

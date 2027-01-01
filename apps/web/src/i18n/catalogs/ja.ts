@@ -1,0 +1,26 @@
+import type { MessageKey } from "./ko.ts";
+
+export const ja: Record<MessageKey, string> = {
+  "common.retry": "再確認",
+  "common.reloading": "読み込み中…",
+  "common.checking": "確認中…",
+  "common.saved": "保存しました",
+  "common.saving": "保存中…",
+  "server.settings.loading": "サーバー設定の状態を確認中",
+  "server.settings.loadError": "サーバー設定の状態を確認できません。",
+  "server.settings.retry": "再確認",
+  "server.settings.connectionTitle": "DB/Redis 接続設定",
+  "server.locale.title": "UI 言語",
+  "server.locale.selectLabel": "表示言語",
+  "server.locale.current": "現在の言語: {language}",
+  "server.locale.loading": "UI 言語を確認中",
+  "server.locale.loadFallback": "サーバーの UI 言語を読み込めません。",
+  "server.locale.saveFallback": "UI 言語を保存できません。",
+  "server.locale.requestFailed": "サーバーの UI 言語リクエストを処理できません。",
+  "server.locale.invalidResponse": "サーバーの UI 言語応答を解釈できません。",
+  "server.locale.networkError": "サーバーに接続できません。",
+  "server.locale.authError": "認証を確認してください。",
+  "server.locale.invalid": "サポートされていない UI 言語です。",
+  "server.locale.conflict": "サーバーの UI 言語が変更されました。最新の値を確認してください。",
+  "server.locale.reloadLatest": "最新の値を読み込む",
+};

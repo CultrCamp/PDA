@@ -2,7 +2,9 @@ import {
   ServerConnectionSection,
   useServerConnectionForm,
 } from "./ServerConnectionSection";
+import { ServerLocaleSection } from "./ServerLocaleSection";
 import { ServerTimezoneSection } from "./ServerTimezoneSection";
+import { useI18n } from "./i18n/store.ts";
 import type { SetupStatus } from "./setupApi";
 import { Button } from "./ui/primitives";
 
@@ -12,17 +14,18 @@ type Props = {
 };
 
 export function ServerSettings({ status, onRefresh }: Props) {
+  const { t } = useI18n();
   if (status === undefined) {
-    return <p role="status">서버 설정 상태 확인 중</p>;
+    return <p role="status">{t("server.settings.loading")}</p>;
   }
   if (status === null) {
     return (
       <div className="setup-wizard">
         <p className="notice" role="alert">
-          서버 설정 상태를 확인할 수 없습니다.
+          {t("server.settings.loadError")}
         </p>
         <Button type="button" size="sm" hug onClick={() => void onRefresh()}>
-          다시 확인
+          {t("server.settings.retry")}
         </Button>
       </div>
     );
@@ -31,13 +34,15 @@ export function ServerSettings({ status, onRefresh }: Props) {
 }
 
 function ServerSettingsBody({ status }: { status: SetupStatus }) {
+  const { t } = useI18n();
   const connection = useServerConnectionForm(status.server);
   return (
     <div className="ui-card settings-card setup-wizard">
       <ServerTimezoneSection />
+      <ServerLocaleSection />
       <ServerConnectionSection
         server={status.server}
-        title="DB/Redis 연결 설정"
+        title={t("server.settings.connectionTitle")}
         form={connection}
         showServerBasics={false}
       />

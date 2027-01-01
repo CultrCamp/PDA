@@ -1,0 +1,26 @@
+export const ko = {
+  "common.retry": "다시 확인",
+  "common.reloading": "불러오는 중…",
+  "common.checking": "확인 중…",
+  "common.saved": "저장됨",
+  "common.saving": "저장 중…",
+  "server.settings.loading": "서버 설정 상태 확인 중",
+  "server.settings.loadError": "서버 설정 상태를 확인할 수 없습니다.",
+  "server.settings.retry": "다시 확인",
+  "server.settings.connectionTitle": "DB/Redis 연결 설정",
+  "server.locale.title": "UI 언어",
+  "server.locale.selectLabel": "표시 언어",
+  "server.locale.current": "현재 언어: {language}",
+  "server.locale.loading": "UI 언어 확인 중",
+  "server.locale.loadFallback": "서버 UI 언어를 불러올 수 없습니다.",
+  "server.locale.saveFallback": "UI 언어를 저장할 수 없습니다.",
+  "server.locale.requestFailed": "서버 UI 언어 요청을 처리할 수 없습니다.",
+  "server.locale.invalidResponse": "서버 UI 언어 응답을 해석할 수 없습니다.",
+  "server.locale.networkError": "서버에 연결할 수 없습니다.",
+  "server.locale.authError": "인증을 다시 확인해 주세요.",
+  "server.locale.invalid": "지원하지 않는 UI 언어입니다.",
+  "server.locale.conflict": "서버 UI 언어가 변경되었습니다. 최신 값을 확인해 주세요.",
+  "server.locale.reloadLatest": "최신 값 불러오기",
+} as const;
+
+export type MessageKey = keyof typeof ko;

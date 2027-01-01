@@ -814,6 +814,7 @@ def create_app(
     from pda_api.operations import install_operations
     from pda_api.personality import install_personality
     from pda_api.proactive import install_proactive
+    from pda_api.server_locale import install_server_locale
     from pda_api.server_timezone import install_server_timezone
 
     install_attachments(app, owner)
@@ -831,6 +832,7 @@ def create_app(
     install_jobs(app, owner)
     install_diagnostics(app, owner)
     install_server_timezone(app, owner)
+    install_server_locale(app, owner)
     install_runtime_info(app, owner)
     install_operations(app, owner)
 

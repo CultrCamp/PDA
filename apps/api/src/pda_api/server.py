@@ -53,6 +53,7 @@ from pda_api.provider_service import (
 )
 from pda_api.providers import install_providers
 from pda_api.runtime_info import configure_runtime_info
+from pda_api.server_locale import ServerLocaleService
 from pda_api.server_timezone import ServerTimezoneService
 from pda_api.setup import SetupSettings, backfill_setup_completion, install_setup
 from pda_api.setup_token import announce_setup_token
@@ -154,6 +155,10 @@ from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore, RetentionService
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import owner
+from pda_persistence.server_locale import (
+    PostgresServerLocaleStore,
+    ServerLocaleResolver,
+)
 from pda_persistence.server_timezone import (
     PostgresServerTimezoneStore,
     ServerTimezoneResolver,
@@ -595,6 +600,19 @@ def create_server_app(
             app.state.server_timezone_store = timezone_store
             app.state.server_timezone_resolver = timezone_resolver
             app.state.server_timezone_service = timezone_service
+            locale_store = PostgresServerLocaleStore(sessions)
+            locale_resolver = ServerLocaleResolver(
+                locale_store,
+                resolved_config_path,
+                fallback_locale=config.locale,
+            )
+            await locale_resolver.initialize()
+            locale_service = ServerLocaleService(
+                locale_store, locale_resolver, resolved_config_path
+            )
+            app.state.server_locale_store = locale_store
+            app.state.server_locale_resolver = locale_resolver
+            app.state.server_locale_service = locale_service
             setup_state = PostgresSetupStateStore(sessions)
             app.state.setup_state = setup_state
             auth_store = PostgresNormalizedAuthStore(sessions)
@@ -1014,12 +1032,16 @@ def create_server_app(
                 await backfill_setup_completion(
                     config_path=resolved_config_path,
                     server=config.model_copy(
-                        update={"timezone": timezone_resolver.timezone_name}
+                        update={
+                            "timezone": timezone_resolver.timezone_name,
+                            "locale": locale_resolver.locale,
+                        }
                     ),
                     state=setup_state,
                     repository=provider_store,
                     owner_id=owner_exists,
                     timezone_service=timezone_service,
+                    locale_service=locale_service,
                 )
 
             reconcile_receipts = getattr(
@@ -1296,6 +1318,9 @@ def create_server_app(
                 app.state.server_timezone_service = None
                 app.state.server_timezone_resolver = None
                 app.state.server_timezone_store = None
+                app.state.server_locale_service = None
+                app.state.server_locale_resolver = None
+                app.state.server_locale_store = None
                 app.state.content_policy = None
                 app.state.content_sink = None
                 app.state.audit_sessions = None
