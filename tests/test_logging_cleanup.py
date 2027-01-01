@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
@@ -275,9 +276,7 @@ def test_sanitize_traceback_text_rejects_token_like_exception_names() -> None:
         assert secret not in sanitized
 
 
-def test_mcp_widget_template_body_is_not_logged(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_mcp_widget_template_body_is_not_logged() -> None:
     async def exercise() -> None:
         store = InMemoryIntegrationStore()
         manager = MCPManager(
@@ -303,22 +302,35 @@ def test_mcp_widget_template_body_is_not_logged(
         manager.discover = discover
         manager.discover_widgets = widgets
         owner = uuid4()
-        with caplog.at_level(logging.INFO, logger="pda_mcp.manager"):
-            await manager.register(
-                owner,
-                IntegrationCreate(
-                    label="monitoring",
-                    kind=IntegrationKind.MCP_HTTP,
-                    endpoint="https://mcp.example.test/mcp",
-                ),
-            )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+            ),
+        )
 
-    asyncio.run(exercise())
-    messages = "\n".join(record.getMessage() for record in caplog.records)
-    assert "raw template" in messages
-    assert "template_len=" in messages
-    assert _RAW_TEMPLATE not in messages
-    assert "SYNTHETIC_TEMPLATE_509_EPSILON" not in messages
+    sink = MemoryCaptureSink()
+    stream = io.StringIO()
+    shutdown_logging(timeout=2.0)
+    configure_logging(LoggingRuntimeConfig(stream=stream, extra_sinks=[sink]))
+    try:
+        asyncio.run(exercise())
+    finally:
+        shutdown_logging(timeout=2.0)
+    received = sink.find(event="widget.template.received")
+    assert len(received) == 1
+    assert received[0].component == "widget"
+    assert received[0].fields["template_len"] == len(_RAW_TEMPLATE)
+    serialized = "\n".join(
+        json.dumps(item, ensure_ascii=False) for item in sink.dicts
+    )
+    output = stream.getvalue()
+    assert _RAW_TEMPLATE not in serialized
+    assert "SYNTHETIC_TEMPLATE_509_EPSILON" not in serialized
+    assert _RAW_TEMPLATE not in output
+    assert "SYNTHETIC_TEMPLATE_509_EPSILON" not in output
 
 
 class _RecordingContentSink:

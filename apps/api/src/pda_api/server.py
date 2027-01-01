@@ -719,9 +719,14 @@ def create_server_app(
                         initialize_missing_slots=True,
                     )
                 except Exception:  # noqa: BLE001 - widget generation is optional.
-                    logger.info(
-                        "tool_widget_generator_unavailable integration_id=%s",
-                        integration.id,
+                    emit(
+                        "widget",
+                        "widget.template.generator_unavailable",
+                        level="warning",
+                        message="tool widget generator unavailable",
+                        outcome="failed",
+                        reason="generator_unavailable",
+                        fields={"integration_id": str(integration.id)},
                     )
                     return None
                 from pda_agent_runtime.tool_widget import (
