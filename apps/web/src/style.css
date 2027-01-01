@@ -1642,6 +1642,8 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .settings-subnav { display: none; }
   .settings-detail-canvas { padding: 16px; }
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .appearance-grid { grid-template-columns: minmax(0, 1fr); }
+  .appearance-layout-section, .appearance-skin-section { grid-column: auto; grid-row: auto; }
   .settings-main { overflow-y: auto; }
   .settings-detail-canvas { overflow: visible; }
   .memory-view, .knowledge-view { padding: 16px; }
