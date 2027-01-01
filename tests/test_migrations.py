@@ -84,6 +84,7 @@ EXPECTED_ORDER = [
     "0046_auth_proof_jti.sql",
     "0047_migrate_auth_state.sql",
     "0048_notification_audit_append_only.sql",
+    "0049_attachment_file_storage.sql",
 ]
 
 # Revision 0047 irreversibly drops auth_state, so round-trip migration tests
@@ -971,6 +972,223 @@ def test_realtime_event_schema_enforces_stream_invariants(
 
                 await insert_event(seq=9, dedup_key=None)
                 await insert_event(seq=10, dedup_key=None)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_attachment_file_storage_migration_round_trip_and_constraints(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "f4c2b8e6a1d9")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                legacy_ref = uuid4()
+                await connection.execute(
+                    text(
+                        "INSERT INTO attachment_blob "
+                        "(ref, owner_id, content_cipher, key_version) "
+                        "VALUES (:ref, :owner, :cipher, 1)"
+                    ),
+                    {
+                        "ref": legacy_ref,
+                        "owner": owner_id,
+                        "cipher": b"legacy-cipher",
+                    },
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            insert_sql = (
+                "INSERT INTO attachment_blob "
+                "(ref, owner_id, content_cipher, key_version, storage_adapter, "
+                "storage_key, storage_fingerprint, storage_state) VALUES "
+                "(:ref, :owner, :cipher, 1, :adapter, :key, :fingerprint, :state)"
+            )
+
+            async with engine.begin() as connection:
+
+                async def insert_blob(
+                    ref: UUID,
+                    *,
+                    cipher: bytes | None = None,
+                    adapter: str | None = "system_file_io",
+                    key: str | None = "attachments/owner/ref",
+                    fingerprint: str | None = "system_file_io:fingerprint",
+                    state: str = "stored",
+                ) -> None:
+                    await connection.execute(
+                        text(insert_sql),
+                        {
+                            "ref": ref,
+                            "owner": owner_id,
+                            "cipher": cipher,
+                            "adapter": adapter,
+                            "key": key,
+                            "fingerprint": fingerprint,
+                            "state": state,
+                        },
+                    )
+
+                async def reject_blob(
+                    *,
+                    cipher: bytes | None = None,
+                    adapter: str | None = "system_file_io",
+                    key: str | None = "attachments/owner/ref",
+                    fingerprint: str | None = "system_file_io:fingerprint",
+                    state: str = "stored",
+                ) -> None:
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await insert_blob(
+                                uuid4(),
+                                cipher=cipher,
+                                adapter=adapter,
+                                key=key,
+                                fingerprint=fingerprint,
+                                state=state,
+                            )
+                    finally:
+                        await savepoint.rollback()
+
+                legacy = (
+                    await connection.execute(
+                        text(
+                            "SELECT storage_state, storage_adapter, storage_key, "
+                            "storage_fingerprint, content_cipher "
+                            "FROM attachment_blob WHERE ref = :ref"
+                        ),
+                        {"ref": legacy_ref},
+                    )
+                ).one()
+                assert legacy.storage_state == "stored"
+                assert legacy.storage_adapter is None
+                assert legacy.storage_key is None
+                assert legacy.storage_fingerprint is None
+                assert legacy.content_cipher == b"legacy-cipher"
+
+                for state in ("pending", "stored", "pending_delete"):
+                    await insert_blob(uuid4(), state=state)
+
+                # Partial storage pointer pairs are rejected.
+                await reject_blob(
+                    cipher=b"x",
+                    adapter="system_file_io",
+                    key=None,
+                    fingerprint=None,
+                )
+                await reject_blob(
+                    cipher=b"x",
+                    adapter="system_file_io",
+                    key="attachments/owner/ref",
+                    fingerprint=None,
+                )
+                # A row without either ciphertext or a storage pointer is rejected.
+                await reject_blob(
+                    cipher=None, adapter=None, key=None, fingerprint=None
+                )
+                # pending / pending_delete require complete storage fields.
+                await reject_blob(
+                    cipher=b"x",
+                    adapter=None,
+                    key=None,
+                    fingerprint=None,
+                    state="pending",
+                )
+                await reject_blob(
+                    cipher=b"x",
+                    adapter=None,
+                    key=None,
+                    fingerprint=None,
+                    state="pending_delete",
+                )
+                # Unknown storage states are rejected.
+                await reject_blob(
+                    cipher=b"x",
+                    state="unknown",
+                )
+
+            # Provider-only rows block the lossy downgrade.
+            async with engine.connect() as connection:
+                with pytest.raises(RuntimeError, match="reverse-copied"):
+                    await connection.run_sync(
+                        lambda sync: _downgrade_to(sync, "f4c2b8e6a1d9")
+                    )
+                await connection.rollback()
+
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "DELETE FROM attachment_blob "
+                        "WHERE content_cipher IS NULL"
+                    )
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "f4c2b8e6a1d9")
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                columns = {
+                    row[0]: row[1]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name, is_nullable "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'attachment_blob'"
+                            )
+                        )
+                    ).all()
+                }
+                restored = (
+                    await connection.execute(
+                        text(
+                            "SELECT content_cipher FROM attachment_blob "
+                            "WHERE ref = :ref"
+                        ),
+                        {"ref": legacy_ref},
+                    )
+                ).scalar_one()
+            assert columns["content_cipher"] == "NO"
+            for dropped in (
+                "storage_adapter",
+                "storage_key",
+                "storage_fingerprint",
+                "storage_state",
+            ):
+                assert dropped not in columns
+            assert restored == b"legacy-cipher"
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("DELETE FROM attachment_blob WHERE owner_id = :owner"),
+                    {"owner": owner_id},
+                )
         finally:
             await engine.dispose()
 

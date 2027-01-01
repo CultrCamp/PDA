@@ -16,6 +16,10 @@ class AttachmentGone(Exception):
     """The attachment original was expired or deleted and is no longer available."""
 
 
+class AttachmentStorageUnavailable(Exception):
+    """The attachment file storage provider is unavailable or unconfigured."""
+
+
 class AttachmentView(BaseModel):
     """Public attachment metadata; never contains original bytes or derived text."""
 

@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from pda_file_storage.config import FileStorageConfig, default_file_storage_config
 from pda_persistence.env_config import ServerEnvConfig, ServerLoggingConfig
 from pda_persistence.providers import (
     DecisionProviderOptions,
@@ -127,14 +128,44 @@ class InstallConfig(BaseModel):
     schema_version: Literal[1] = INSTALL_SCHEMA_VERSION
     server: ServerEnvConfig
     providers: tuple[InstallProviderConfig, ...] = ()
+    file_storage: FileStorageConfig = Field(default_factory=default_file_storage_config)
+
+
+_SAFE_VALIDATION_MESSAGES: dict[str, str] = {
+    "extra_forbidden": "Extra inputs are not permitted",
+    "literal_error": "Input should be one of the allowed values",
+    "union_tag_invalid": "Input tag does not match any of the expected tags",
+}
+_MIN_REDACTABLE_INPUT_LENGTH = 4
+
+
+def _sanitized_validation_message(item: Mapping[str, object]) -> str:
+    """Return a validation message that never echoes secret input values."""
+    error_type = str(item.get("type", ""))
+    safe = _SAFE_VALIDATION_MESSAGES.get(error_type)
+    if safe is not None:
+        return safe
+    message = str(item.get("msg", "invalid"))
+    raw_input = item.get("input")
+    if (
+        isinstance(raw_input, str)
+        and len(raw_input) >= _MIN_REDACTABLE_INPUT_LENGTH
+        and raw_input in message
+    ):
+        message = message.replace(raw_input, "***")
+    return message
 
 
 def _validation_fields(exc: ValidationError) -> list[dict[str, str]]:
     fields: list[dict[str, str]] = []
     for item in exc.errors():
         location = ".".join(str(part) for part in item.get("loc", ()))
-        message = str(item.get("msg", "invalid"))
-        fields.append({"field": location, "message": message})
+        fields.append(
+            {
+                "field": location,
+                "message": _sanitized_validation_message(item),
+            }
+        )
     return fields
 
 

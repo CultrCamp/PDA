@@ -61,6 +61,11 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_file_storage import (
+    FileStorageConfig,
+    build_file_storage_provider,
+    default_file_storage_config,
+)
 from pda_logging import (
     ContentCaptureConfig,
     ContentCapturePolicy,
@@ -99,6 +104,10 @@ from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.attachments import (
+    backfill_legacy_attachment_blobs,
+    reap_pending_delete_blobs,
+)
 from pda_persistence.auth_store import PostgresNormalizedAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
@@ -197,6 +206,7 @@ from pda_worker.sources import SourceSchedule, load_schedules, run_source_schedu
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
 _OPERATIONAL_LOG_RING_BUFFER = OperationalLogRingBuffer(maxlen=2000)
+_ATTACHMENT_REAP_INTERVAL_SECONDS = 60.0
 
 
 def build_content_capture(
@@ -505,6 +515,7 @@ def create_server_app(
     web_models_dir: Path | None = None,
     config_path: Path | None = None,
     boot_providers: tuple[InstallProviderConfig, ...] | None = None,
+    boot_file_storage: FileStorageConfig | None = None,
 ) -> FastAPI:
     migrations_path = migrations_dir or (ROOT / "migrations")
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
@@ -611,7 +622,10 @@ def create_server_app(
                 ttl_seconds=config.ephemeral_ttl_seconds
             )
             chat_store = _AutoProvisionRoutingChat(
-                sessions, chat_cipher, ephemeral_store
+                sessions,
+                chat_cipher,
+                ephemeral_store,
+                file_storage=app.state.file_storage,
             )
             context_capture_store = PostgresContextCapture(
                 sessions,
@@ -1190,6 +1204,40 @@ def create_server_app(
                         )
                     await wakeup.wait()
 
+            async def attachment_reap_loop() -> None:
+                while True:
+                    try:
+                        await reap_pending_delete_blobs(
+                            sessions, getattr(app.state, "file_storage", None)
+                        )
+                    except Exception as exc:  # noqa: BLE001 - reaper stays alive.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "attachment_reap_error exception_class=%s reason=%s "
+                            "traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
+                    try:
+                        await backfill_legacy_attachment_blobs(
+                            sessions, getattr(app.state, "file_storage", None)
+                        )
+                    except Exception as exc:  # noqa: BLE001 - backfill stays isolated.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "attachment_backfill_error exception_class=%s reason=%s "
+                            "traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
+                    await asyncio.sleep(_ATTACHMENT_REAP_INTERVAL_SECONDS)
+
             async def source_loop(schedule: SourceSchedule) -> None:
                 async def scheduled_actor(*, revalidate: bool = False) -> Principal:
                     # The grant comes from server configuration. Recheck the owner
@@ -1225,6 +1273,7 @@ def create_server_app(
                 asyncio.create_task(source_loop(item)) for item in schedules
             ]
             worker_task = asyncio.create_task(worker_loop())
+            reap_task = asyncio.create_task(attachment_reap_loop())
             emit(
                 "server",
                 "server.started",
@@ -1252,6 +1301,9 @@ def create_server_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+                reap_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reap_task
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1310,6 +1362,11 @@ def create_server_app(
                     with suppress(Exception):
                         content_sink.close(timeout=2.0)
         finally:
+            file_storage = getattr(app.state, "file_storage", None)
+            if file_storage is not None:
+                with suppress(Exception):
+                    await file_storage.aclose()
+            app.state.file_storage = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
@@ -1329,6 +1386,9 @@ def create_server_app(
     app.state.mcp_command_allowlist = command_allowlist
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
+    app.state.file_storage = build_file_storage_provider(
+        boot_file_storage or default_file_storage_config()
+    )
     # Keep request logging inside the existing request_context middleware so the
     # structured log trace_id matches the X-Trace-Id response/error contract.
     app.user_middleware.append(Middleware(RequestLoggingMiddleware))
@@ -1513,6 +1573,7 @@ def create_server_app_from_config() -> FastAPI:
         install.server,
         config_path=yaml_path,
         boot_providers=install.providers,
+        boot_file_storage=install.file_storage,
     )
 
 
@@ -1626,6 +1687,7 @@ def main(argv: list[str] | None = None) -> None:
                     str(ROOT / "packages/agent-runtime/src"),
                     str(ROOT / "packages/attachments/src"),
                     str(ROOT / "packages/emotion/src"),
+                    str(ROOT / "packages/file-storage/src"),
                     str(ROOT / "packages/memory/src"),
                     str(ROOT / "packages/notifications/src"),
                     str(ROOT / "packages/persistence/src"),
@@ -1640,6 +1702,7 @@ def main(argv: list[str] | None = None) -> None:
             config,
             config_path=yaml_path,
             boot_providers=install.providers,
+            boot_file_storage=install.file_storage,
         )
         uvicorn.run(
             app,

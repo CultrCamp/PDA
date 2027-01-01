@@ -11,6 +11,7 @@ members = [
     "pda-attachments",
     "pda-decision-providers",
     "pda-emotion",
+    "pda-file-storage",
     "pda-logging",
     "pda-mail",
     "pda-mail-mcp",
@@ -847,6 +848,7 @@ dependencies = [
     { name = "pda-attachments" },
     { name = "pda-decision-providers" },
     { name = "pda-emotion" },
+    { name = "pda-file-storage" },
     { name = "pda-logging" },
     { name = "pda-mail" },
     { name = "pda-mail-mcp" },
@@ -877,6 +879,7 @@ requires-dist = [
     { name = "pda-attachments", editable = "packages/attachments" },
     { name = "pda-decision-providers", editable = "packages/decision-providers" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-file-storage", editable = "packages/file-storage" },
     { name = "pda-logging", editable = "packages/logging" },
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mail-mcp", editable = "packages/mail-mcp" },
@@ -952,6 +955,7 @@ dependencies = [
     { name = "pda-attachments" },
     { name = "pda-decision-providers" },
     { name = "pda-emotion" },
+    { name = "pda-file-storage" },
     { name = "pda-mail" },
     { name = "pda-mcp" },
     { name = "pda-memory" },
@@ -975,6 +979,7 @@ requires-dist = [
     { name = "pda-attachments", editable = "packages/attachments" },
     { name = "pda-decision-providers", editable = "packages/decision-providers" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-file-storage", editable = "packages/file-storage" },
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mcp", editable = "packages/mcp" },
     { name = "pda-memory", editable = "packages/memory" },
@@ -1032,6 +1037,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.13,<3" }]
+
+[[package]]
+name = "pda-file-storage"
+version = "1.0.28"
+source = { editable = "packages/file-storage" }
+dependencies = [
+    { name = "httpx2" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+]
 
 [[package]]
 name = "pda-logging"
@@ -1144,6 +1164,7 @@ dependencies = [
     { name = "greenlet" },
     { name = "pda-attachments" },
     { name = "pda-emotion" },
+    { name = "pda-file-storage" },
     { name = "pda-mail" },
     { name = "pda-mcp" },
     { name = "pda-memory" },
@@ -1169,6 +1190,7 @@ requires-dist = [
     { name = "greenlet", specifier = ">=3.3,<4" },
     { name = "pda-attachments", editable = "packages/attachments" },
     { name = "pda-emotion", editable = "packages/emotion" },
+    { name = "pda-file-storage", editable = "packages/file-storage" },
     { name = "pda-mail", editable = "packages/mail" },
     { name = "pda-mcp", editable = "packages/mcp" },
     { name = "pda-memory", editable = "packages/memory" },

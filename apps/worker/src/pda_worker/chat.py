@@ -63,7 +63,12 @@ from pda_memory import (
     PersonalityExperienceContext,
     PersonalityExperienceRole,
 )
-from pda_persistence.chat import ChatRole, ChatUnavailable, TurnAttachment
+from pda_persistence.chat import (
+    AttachmentStorageUnavailable,
+    ChatRole,
+    ChatUnavailable,
+    TurnAttachment,
+)
 from pda_persistence.parts import (
     StoredPart,
     TextPart,
@@ -170,6 +175,8 @@ def with_attachment_context(
 def _reply_failure_code(exc: Exception) -> str:
     if isinstance(exc, ToolLoopError):
         return exc.code
+    if isinstance(exc, AttachmentStorageUnavailable):
+        return "storage_unavailable"
     if isinstance(exc, LLMGatewayBusy):
         return "provider_busy"
     if isinstance(exc, LLMProviderError):
@@ -210,6 +217,8 @@ def _chat_failure_reason(exc: Exception, *, persistence_code: str) -> str:
         return _safe_chat_reason(exc.code, default="operation_failed")
     if isinstance(exc, ValueError):
         return "reply_failed"
+    if isinstance(exc, AttachmentStorageUnavailable):
+        return "storage_unavailable"
     if isinstance(exc, ChatUnavailable):
         return "unavailable"
     return _safe_chat_reason(persistence_code, default="operation_failed")
@@ -233,7 +242,7 @@ def _chat_failure_stage(
         return "widget"
     if isinstance(exc, ValueError):
         return "reply_parse"
-    if isinstance(exc, ChatUnavailable):
+    if isinstance(exc, (AttachmentStorageUnavailable, ChatUnavailable)):
         return "persist"
     return "llm"
 
@@ -499,6 +508,7 @@ class ChatWorker:
                     await self._apply_memory(claim, history, reply)
                     await self._apply_personality(claim, history, reply)
             except (
+                AttachmentStorageUnavailable,
                 LLMProviderError,
                 LLMGatewayBusy,
                 ValueError,

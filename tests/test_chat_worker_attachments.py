@@ -19,6 +19,7 @@ from pda_memory import (
     MemoryTurnContext,
 )
 from pda_persistence.chat import (
+    AttachmentStorageUnavailable,
     ChatRole,
     ChatUnavailable,
     EventType,
@@ -512,3 +513,33 @@ def test_worker_survives_store_without_attachment_loader(tmp_path: Path) -> None
     assert provider.request is not None
     assert provider.request.messages[-1].text == "Hello"
     assert store.finished == [("chat.completed", "done", None)]
+
+
+def test_worker_fails_turn_when_image_storage_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    image = TurnAttachment(
+        id=uuid4(),
+        filename="chart.png",
+        kind="image",
+        mime="image/png",
+        size=len(PNG),
+        consent=True,
+    )
+
+    class _StorageUnavailableStore(_FakeStore):
+        async def attachments_for_turn(self, claim: Claim):
+            del claim
+            raise AttachmentStorageUnavailable("file_storage_read_failed")
+
+    store = _StorageUnavailableStore(
+        claim=_claim(),
+        history=[("user", "Describe the chart")],
+        attachments=[image],
+    )
+    worker, provider = _worker(tmp_path, store, owner_id=owner_id)
+    asyncio.run(worker.tick())
+    # The image is not silently dropped: the turn fails with storage_unavailable.
+    assert provider.request is None
+    assert store.finished == [("chat.failed", None, "storage_unavailable")]

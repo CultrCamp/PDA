@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from pda_attachments import ParsedAttachment
+from pda_file_storage import FileStorageProvider
 from pda_logging import LogLevel, get_logger
 from pda_logging.redaction import classify_exception
 from pda_logging.timing import MonotonicTimer
@@ -128,8 +129,9 @@ class RoutingChat(PostgresChat):
         session_factory,
         cipher: ChatCipher,
         ephemeral: EphemeralConversationStore,
+        file_storage: FileStorageProvider | None = None,
     ) -> None:
-        super().__init__(session_factory, cipher)
+        super().__init__(session_factory, cipher, file_storage=file_storage)
         self.ephemeral = ephemeral
         self.transient_events = TransientOwnerEventHub()
         self.ephemeral.add_expire_listener(self._on_ephemeral_expired)

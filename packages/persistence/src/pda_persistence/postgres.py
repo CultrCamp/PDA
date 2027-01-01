@@ -30,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from pda_attachments import ParsedAttachment
+from pda_file_storage import FileStorageProvider
 from pda_logging import LogLevel, get_logger
 from pda_logging.redaction import classify_exception
 from pda_logging.timing import MonotonicTimer
@@ -357,10 +358,17 @@ async def _invalidate_connection(connection: AsyncConnection) -> None:
 
 
 class PostgresChat:
-    def __init__(self, session_factory, cipher: ChatCipher) -> None:
+    def __init__(
+        self,
+        session_factory,
+        cipher: ChatCipher,
+        file_storage: FileStorageProvider | None = None,
+    ) -> None:
         self._sessions = session_factory
         self._cipher = cipher
-        self._attachments = PostgresAttachmentStore(session_factory, cipher)
+        self._attachments = PostgresAttachmentStore(
+            session_factory, cipher, file_storage=file_storage
+        )
         self._last_lock_warning: float | None = None
 
     async def create_attachment(
