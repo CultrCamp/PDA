@@ -31,6 +31,17 @@ Status: active development. The repository holds a working vertical slice (authe
 - **Operations endpoints.** Liveness and readiness probes, authenticated diagnostics, and low-cardinality Prometheus metrics that exclude user text, URLs, secrets, and IDs.
 - **PostgreSQL persistence.** SQLAlchemy models with async Alembic migrations (ADR-023) and AES-GCM envelope encryption for conversation content.
 
+## Appearance and themes
+
+The Appearance settings screen (`/settings/appearance`) selects a layout pack (`Affection`) and a color scheme, stored locally in the browser under the `pda:appearance` key (schema v2).
+
+- **Built-in presets.** 16 presets across 5 schemes: Catppuccin (4), Rosé Pine (3), Flexoki (2), Tokyo Night (4), and Kanagawa (3), plus the project-defined `Affection/Dark`.
+- **Custom schemes.** A custom scheme defines the 15 required semantic tokens and can override any of the 25 derived color tokens. `stage-bg` is a composite token and cannot be overridden. Schema errors block saving.
+- **Contrast warnings.** WCAG 2.2 AA contrast warnings are shown for the editor preview and for saved custom schemes. They do not block saving or selection.
+- **License notices.** Appearance settings show the source and license notice for all 5 schemes: Catppuccin, Rosé Pine, Flexoki, and Kanagawa under MIT; Tokyo Night under Apache-2.0 with attribution and the full license text.
+
+See [docs/COLOR_SCHEME.md](docs/COLOR_SCHEME.md) for the token model, schema, and preset provenance.
+
 ## Quick Start
 
 ### Requirements

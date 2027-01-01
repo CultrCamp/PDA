@@ -1,48 +1,52 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ALL_BUILTIN_SKINS,
   APPEARANCE_EVENT,
   APPEARANCE_STORAGE_KEY,
-  BUILTIN_SKINS,
-  DEFAULT_APPEARANCE,
-  allSkins,
+  DEFAULT_APPEARANCE_V2,
   colorSchemeFor,
-  deriveColorTokens,
-  getSkinById,
-  readStoredAppearance,
+  getSkinForId,
+  initializeStoredAppearanceV2,
+  readStoredAppearanceV2,
   resolveLayoutId,
-  resolveSkinId,
-  withCustomSkin,
-  withoutCustomSkin,
-  writeStoredAppearance,
+  resolveSkinIdV2,
+  resolveSkinTheme,
+  resolvedThemeCssVariables,
+  themeColorFor,
+  withCustomTheme,
+  withoutCustomTheme,
+  writeStoredAppearanceV2,
 } from "./appearance";
 import type {
-  AppearanceState,
-  ColorSkin,
+  AppearanceStateV2,
   LayoutId,
-  SkinValidationErrors,
+  ResolvedTheme,
+  SaveCustomThemeResult,
+  ThemeEditorInput,
+  ThemeSkin,
 } from "./appearance";
 
-function applyAppearanceToRoot(layout: LayoutId, skin: ColorSkin): void {
+function applyAppearanceToRoot(layout: LayoutId, skin: ThemeSkin): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.dataset.layout = resolveLayoutId(layout);
   root.style.colorScheme = colorSchemeFor(skin.brightness);
-  const tokens = deriveColorTokens(skin.colors);
-  for (const [name, value] of Object.entries(tokens)) {
+  const theme = resolveSkinTheme(skin);
+  for (const [name, value] of Object.entries(resolvedThemeCssVariables(theme))) {
     root.style.setProperty(name, value);
+  }
+  const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.content = themeColorFor(theme);
   }
 }
 
-export type SaveCustomSkinResult =
-  | { ok: true; skin: ColorSkin }
-  | { ok: false; errors: SkinValidationErrors };
-
 export function useAppearance() {
-  const [state, setState] = useState<AppearanceState>(readStoredAppearance);
+  const [state, setState] = useState<AppearanceStateV2>(() => initializeStoredAppearanceV2());
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const syncFromStore = () => setState(readStoredAppearance());
+    const syncFromStore = () => setState(readStoredAppearanceV2());
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === APPEARANCE_STORAGE_KEY) syncFromStore();
     };
@@ -56,50 +60,59 @@ export function useAppearance() {
 
   const layout = resolveLayoutId(state.layout);
   const customSkins = state.customSkins;
-  const skin = getSkinById(resolveSkinId(state.skinId, customSkins), customSkins);
+  const skinId = resolveSkinIdV2(state.skinId, customSkins);
+  const skin = getSkinForId(skinId, customSkins);
+  const resolvedTheme = useMemo<ResolvedTheme>(() => resolveSkinTheme(skin), [skin]);
+  const skins = useMemo<readonly ThemeSkin[]>(
+    () => [...ALL_BUILTIN_SKINS, ...customSkins],
+    [customSkins],
+  );
 
   useEffect(() => {
     applyAppearanceToRoot(layout, skin);
   }, [layout, skin]);
 
-  const setLayout = useCallback((next: LayoutId) => {
-    const current = readStoredAppearance();
-    const written = writeStoredAppearance({ ...current, layout: resolveLayoutId(next) });
-    setState(written);
-  }, []);
-
-  const setSkin = useCallback((skinId: string) => {
-    const current = readStoredAppearance();
-    const written = writeStoredAppearance({
+  const setLayout = useCallback((nextLayout: LayoutId) => {
+    const current = readStoredAppearanceV2();
+    const written = writeStoredAppearanceV2({
       ...current,
-      skinId: resolveSkinId(skinId, current.customSkins),
+      layout: resolveLayoutId(nextLayout),
     });
     setState(written);
   }, []);
 
-  const saveCustomSkin = useCallback(
-    (input: unknown, editingId?: string): SaveCustomSkinResult => {
-      const current = readStoredAppearance();
-      const result = withCustomSkin(current, input, editingId);
+  const setSkin = useCallback((nextSkinId: string) => {
+    const current = readStoredAppearanceV2();
+    const written = writeStoredAppearanceV2({
+      ...current,
+      skinId: resolveSkinIdV2(nextSkinId, current.customSkins),
+    });
+    setState(written);
+  }, []);
+
+  const saveCustomTheme = useCallback(
+    (input: ThemeEditorInput, editingId?: string): SaveCustomThemeResult => {
+      const current = readStoredAppearanceV2();
+      const result = withCustomTheme(current, input, editingId);
       if (!result.ok) return result;
-      const written = writeStoredAppearance(result.state);
+      const written = writeStoredAppearanceV2(result.state);
       setState(written);
-      return { ok: true, skin: result.skin };
+      return result;
     },
     [],
   );
 
-  const deleteCustomSkin = useCallback((skinId: string) => {
-    const current = readStoredAppearance();
-    const written = writeStoredAppearance(withoutCustomSkin(current, skinId));
+  const deleteCustomTheme = useCallback((themeId: string) => {
+    const current = readStoredAppearanceV2();
+    const written = writeStoredAppearanceV2(withoutCustomTheme(current, themeId));
     setState(written);
   }, []);
 
   const resetAppearance = useCallback(() => {
-    const current = readStoredAppearance();
-    const written = writeStoredAppearance({
-      layout: DEFAULT_APPEARANCE.layout,
-      skinId: DEFAULT_APPEARANCE.skinId,
+    const current = readStoredAppearanceV2();
+    const written = writeStoredAppearanceV2({
+      layout: DEFAULT_APPEARANCE_V2.layout,
+      skinId: DEFAULT_APPEARANCE_V2.skinId,
       customSkins: current.customSkins,
     });
     setState(written);
@@ -108,14 +121,15 @@ export function useAppearance() {
   return {
     layout,
     skin,
-    skinId: skin.id,
-    skins: allSkins(customSkins),
+    resolvedTheme,
+    skinId,
+    skins,
     customSkins,
-    builtinSkins: BUILTIN_SKINS,
+    builtinSkins: ALL_BUILTIN_SKINS,
     setLayout,
     setSkin,
-    saveCustomSkin,
-    deleteCustomSkin,
+    saveCustomTheme,
+    deleteCustomTheme,
     resetAppearance,
   };
 }

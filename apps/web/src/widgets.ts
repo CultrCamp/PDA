@@ -1,4 +1,9 @@
+import { SEMANTIC_TOKEN_KEYS, TOKEN_CSS_VAR_NAMES } from "./appearance.ts";
 import type { Message, MessagePart, WidgetPart } from "./chat";
+
+export const WIDGET_TOKEN_CSS_VAR_NAMES: readonly string[] = Object.freeze(
+  SEMANTIC_TOKEN_KEYS.map((token) => TOKEN_CSS_VAR_NAMES[token]),
+);
 
 const WIDGET_DOCUMENT_STYLE = `
 :root { color-scheme: light dark; }
@@ -15,14 +20,14 @@ body {
 .pda-widget { display: grid; gap: 8px; }
 .pda-widget-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pda-widget-header h3 { margin: 0; font-size: 14px; font-weight: 700; }
-.pda-widget-subtitle { margin: 2px 0 0; font-size: 11px; color: var(--color-text-muted, inherit); }
+.pda-widget-subtitle { margin: 2px 0 0; font-size: 11px; color: var(--color-text-subtle, inherit); }
 .pda-widget-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .pda-widget-metric { border: 1px solid var(--color-border, currentColor); border-radius: 10px; padding: 8px; display: grid; gap: 2px; background: var(--color-base, transparent); }
-.pda-widget-metric-label { font-size: 11px; color: var(--color-text-muted, inherit); }
+.pda-widget-metric-label { font-size: 11px; color: var(--color-text-subtle, inherit); }
 .pda-widget-metric-value { font-size: 13px; font-weight: 700; }
-.pda-tone-ok { border-color: var(--color-success, currentColor); }
-.pda-tone-warn { border-color: var(--color-warning, currentColor); }
-.pda-tone-fail { border-color: var(--color-danger, currentColor); }
+.pda-tone-ok { border-color: var(--color-success-border, currentColor); }
+.pda-tone-warn { border-color: var(--color-warning-border, currentColor); }
+.pda-tone-fail { border-color: var(--color-danger-border, currentColor); }
 .pda-widget-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; font-size: 11px; font-weight: 500; width: fit-content; }
 .pda-widget-list { margin: 0; padding-left: 1.2rem; }
 .pda-widget-table { border-collapse: collapse; width: 100%; font-size: 12px; }

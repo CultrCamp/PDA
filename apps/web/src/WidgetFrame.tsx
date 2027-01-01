@@ -1,23 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { APPEARANCE_EVENT } from "./appearance";
 import type { WidgetPart } from "./chat";
-import { wrapWidgetDocument } from "./widgets";
-
-const WIDGET_TOKEN_NAMES = [
-  "--color-bg",
-  "--color-base",
-  "--color-surface",
-  "--color-surface-2",
-  "--color-border",
-  "--color-border-strong",
-  "--color-text",
-  "--color-text-muted",
-  "--color-primary",
-  "--color-success",
-  "--color-warning",
-  "--color-danger",
-  "--color-info",
-] as const;
+import { WIDGET_TOKEN_CSS_VAR_NAMES, wrapWidgetDocument } from "./widgets";
 
 function readWidgetTokens(): Record<string, string> {
   if (typeof document === "undefined" || typeof window.getComputedStyle !== "function") {
@@ -25,7 +9,7 @@ function readWidgetTokens(): Record<string, string> {
   }
   const style = window.getComputedStyle(document.documentElement);
   const tokens: Record<string, string> = {};
-  for (const name of WIDGET_TOKEN_NAMES) {
+  for (const name of WIDGET_TOKEN_CSS_VAR_NAMES) {
     const value = style.getPropertyValue(name).trim();
     if (value) tokens[name] = value;
   }

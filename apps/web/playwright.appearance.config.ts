@@ -6,7 +6,23 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   timeout: 180_000,
-  expect: { timeout: 20_000 },
+  // Visual regression tolerances follow docs/COLOR_SCHEME.md §9: <= 0.2% diff
+  // pixels (maxDiffPixelRatio) with a per-channel color threshold of 0.008
+  // (~2/255), animations and caret pinned, CSS-pixel scaling, and platform
+  // isolated snapshot directories so OS font/anti-aliasing differences never
+  // cross-compare.
+  expect: {
+    timeout: 20_000,
+    toHaveScreenshot: {
+      animations: "disabled",
+      caret: "hide",
+      scale: "css",
+      maxDiffPixelRatio: 0.002,
+      threshold: 0.008,
+      timeout: 20_000,
+    },
+  },
+  snapshotPathTemplate: "{testDir}/__screenshots__/{platform}/{arg}{ext}",
   use: {
     browserName: "chromium",
     channel: process.env.PDA_PLAYWRIGHT_CHANNEL || undefined,
