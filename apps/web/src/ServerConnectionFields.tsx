@@ -97,23 +97,52 @@ export function draftToInput(draft: ServerConnectionDraft): ServerConnectionInpu
   };
 }
 
+export type FileStorageAdapterType = "system_file_io" | "s3_compatible";
+
 export type FileStorageDraft = {
-  adapterType: "system_file_io";
+  adapterType: FileStorageAdapterType;
   rootDir: string;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  pathStyle: boolean;
 };
 
 export function fileStorageDraftFromStatus(
   defaults: BootstrapStatus["defaults"],
 ): FileStorageDraft {
+  const storage = defaults.file_storage;
   return {
-    adapterType: defaults.file_storage.adapter_type,
-    rootDir: defaults.file_storage.root_dir,
+    adapterType: storage.adapter_type,
+    rootDir: storage.adapter_type === "system_file_io" ? storage.root_dir : "",
+    endpoint: "",
+    region: "us-east-1",
+    bucket: "",
+    prefix: "pda",
+    accessKeyId: "",
+    secretAccessKey: "",
+    pathStyle: false,
   };
 }
 
 export function fileStorageDraftToInput(draft: FileStorageDraft): FileStorageInput {
+  if (draft.adapterType === "s3_compatible") {
+    return {
+      adapter_type: "s3_compatible",
+      endpoint: draft.endpoint,
+      region: draft.region,
+      bucket: draft.bucket,
+      prefix: draft.prefix,
+      access_key_id: draft.accessKeyId,
+      secret_access_key: draft.secretAccessKey,
+      path_style: draft.pathStyle,
+    };
+  }
   return {
-    adapter_type: draft.adapterType,
+    adapter_type: "system_file_io",
     root_dir: draft.rootDir,
   };
 }
@@ -129,7 +158,29 @@ export function FileStorageFields({
   errors,
   onChange,
 }: FileStorageFieldsProps) {
-  const rootError = errors["file_storage.root_dir"];
+  function update<K extends keyof FileStorageDraft>(
+    key: K,
+    value: FileStorageDraft[K],
+  ) {
+    onChange({ ...draft, [key]: value });
+  }
+
+  function fieldError(field: string, inputId: string) {
+    const error = errors[field];
+    return error ? (
+      <p id={`${inputId}-error`} className="notice" role="alert">
+        {error.message}
+      </p>
+    ) : null;
+  }
+
+  function invalidProps(field: string, inputId: string) {
+    return errors[field]
+      ? { "aria-invalid": true, "aria-describedby": `${inputId}-error` }
+      : {};
+  }
+
+  const adapterError = errors["file_storage.adapter_type"];
   return (
     <fieldset>
       <legend>파일 저장소</legend>
@@ -138,35 +189,141 @@ export function FileStorageFields({
           {errors["file_storage"].message}
         </p>
       )}
-      {errors["file_storage.adapter_type"] && (
-        <p className="notice" role="alert">
-          {errors["file_storage.adapter_type"].message}
-        </p>
-      )}
       <div className="provider-form-row">
-        <label htmlFor="connection-file-storage-root">저장 경로</label>
-        <input
-          id="connection-file-storage-root"
-          type="text"
-          value={draft.rootDir}
+        <label htmlFor="connection-file-storage-adapter">저장소 종류</label>
+        <select
+          id="connection-file-storage-adapter"
+          value={draft.adapterType}
           onChange={(event) =>
-            onChange({ ...draft, rootDir: event.target.value })
+            update("adapterType", event.target.value as FileStorageAdapterType)
           }
-          aria-invalid={rootError ? true : undefined}
+          aria-invalid={adapterError ? true : undefined}
           aria-describedby={
-            rootError ? "connection-file-storage-root-error" : undefined
+            adapterError ? "connection-file-storage-adapter-error" : undefined
           }
-        />
-        {rootError && (
-          <p
-            id="connection-file-storage-root-error"
-            className="notice"
-            role="alert"
-          >
-            {rootError.message}
-          </p>
-        )}
+        >
+          <option value="system_file_io">시스템 파일 I/O</option>
+          <option value="s3_compatible">S3 호환</option>
+        </select>
+        {fieldError("file_storage.adapter_type", "connection-file-storage-adapter")}
       </div>
+      {draft.adapterType === "system_file_io" ? (
+        <div className="provider-form-row">
+          <label htmlFor="connection-file-storage-root">저장 경로</label>
+          <input
+            id="connection-file-storage-root"
+            type="text"
+            value={draft.rootDir}
+            onChange={(event) => update("rootDir", event.target.value)}
+            {...invalidProps("file_storage.root_dir", "connection-file-storage-root")}
+          />
+          {fieldError("file_storage.root_dir", "connection-file-storage-root")}
+        </div>
+      ) : (
+        <>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-endpoint">엔드포인트</label>
+            <input
+              id="connection-file-storage-endpoint"
+              type="text"
+              value={draft.endpoint}
+              onChange={(event) => update("endpoint", event.target.value)}
+              {...invalidProps("file_storage.endpoint", "connection-file-storage-endpoint")}
+            />
+            {fieldError("file_storage.endpoint", "connection-file-storage-endpoint")}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-region">리전</label>
+            <input
+              id="connection-file-storage-region"
+              type="text"
+              value={draft.region}
+              onChange={(event) => update("region", event.target.value)}
+              {...invalidProps("file_storage.region", "connection-file-storage-region")}
+            />
+            {fieldError("file_storage.region", "connection-file-storage-region")}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-bucket">버킷</label>
+            <input
+              id="connection-file-storage-bucket"
+              type="text"
+              value={draft.bucket}
+              onChange={(event) => update("bucket", event.target.value)}
+              {...invalidProps("file_storage.bucket", "connection-file-storage-bucket")}
+            />
+            {fieldError("file_storage.bucket", "connection-file-storage-bucket")}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-prefix">접두사</label>
+            <input
+              id="connection-file-storage-prefix"
+              type="text"
+              value={draft.prefix}
+              onChange={(event) => update("prefix", event.target.value)}
+              {...invalidProps("file_storage.prefix", "connection-file-storage-prefix")}
+            />
+            {fieldError("file_storage.prefix", "connection-file-storage-prefix")}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-access-key-id">액세스 키 ID</label>
+            <input
+              id="connection-file-storage-access-key-id"
+              type="text"
+              autoComplete="off"
+              value={draft.accessKeyId}
+              onChange={(event) => update("accessKeyId", event.target.value)}
+              {...invalidProps(
+                "file_storage.access_key_id",
+                "connection-file-storage-access-key-id",
+              )}
+            />
+            {fieldError(
+              "file_storage.access_key_id",
+              "connection-file-storage-access-key-id",
+            )}
+          </div>
+          <div className="provider-form-row">
+            <label htmlFor="connection-file-storage-secret-access-key">
+              시크릿 액세스 키
+            </label>
+            <input
+              id="connection-file-storage-secret-access-key"
+              type="password"
+              autoComplete="off"
+              value={draft.secretAccessKey}
+              onChange={(event) => update("secretAccessKey", event.target.value)}
+              {...invalidProps(
+                "file_storage.secret_access_key",
+                "connection-file-storage-secret-access-key",
+              )}
+            />
+            {fieldError(
+              "file_storage.secret_access_key",
+              "connection-file-storage-secret-access-key",
+            )}
+          </div>
+          <div className="provider-form-row">
+            <label className="settings-check-row">
+              <input
+                id="connection-file-storage-path-style"
+                type="checkbox"
+                checked={draft.pathStyle}
+                onChange={(event) => update("pathStyle", event.target.checked)}
+                {...invalidProps(
+                  "file_storage.path_style",
+                  "connection-file-storage-path-style",
+                )}
+              />
+              <span>경로 방식 주소 사용</span>
+            </label>
+            {fieldError(
+              "file_storage.path_style",
+              "connection-file-storage-path-style",
+            )}
+          </div>
+        </>
+      )}
     </fieldset>
   );
 }

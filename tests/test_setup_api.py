@@ -30,7 +30,7 @@ from pda_api.setup import (
     backfill_setup_completion,
     install_setup,
 )
-from pda_file_storage import SystemFileIOConfig
+from pda_file_storage import S3CompatibleConfig, SystemFileIOConfig
 from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.env_config import ServerEnvConfig
 from pda_persistence.install_config import (
@@ -973,3 +973,110 @@ def test_backfill_setup_completion_preserves_custom_file_storage(
         "adapter_type": "system_file_io",
         "root_dir": str(custom_root),
     }
+
+
+def test_setup_complete_preserves_s3_file_storage_without_exposing_secret(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    s3_secret = "s3-secret-setup-never-exposed"
+    s3_storage = S3CompatibleConfig(
+        endpoint="https://s3.example.test:9443",
+        bucket="pda-files",
+        access_key_id="access-key-id",
+        secret_access_key=s3_secret,
+        prefix="tenant/files",
+        path_style=True,
+    )
+    previous = InstallConfig(
+        server=ServerEnvConfig.model_validate(
+            {
+                **postgres_fields(postgres_dsn),
+                **redis_fields(fake_redis_url),
+                "origin": ORIGIN,
+                "timezone": "Asia/Seoul",
+            }
+        ),
+        providers=(),
+        file_storage=s3_storage,
+    )
+    write_install_config(config_path, previous)
+    with caplog.at_level(logging.DEBUG), client:
+        register_owner(client, token, Authenticator())
+        status = client.get("/api/v1/setup/status")
+        assert status.status_code == 200
+        assert s3_secret not in status.text
+
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert completed.status_code == 200
+        assert completed.json() == {"completed": True, "schema_version": 1}
+        assert s3_secret not in completed.text
+
+        final_status = client.get("/api/v1/setup/status")
+        assert final_status.status_code == 200
+        assert final_status.json()["completed"] is True
+        assert s3_secret not in final_status.text
+
+    config = load_install_config(config_path)
+    assert isinstance(config.file_storage, S3CompatibleConfig)
+    assert config.file_storage == s3_storage
+    assert config.file_storage.secret_access_key == s3_secret
+    assert [item.provider_key for item in config.providers] == ["primary"]
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["file_storage"]["adapter_type"] == "s3_compatible"
+    assert raw["file_storage"]["secret_access_key"] == s3_secret
+    assert s3_secret not in caplog.text
+
+
+def test_backfill_setup_completion_preserves_s3_file_storage_without_exposing_secret(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    server = _offline_server()
+    s3_secret = "s3-secret-backfill-never-exposed"
+    s3_storage = S3CompatibleConfig(
+        endpoint="https://s3.example.test:9443",
+        bucket="pda-files",
+        access_key_id="access-key-id",
+        secret_access_key=s3_secret,
+        prefix="tenant/files",
+        path_style=True,
+    )
+    write_install_config(
+        config_path,
+        InstallConfig(server=server, providers=(), file_storage=s3_storage),
+    )
+    state = InMemorySetupStateStore()
+    repository, owner_id = _backfill_repository()
+
+    with caplog.at_level(logging.DEBUG):
+        result = asyncio.run(
+            backfill_setup_completion(
+                config_path=config_path,
+                server=server,
+                state=state,
+                repository=repository,
+                owner_id=owner_id,
+            )
+        )
+
+    assert result is True
+    assert state.completed is True
+    config = load_install_config(config_path)
+    assert isinstance(config.file_storage, S3CompatibleConfig)
+    assert config.file_storage == s3_storage
+    assert config.file_storage.secret_access_key == s3_secret
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["file_storage"]["adapter_type"] == "s3_compatible"
+    assert raw["file_storage"]["secret_access_key"] == s3_secret
+    assert s3_secret not in caplog.text

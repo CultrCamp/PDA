@@ -57,10 +57,23 @@ export type ServerConnectionInput = {
   redis: RedisConnectionInput | null;
 };
 
-export type FileStorageInput = {
+export type SystemFileIOInput = {
   adapter_type: "system_file_io";
   root_dir: string;
 };
+
+export type S3CompatibleInput = {
+  adapter_type: "s3_compatible";
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  access_key_id: string;
+  secret_access_key: string;
+  path_style: boolean;
+};
+
+export type FileStorageInput = SystemFileIOInput | S3CompatibleInput;
 
 export type BootstrapConnectionInput = ServerConnectionInput & {
   file_storage: FileStorageInput;

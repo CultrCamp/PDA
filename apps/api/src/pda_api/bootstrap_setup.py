@@ -19,7 +19,7 @@ from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from pda_api.main import create_app
 from pda_api.setup import (
@@ -37,6 +37,7 @@ from pda_api.setup_token import (
 )
 from pda_api.static_routes import install_pwa_static_routes
 from pda_file_storage import (
+    FileStorageConfig,
     FileStorageError,
     SystemFileIOConfig,
     build_file_storage_provider,
@@ -61,6 +62,10 @@ _FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE = "파일 저장소 경로에 쓸 수 없�
 _FILE_STORAGE_ACCESS_DENIED_MESSAGE = "파일 저장소 경로에 접근할 수 없습니다."
 _FILE_STORAGE_TIMEOUT_MESSAGE = "파일 저장소 확인 시간이 초과되었습니다."
 _FILE_STORAGE_UNREACHABLE_MESSAGE = "파일 저장소에 연결할 수 없습니다."
+_FILE_STORAGE_BUCKET_MISSING_MESSAGE = "파일 저장소 버킷을 찾을 수 없습니다."
+_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE = "파일 저장소에 접근할 수 없습니다."
+_FILE_STORAGE_ADAPTER_TAGS = frozenset({"system_file_io", "s3_compatible"})
+_FILE_STORAGE_ADAPTER = TypeAdapter(FileStorageConfig)
 
 
 class BootstrapDefaults(BaseModel):
@@ -87,9 +92,14 @@ def _file_storage_field_errors(exc: ValidationError) -> list[SetupFieldError]:
     errors: list[SetupFieldError] = []
     seen: set[str] = set()
     for item in exc.errors():
-        location = item.get("loc", ())
-        suffix = ".".join(str(part) for part in location)
-        field = f"file_storage.{suffix}" if suffix else "file_storage"
+        if item.get("type") in {"union_tag_invalid", "union_tag_not_found"}:
+            field = "file_storage.adapter_type"
+        else:
+            location = item.get("loc", ())
+            if location and location[0] in _FILE_STORAGE_ADAPTER_TAGS:
+                location = location[1:]
+            suffix = ".".join(str(part) for part in location)
+            field = f"file_storage.{suffix}" if suffix else "file_storage"
         if field in seen:
             continue
         seen.add(field)
@@ -103,7 +113,31 @@ def _file_storage_field_errors(exc: ValidationError) -> list[SetupFieldError]:
     return errors
 
 
-def _file_storage_probe_error(code: str) -> SetupFieldError:
+def _file_storage_probe_error(code: str, adapter_type: str) -> SetupFieldError:
+    if adapter_type == "s3_compatible":
+        if code == "not_found":
+            return SetupFieldError(
+                field="file_storage.bucket",
+                code="file_storage_bucket_missing",
+                message=_FILE_STORAGE_BUCKET_MISSING_MESSAGE,
+            )
+        if code == "access_denied":
+            return SetupFieldError(
+                field="file_storage",
+                code="file_storage_access_denied",
+                message=_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE,
+            )
+        if code == "timeout":
+            return SetupFieldError(
+                field="file_storage",
+                code="file_storage_timeout",
+                message=_FILE_STORAGE_TIMEOUT_MESSAGE,
+            )
+        return SetupFieldError(
+            field="file_storage",
+            code="file_storage_unreachable",
+            message=_FILE_STORAGE_UNREACHABLE_MESSAGE,
+        )
     if code == "root_unwritable":
         return SetupFieldError(
             field="file_storage.root_dir",
@@ -131,9 +165,10 @@ def _file_storage_probe_error(code: str) -> SetupFieldError:
 
 async def validate_file_storage(
     raw: object,
-) -> tuple[SystemFileIOConfig | None, list[SetupFieldError]]:
+) -> tuple[FileStorageConfig | None, list[SetupFieldError]]:
+    payload = default_file_storage_config().model_dump() if raw is None else raw
     try:
-        config = SystemFileIOConfig.model_validate({} if raw is None else raw)
+        config = _FILE_STORAGE_ADAPTER.validate_python(payload)
     except ValidationError as exc:
         return None, _file_storage_field_errors(exc)
     provider = build_file_storage_provider(config)
@@ -141,7 +176,7 @@ async def validate_file_storage(
         await provider.probe()
     except FileStorageError as exc:
         logger.warning("bootstrap_file_storage_probe_failed code=%s", exc.code)
-        return None, [_file_storage_probe_error(exc.code)]
+        return None, [_file_storage_probe_error(exc.code, config.adapter_type)]
     finally:
         await provider.aclose()
     return config, []

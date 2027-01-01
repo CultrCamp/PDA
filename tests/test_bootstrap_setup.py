@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from connection_fields import postgres_input, redis_input
+from fake_s3_server import FakeS3Server
 from pda_api import bootstrap_setup
 from pda_api import server as server_module
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
@@ -26,6 +27,8 @@ from pda_file_storage import (
     DEFAULT_ROOT_DIR,
     FileStorageError,
     FileStorageErrorCode,
+    S3CompatibleConfig,
+    S3CompatibleProvider,
     SystemFileIOProvider,
 )
 from pda_logging import shutdown_logging
@@ -46,6 +49,8 @@ FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE = "파일 저장소 경로에 쓸 수 없�
 FILE_STORAGE_ACCESS_DENIED_MESSAGE = "파일 저장소 경로에 접근할 수 없습니다."
 FILE_STORAGE_TIMEOUT_MESSAGE = "파일 저장소 확인 시간이 초과되었습니다."
 FILE_STORAGE_UNREACHABLE_MESSAGE = "파일 저장소에 연결할 수 없습니다."
+FILE_STORAGE_BUCKET_MISSING_MESSAGE = "파일 저장소 버킷을 찾을 수 없습니다."
+FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE = "파일 저장소에 접근할 수 없습니다."
 
 
 class _FakeTime:
@@ -91,6 +96,31 @@ def _input(
             "root_dir": str(tmp_path / "files"),
         },
     }
+
+
+def _s3_storage_data(**overrides: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "adapter_type": "s3_compatible",
+        "endpoint": "http://127.0.0.1:9000",
+        "bucket": "test-bucket",
+        "access_key_id": "access-key-id",
+        "secret_access_key": "s3-secret-never-echoed",
+    }
+    data.update(overrides)
+    return data
+
+
+def _s3_storage(server: FakeS3Server, **overrides: object) -> dict[str, object]:
+    data = _s3_storage_data(
+        endpoint=server.endpoint,
+        region=server.region,
+        bucket="test-bucket",
+        access_key_id=server.access_key_id,
+        secret_access_key=server.secret_access_key,
+        path_style=True,
+    )
+    data.update(overrides)
+    return data
 
 
 def test_bootstrap_shell_marks_bootstrap_mode(
@@ -1104,3 +1134,372 @@ def test_validate_file_storage_maps_provider_errors_and_closes_provider(
     ]
     assert provider.closed is True
     assert str(root) not in caplog.text
+
+
+def test_bootstrap_validate_accepts_s3_file_storage_and_probes(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    with FakeS3Server() as server:
+        body = _input(tmp_path, postgres_dsn, fake_redis_url)
+        body["file_storage"] = _s3_storage(server)
+        with (
+            caplog.at_level(logging.DEBUG),
+            TestClient(app, base_url="https://localhost:9444") as client,
+        ):
+            response = client.post(
+                "/api/v1/setup/bootstrap/validate",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+        assert response.status_code == 200
+        assert response.json() == {"valid": True, "errors": []}
+        assert [record.method for record in server.requests] == [
+            "PUT",
+            "GET",
+            "DELETE",
+        ]
+        assert [record.status for record in server.requests] == [200, 200, 204]
+        assert server.objects == {}
+        assert server.secret_access_key not in response.text
+        assert server.access_key_id not in response.text
+        assert server.secret_access_key not in caplog.text
+        assert server.access_key_id not in caplog.text
+    assert not config_path.exists()
+
+
+def test_bootstrap_validate_rejects_invalid_s3_file_storage_without_echo(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    secret = "s3-secret-never-echoed"
+    marker = "s3-secret"
+    base = _s3_storage_data(secret_access_key=secret)
+    cases: list[tuple[dict[str, object], str]] = [
+        (
+            {key: value for key, value in base.items() if key != "endpoint"},
+            "file_storage.endpoint",
+        ),
+        (
+            {key: value for key, value in base.items() if key != "bucket"},
+            "file_storage.bucket",
+        ),
+        (
+            {key: value for key, value in base.items() if key != "access_key_id"},
+            "file_storage.access_key_id",
+        ),
+        (
+            {key: value for key, value in base.items() if key != "secret_access_key"},
+            "file_storage.secret_access_key",
+        ),
+        ({**base, "endpoint": "ftp://127.0.0.1:9000"}, "file_storage.endpoint"),
+        (
+            {**base, "endpoint": "http://user:pass@127.0.0.1:9000"},
+            "file_storage.endpoint",
+        ),
+        (
+            {**base, "endpoint": "http://127.0.0.1:9000?query=1"},
+            "file_storage.endpoint",
+        ),
+        (
+            {**base, "allow_private_network": True},
+            "file_storage.allow_private_network",
+        ),
+        (
+            {**base, "root_dir": str(tmp_path / "files")},
+            "file_storage.root_dir",
+        ),
+        (
+            {**base, "secret_access_key": "s3-secret\x00value"},
+            "file_storage.secret_access_key",
+        ),
+    ]
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        for file_storage, expected_field in cases:
+            body = _input(tmp_path, postgres_dsn, fake_redis_url)
+            body["file_storage"] = file_storage
+            response = client.post(
+                "/api/v1/setup/bootstrap/validate",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["valid"] is False
+            assert payload["errors"] == [
+                {
+                    "field": expected_field,
+                    "code": "invalid_file_storage_config",
+                    "message": FILE_STORAGE_CONFIG_MESSAGE,
+                }
+            ]
+            assert secret not in response.text
+            assert marker not in response.text
+    assert not config_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_field", "expected_code", "expected_message"),
+    [
+        (
+            "missing_bucket",
+            "file_storage.bucket",
+            "file_storage_bucket_missing",
+            FILE_STORAGE_BUCKET_MISSING_MESSAGE,
+        ),
+        (
+            "wrong_secret",
+            "file_storage",
+            "file_storage_access_denied",
+            FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE,
+        ),
+        (
+            "timeout",
+            "file_storage",
+            "file_storage_timeout",
+            FILE_STORAGE_TIMEOUT_MESSAGE,
+        ),
+        (
+            "status_503",
+            "file_storage",
+            "file_storage_unreachable",
+            FILE_STORAGE_UNREACHABLE_MESSAGE,
+        ),
+        (
+            "connection_drop",
+            "file_storage",
+            "file_storage_unreachable",
+            FILE_STORAGE_UNREACHABLE_MESSAGE,
+        ),
+    ],
+)
+def test_bootstrap_validate_maps_s3_probe_errors_without_secret(
+    mode: str,
+    expected_field: str,
+    expected_code: str,
+    expected_message: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    wrong_secret = "s3-wrong-secret-never-echoed"
+    server = (
+        FakeS3Server(buckets=("other-bucket",))
+        if mode == "missing_bucket"
+        else FakeS3Server()
+    )
+    with server:
+        if mode == "wrong_secret":
+            file_storage = _s3_storage(server, secret_access_key=wrong_secret)
+        elif mode == "timeout":
+            server.delay_seconds = 0.5
+            file_storage = _s3_storage(
+                server,
+                timeout_seconds=0.1,
+                connect_timeout_seconds=1.0,
+            )
+        elif mode == "status_503":
+            server.fail_next.append((None, 503))
+            file_storage = _s3_storage(server)
+        elif mode == "connection_drop":
+            server.drop_next = True
+            file_storage = _s3_storage(server)
+        else:
+            file_storage = _s3_storage(server)
+        body = _input(tmp_path, postgres_dsn, fake_redis_url)
+        body["file_storage"] = file_storage
+        with (
+            caplog.at_level(logging.DEBUG),
+            TestClient(app, base_url="https://localhost:9444") as client,
+        ):
+            response = client.post(
+                "/api/v1/setup/bootstrap/validate",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["valid"] is False
+        assert payload["errors"] == [
+            {
+                "field": expected_field,
+                "code": expected_code,
+                "message": expected_message,
+            }
+        ]
+        assert server.secret_access_key not in response.text
+        assert wrong_secret not in response.text
+        assert server.secret_access_key not in caplog.text
+        assert wrong_secret not in caplog.text
+        assert server.access_key_id not in caplog.text
+    assert not config_path.exists()
+
+
+def test_bootstrap_complete_saves_s3_file_storage_and_restart_applies_it(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    with FakeS3Server() as server:
+        body = _input(tmp_path, postgres_dsn, fake_redis_url)
+        body["file_storage"] = _s3_storage(server)
+        with (
+            caplog.at_level(logging.DEBUG),
+            TestClient(app, base_url="https://localhost:9444") as client,
+        ):
+            completed = client.post(
+                "/api/v1/setup/bootstrap/complete",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+        assert completed.status_code == 200
+        assert completed.json() == {
+            "saved": True,
+            "schema_version": 1,
+            "restarting": False,
+        }
+        assert server.secret_access_key not in completed.text
+        assert server.secret_access_key not in caplog.text
+        install = load_install_config(config_path)
+        assert isinstance(install.file_storage, S3CompatibleConfig)
+        assert install.file_storage.endpoint == server.endpoint
+        assert install.file_storage.bucket == "test-bucket"
+        assert install.file_storage.access_key_id == server.access_key_id
+        assert install.file_storage.secret_access_key == server.secret_access_key
+        assert install.file_storage.path_style is True
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert raw["file_storage"] == install.file_storage.model_dump(mode="json")
+        if os.name == "posix":
+            assert config_path.stat().st_mode & 0o777 == 0o600
+        assert [
+            path
+            for path in config_path.parent.glob(f".{config_path.name}.*")
+            if path.is_file()
+        ] == []
+        requests_before_boot = len(server.requests)
+        monkeypatch.setattr(
+            server_module, "resolve_config_path", lambda explicit=None: config_path
+        )
+        try:
+            restarted_app = server_module.create_server_app_from_config()
+        finally:
+            shutdown_logging(timeout=2.0)
+        assert len(server.requests) == requests_before_boot
+        provider = restarted_app.state.file_storage
+        assert isinstance(provider, S3CompatibleProvider)
+        assert (
+            provider.fingerprint
+            == S3CompatibleProvider(install.file_storage).fingerprint
+        )
+        assert server.secret_access_key not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_field", "expected_code", "expected_message"),
+    [
+        (
+            "missing_bucket",
+            "file_storage.bucket",
+            "file_storage_bucket_missing",
+            FILE_STORAGE_BUCKET_MISSING_MESSAGE,
+        ),
+        (
+            "wrong_secret",
+            "file_storage",
+            "file_storage_access_denied",
+            FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE,
+        ),
+    ],
+)
+def test_bootstrap_complete_rejects_s3_probe_failure_without_writing(
+    case: str,
+    expected_field: str,
+    expected_code: str,
+    expected_message: str,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved: list[bool] = []
+    app, config_path, token = _app(
+        tmp_path, capsys, on_saved=lambda: saved.append(True)
+    )
+    wrong_secret = "s3-wrong-secret-never-echoed"
+    server = (
+        FakeS3Server(buckets=("other-bucket",))
+        if case == "missing_bucket"
+        else FakeS3Server()
+    )
+    with server:
+        if case == "wrong_secret":
+            file_storage = _s3_storage(server, secret_access_key=wrong_secret)
+        else:
+            file_storage = _s3_storage(server)
+        body = _input(tmp_path, postgres_dsn, fake_redis_url)
+        body["file_storage"] = file_storage
+        with (
+            caplog.at_level(logging.DEBUG),
+            TestClient(app, base_url="https://localhost:9444") as client,
+        ):
+            failed = client.post(
+                "/api/v1/setup/bootstrap/complete",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+        assert failed.status_code == 422
+        payload = failed.json()
+        assert payload["code"] == "invalid_file_storage_config"
+        assert payload["fields"] == [
+            {
+                "field": expected_field,
+                "code": expected_code,
+                "message": expected_message,
+            }
+        ]
+        assert server.secret_access_key not in failed.text
+        assert wrong_secret not in failed.text
+        assert server.secret_access_key not in caplog.text
+        assert wrong_secret not in caplog.text
+        assert not config_path.exists()
+        assert saved == []
+
+
+def test_bootstrap_complete_s3_does_not_overwrite_existing_yaml(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    existing = b"previous: content\n"
+    config_path.write_bytes(existing)
+    app, config_path, token = _app(tmp_path, capsys)
+    with FakeS3Server() as server:
+        body = _input(tmp_path, postgres_dsn, fake_redis_url)
+        body["file_storage"] = _s3_storage(server)
+        with TestClient(app, base_url="https://localhost:9444") as client:
+            failed = client.post(
+                "/api/v1/setup/bootstrap/complete",
+                headers={"X-Setup-Token": token},
+                json=body,
+            )
+        assert failed.status_code == 409
+        assert failed.json()["code"] == "setup_already_configured"
+        assert config_path.read_bytes() == existing
+        assert server.secret_access_key not in failed.text
