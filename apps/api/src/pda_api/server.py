@@ -32,6 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware import Middleware
 
 from pda_api.auth import AuthSettings, install_auth
+from pda_api.backup import (
+    BackupRuntime,
+    build_auth_backup_wiring,
+    build_backup_runtime,
+    build_redis_rebuilder,
+)
 from pda_api.bootstrap_setup import create_bootstrap_setup_app
 from pda_api.character_activation import (
     CharacterActivationService,
@@ -1225,6 +1231,41 @@ def create_server_app(
                 app.state.emergency_store = runtime.store
                 app.state.emergency_projector = runtime.projector
                 app.state.emergency_journal = runtime.journal
+            backup_runtime: BackupRuntime | None = None
+            if emergency_runtime is not None:
+                try:
+                    backup_loop = asyncio.get_running_loop()
+                    auth_manifest_provider, auth_restore_runner = (
+                        build_auth_backup_wiring(app.state.auth, loop=backup_loop)
+                    )
+                    backup_runtime = build_backup_runtime(
+                        store=emergency_runtime.store,
+                        projector=emergency_runtime.projector,
+                        backup_root=emergency_dir.parent / "backups",
+                        backup_key_path=(
+                            emergency_dir.parent / "backup-keys" / "backup-keys.json"
+                        ),
+                        postgres_dsn=config.postgres_dsn,
+                        chat_keys_ref=config.chat_keys_ref,
+                        emergency_keys_ref=emergency_dir / "emergency-keys.json",
+                        replay_target=replay_target,
+                        redis_rebuilder=build_redis_rebuilder(
+                            wakeup.reachable,
+                            loop=backup_loop,
+                            configured=redis_client is not None,
+                        ),
+                        auth_manifest_provider=auth_manifest_provider,
+                        auth_restore_runner=auth_restore_runner,
+                    )
+                except (EmergencyError, OSError) as exc:
+                    exception_class, reason = classify_exception(exc)
+                    logger.warning(
+                        "backup_runtime_unavailable exception_class=%s reason=%s",
+                        exception_class,
+                        reason,
+                    )
+                    backup_runtime = None
+            app.state.backup_runtime = backup_runtime
             registered_handlers = getattr(app.state, "outbox_handlers", None)
             if not isinstance(registered_handlers, dict):
                 registered_handlers = {}
@@ -1468,6 +1509,7 @@ def create_server_app(
                 app.state.emergency_projector = None
                 app.state.emergency_journal = None
                 app.state.emergency_replay_report = None
+                app.state.backup_runtime = None
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1533,6 +1575,7 @@ def create_server_app(
                 app.state.emergency_projector = None
                 app.state.emergency_journal = None
                 app.state.emergency_replay_report = None
+            app.state.backup_runtime = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()

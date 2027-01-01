@@ -570,6 +570,48 @@ def validate_disk_space(
         )
 
 
+def _fsync_file(path: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        with suppress(OSError):
+            os.fsync(fd)
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _fsync_directory(directory: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        with suppress(OSError):
+            os.fsync(fd)
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _cleanup_sqlite_files(path: Path) -> None:
+    for candidate in (
+        path,
+        Path(f"{path}-wal"),
+        Path(f"{path}-shm"),
+        Path(f"{path}-journal"),
+    ):
+        with suppress(OSError):
+            if candidate.exists() or candidate.is_symlink():
+                candidate.unlink()
+
+
 def _split_sql_statements(sql: str) -> tuple[str, ...]:
     statements: list[str] = []
     buffer = ""
@@ -628,6 +670,9 @@ class EmergencyStore:
         self._connection: sqlite3.Connection | None = None
         self._writer_lock: WriterLock | None = None
         self._closed = True
+        self._min_free_bytes = min_free_bytes
+        self._fs_type_resolver = fs_type_resolver
+        self._disk_usage_fn = disk_usage_fn
 
         validate_local_filesystem(self._db_path, fs_type_resolver=fs_type_resolver)
         validate_permissions(self._db_path)
@@ -987,6 +1032,184 @@ class EmergencyStore:
     def read_meta(self) -> EmergencyMeta:
         with self.read_connection() as conn:
             return read_emergency_meta(conn)
+
+    def backup_to(self, dest_path: Path) -> Path:
+        """Create a consistent online SQLite backup of the emergency store.
+
+        The backup uses the SQLite backup API so committed WAL frames are
+        included without copying live database/WAL/SHM files. The result is
+        verified before it is atomically moved into place.
+        """
+        dest = Path(dest_path)
+        if self._closed or self._connection is None:
+            raise EmergencyError("emergency store is closed")
+        validate_local_filesystem(dest, fs_type_resolver=self._fs_type_resolver)
+        if dest.is_symlink():
+            raise PermissionDeniedError("backup destination must not be a symlink")
+        if dest.parent.is_symlink():
+            raise PermissionDeniedError(
+                "backup destination directory must not be a symlink"
+            )
+        if dest.exists() and not dest.is_file():
+            raise UnsafeFilesystemError("backup destination is not a regular file")
+        if dest.resolve(strict=False) == self._db_path.resolve(strict=False):
+            raise UnsafeFilesystemError(
+                "backup destination must differ from the emergency database"
+            )
+        required_free = max(self._min_free_bytes, 2 * _db_and_wal_bytes(self._db_path))
+        validate_disk_space(
+            dest,
+            min_free_bytes=required_free,
+            disk_usage_fn=self._disk_usage_fn,
+        )
+        parent = dest.parent
+        try:
+            if not parent.exists():
+                parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                if os.name != "nt":
+                    with suppress(OSError):
+                        os.chmod(parent, 0o700)
+            if not parent.is_dir():
+                raise UnsafeFilesystemError(
+                    "backup destination parent is not a directory"
+                )
+        except EmergencyError:
+            raise
+        except OSError as exc:
+            raise PermissionDeniedError(
+                "backup destination directory could not be created"
+            ) from exc
+
+        temp_path: Path | None = parent / f".{dest.name}.{secrets.token_hex(8)}.tmp"
+        dest_conn: sqlite3.Connection | None = None
+        try:
+            fd = os.open(temp_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            os.close(fd)
+            if os.name != "nt":
+                with suppress(OSError):
+                    os.chmod(temp_path, 0o600)
+            with self._write_lock:
+                if self._closed or self._connection is None:
+                    raise EmergencyError("emergency store is closed")
+                try:
+                    dest_conn = sqlite3.connect(
+                        str(temp_path), autocommit=True, check_same_thread=False
+                    )
+                    self._connection.backup(dest_conn)
+                finally:
+                    if dest_conn is not None:
+                        with suppress(sqlite3.Error):
+                            dest_conn.close()
+                        dest_conn = None
+
+            verify_conn = sqlite3.connect(
+                str(temp_path), autocommit=True, check_same_thread=False
+            )
+            try:
+                verify_conn.execute("PRAGMA query_only=ON")
+                verify_conn.execute("PRAGMA foreign_keys=ON")
+                verify_conn.execute("PRAGMA trusted_schema=OFF")
+                self._check_integrity(verify_conn)
+                self._verify_schema_rows(verify_conn)
+                meta = read_emergency_meta(verify_conn)
+                if meta["schema_version"] != EMERGENCY_SCHEMA_VERSION:
+                    raise SchemaMismatchError(
+                        "emergency backup schema version does not match"
+                    )
+                if meta["key_id"] != self._cipher.key_id:
+                    raise KeyMismatchError(
+                        "emergency backup key identity does not match"
+                    )
+            finally:
+                with suppress(sqlite3.Error):
+                    verify_conn.close()
+
+            if os.name != "nt":
+                with suppress(OSError):
+                    os.chmod(temp_path, 0o600)
+            _fsync_file(temp_path)
+            if dest.is_symlink():
+                raise PermissionDeniedError("backup destination must not be a symlink")
+            os.replace(temp_path, dest)
+            temp_path = None
+            if os.name != "nt":
+                with suppress(OSError):
+                    os.chmod(dest, 0o600)
+            _fsync_directory(parent)
+            return dest
+        except EmergencyError:
+            raise
+        except sqlite3.Error as exc:
+            raise EmergencyError("emergency backup could not be created") from exc
+        except OSError as exc:
+            raise EmergencyError("emergency backup could not be created") from exc
+        finally:
+            if dest_conn is not None:
+                with suppress(sqlite3.Error):
+                    dest_conn.close()
+            if temp_path is not None:
+                _cleanup_sqlite_files(temp_path)
+
+    def restore_from(self, src_path: Path) -> EmergencyMeta:
+        """Restore the live emergency database from a verified SQLite backup.
+
+        The source is fully validated before the live connection is touched.
+        """
+        src = Path(src_path)
+        if self._closed or self._connection is None:
+            raise EmergencyError("emergency store is closed")
+        validate_local_filesystem(src, fs_type_resolver=self._fs_type_resolver)
+        if src.is_symlink():
+            raise PermissionDeniedError("restore source must not be a symlink")
+        if not src.exists() or not src.is_file():
+            raise CorruptionDetected("restore source is missing")
+        src_conn: sqlite3.Connection | None = None
+        try:
+            try:
+                src_conn = sqlite3.connect(
+                    str(src), autocommit=True, check_same_thread=False
+                )
+                src_conn.execute("PRAGMA query_only=ON")
+                src_conn.execute("PRAGMA foreign_keys=ON")
+                src_conn.execute("PRAGMA trusted_schema=OFF")
+            except sqlite3.Error as exc:
+                raise CorruptionDetected("restore source could not be opened") from exc
+            self._check_integrity(src_conn)
+            self._verify_schema_rows(src_conn)
+            meta = read_emergency_meta(src_conn)
+            if meta["schema_version"] != EMERGENCY_SCHEMA_VERSION:
+                raise SchemaMismatchError(
+                    "restore source schema version does not match"
+                )
+            if meta["key_id"] != self._cipher.key_id:
+                raise KeyMismatchError("restore source key identity does not match")
+
+            with self._write_lock:
+                if self._closed or self._connection is None:
+                    raise EmergencyError("emergency store is closed")
+                try:
+                    src_conn.backup(self._connection)
+                except sqlite3.Error as exc:
+                    raise CorruptionDetected("emergency restore failed") from exc
+                self._check_integrity(self._connection)
+                self._verify_schema_rows(self._connection)
+                live_meta = read_emergency_meta(self._connection)
+                if live_meta["schema_version"] != EMERGENCY_SCHEMA_VERSION:
+                    raise SchemaMismatchError("restored schema version does not match")
+                if live_meta["key_id"] != self._cipher.key_id:
+                    raise KeyMismatchError("restored key identity does not match")
+                self._harden_files()
+        except EmergencyError:
+            raise
+        except sqlite3.Error as exc:
+            raise CorruptionDetected("emergency restore failed") from exc
+        except OSError as exc:
+            raise EmergencyError("emergency restore failed") from exc
+        finally:
+            if src_conn is not None:
+                with suppress(sqlite3.Error):
+                    src_conn.close()
+        return self.read_meta()
 
     def set_mode(self, mode: str) -> EmergencyMeta:
         """Update the persisted emergency mode."""

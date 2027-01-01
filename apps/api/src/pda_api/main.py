@@ -809,6 +809,7 @@ def create_app(
 
     from pda_api.attachments import install_attachments
     from pda_api.availability import install_availability
+    from pda_api.backup import install_backup
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.diagnostics import install_diagnostics
@@ -843,6 +844,7 @@ def create_app(
     install_operations(app, owner)
     install_availability(app, owner)
     install_emergency(app, owner)
+    install_backup(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
