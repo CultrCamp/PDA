@@ -146,6 +146,60 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   }
 });
 
+test("assistant reply renders markdown blocks with internal horizontal scrolling", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startOwnerPage(page);
+    child = harness.child;
+    meta = harness.meta;
+    await send(page, "/markdown");
+    await expect(page.locator("main")).toHaveAttribute("data-reply-state", "final");
+    const caption = page.getByRole("region", { name: "에이전트 응답" });
+
+    await expect(caption.locator(".markdown-body h1")).toHaveText("점검 결과");
+    await expect(caption.locator(".markdown-body h2")).toHaveText("요약");
+    await expect(caption.locator(".markdown-body ul li")).toHaveCount(3);
+    await expect(caption.locator(".markdown-body hr")).toHaveCount(1);
+    await expect(caption.locator(".markdown-body strong")).toHaveText("굵게");
+    await expect(caption.locator(".markdown-inline-code")).toHaveText("인라인 코드");
+
+    const tableScroll = caption.locator(".markdown-table-scroll");
+    await expect(tableScroll.locator("table th")).toHaveCount(7);
+    await expect(tableScroll.locator("tbody tr")).toHaveCount(3);
+    expect(
+      await tableScroll.evaluate((node) => node.scrollWidth > node.clientWidth),
+    ).toBe(true);
+
+    await expect(caption.locator(".markdown-code-scroll .hljs-keyword").first()).toBeVisible();
+    await expect(caption.locator(".markdown-code-scroll .hljs-string").first()).toBeVisible();
+
+    const mermaid = caption.locator(".markdown-mermaid");
+    await expect(mermaid).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
+    await expect(mermaid.locator("svg")).toBeVisible();
+    const mermaidScroll = mermaid.locator(".markdown-mermaid-scroll");
+    expect(
+      await mermaidScroll.evaluate((node) => node.scrollWidth > node.clientWidth),
+    ).toBe(true);
+
+    const bubble = caption.locator(".chat-bubble-assistant");
+    expect(
+      await bubble.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+    ).toBe(true);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      ),
+    ).toBe(true);
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 test("cancelled slow widget turn leaves no widget in WidgetRail or bubble (US-14.20)", async ({
   page,
 }) => {
