@@ -829,3 +829,649 @@ export const THEME_SCHEMA_POLICY = {
   unknownMetadataField: "ignore",
   prototypeKeys: PROTOTYPE_POLLUTION_KEYS,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: definition validation, canonical serialization, and the
+// v2 storage record (#127). Purely additive on top of the #126 declarations;
+// the v1 palette skin contract above stays unchanged.
+// ---------------------------------------------------------------------------
+
+export const APPEARANCE_STORAGE_VERSION_V2 = 2 as const;
+
+export const THEME_SOURCE_KEYS = ["scheme", "reference", "license", "attribution"] as const;
+export type ThemeSourceKey = (typeof THEME_SOURCE_KEYS)[number];
+
+export const MAX_THEME_DISPLAY_NAME_LENGTH = 64;
+export const MAX_THEME_SOURCE_FIELD_LENGTH = 120;
+export const MAX_THEME_SOURCE_KEYS = 16;
+export const MAX_THEME_DEFINITION_KEYS = 32;
+export const MAX_CUSTOM_THEMES = 64;
+export const MAX_APPEARANCE_RECORD_LENGTH = 262_144;
+
+// Strings containing control characters, HTML/CSS structure, backticks, CSS
+// functions, at-rules, script/data URLs, or absolute URLs are never accepted
+// as theme text (FR-13.12). Legitimate values such as "example/palette",
+// "MIT", "Apache-2.0", "Copyright (c) 2026 Example", or Korean text pass.
+const UNSAFE_THEME_TEXT_PATTERNS: readonly RegExp[] = [
+  // eslint-disable-next-line no-control-regex -- control characters are rejected in theme text
+  /[\u0000-\u001f\u007f]/,
+  /[<>{};]/,
+  /`/,
+  /\b(?:url|var|calc|expression|eval|attr|env)\s*\(/i,
+  /@import\b/i,
+  /(?:javascript|vbscript|data)\s*:/i,
+  /:\/\//,
+];
+
+export type ThemeValidationErrorCode =
+  | "invalid_input"
+  | "input_too_large"
+  | "prototype_key"
+  | "legacy_schema_version"
+  | "unsupported_schema_version"
+  | "invalid_scheme"
+  | "invalid_palette"
+  | "reserved_scheme"
+  | "invalid_id"
+  | "duplicate_id"
+  | "invalid_display_name"
+  | "invalid_brightness"
+  | "unsafe_text"
+  | "missing_token"
+  | "unknown_token"
+  | "invalid_color"
+  | "opaque_token_alpha"
+  | "unknown_override_key"
+  | "required_token_override"
+  | "composite_token_override"
+  | "invalid_source_field";
+
+export interface ThemeValidationError {
+  readonly field: string;
+  readonly code: ThemeValidationErrorCode;
+  readonly message: string;
+}
+
+export type ThemeDefinitionValidation =
+  | { readonly ok: true; readonly theme: ThemeDefinition }
+  | { readonly ok: false; readonly errors: readonly ThemeValidationError[] };
+
+export interface ThemeDefinitionValidationOptions {
+  readonly existingIds?: readonly string[];
+  readonly excludeId?: string;
+  readonly allowReservedScheme?: boolean;
+}
+
+const REQUIRED_TOKEN_KEY_SET: ReadonlySet<string> = new Set(REQUIRED_TOKEN_KEYS);
+const SEMANTIC_TOKEN_KEY_SET: ReadonlySet<string> = new Set(SEMANTIC_TOKEN_KEYS);
+const COMPOSITE_TOKEN_KEY_SET: ReadonlySet<string> = new Set(COMPOSITE_TOKEN_KEYS);
+const OPAQUE_TOKEN_KEY_SET: ReadonlySet<string> = new Set(OPAQUE_TOKEN_KEYS);
+const THEME_COLOR_PATTERN = /^#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isUnsafeThemeText(value: string): boolean {
+  return UNSAFE_THEME_TEXT_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function truncateFieldKey(key: string): string {
+  return key.slice(0, 32);
+}
+
+function themeError(
+  field: string,
+  code: ThemeValidationErrorCode,
+  message: string,
+): ThemeValidationError {
+  return { field, code, message };
+}
+
+function prototypeKeyErrors(
+  record: Record<string, unknown>,
+  prefix: string,
+): ThemeValidationError[] {
+  const errors: ThemeValidationError[] = [];
+  for (const key of PROTOTYPE_POLLUTION_KEYS) {
+    if (Object.hasOwn(record, key)) {
+      const field = prefix ? `${prefix}.${key}` : key;
+      errors.push(themeError(field, "prototype_key", `허용할 수 없는 키입니다: ${key}`));
+    }
+  }
+  return errors;
+}
+
+export function classifyThemeSchemaVersion(value: unknown): ThemeSchemaVersionKind {
+  if (value === THEME_SCHEMA_VERSION) return "supported";
+  if (value === undefined) return "legacy";
+  if ((LEGACY_THEME_SCHEMA_VERSIONS as readonly unknown[]).includes(value)) return "legacy";
+  return "unsupported";
+}
+
+export function normalizeThemeColor(value: unknown, allowAlpha = true): string | null {
+  if (typeof value !== "string") return null;
+  const match = THEME_COLOR_PATTERN.exec(value.trim());
+  if (!match) return null;
+  const rgb = match[1].toLowerCase();
+  const alpha = match[2];
+  if (alpha === undefined) return `#${rgb}`;
+  if (!allowAlpha) return null;
+  return `#${rgb}${alpha.toLowerCase()}`;
+}
+
+export function parseThemeDefinition(
+  input: unknown,
+  options?: ThemeDefinitionValidationOptions,
+): ThemeDefinitionValidation {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [themeError("form", "invalid_input", "테마 정의는 JSON 객체여야 합니다.")],
+    };
+  }
+
+  if (Object.keys(input).length > MAX_THEME_DEFINITION_KEYS) {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "form",
+          "input_too_large",
+          `테마 정의는 최대 ${MAX_THEME_DEFINITION_KEYS}개 필드만 가질 수 있습니다.`,
+        ),
+      ],
+    };
+  }
+
+  const rootPrototypeErrors = prototypeKeyErrors(input, "");
+  if (rootPrototypeErrors.length > 0) return { ok: false, errors: rootPrototypeErrors };
+
+  const schemaKind = classifyThemeSchemaVersion(input.schemaVersion);
+  if (schemaKind === "legacy") {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "schemaVersion",
+          "legacy_schema_version",
+          "레거시 스키마 버전입니다. v2 테마 정의로 변환해야 합니다.",
+        ),
+      ],
+    };
+  }
+  if (schemaKind === "unsupported") {
+    return {
+      ok: false,
+      errors: [
+        themeError(
+          "schemaVersion",
+          "unsupported_schema_version",
+          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+        ),
+      ],
+    };
+  }
+
+  const errors: ThemeValidationError[] = [];
+  const allowReservedScheme = options?.allowReservedScheme === true;
+
+  // Scheme and palette names reuse the v1 name rules. The reserved-scheme
+  // check applies to the scheme name only, as in validateCustomSkin.
+  const scheme = typeof input.scheme === "string" ? input.scheme.trim() : "";
+  let schemeOk = true;
+  const schemeError = skinNameError("스킴", scheme);
+  if (schemeError) {
+    schemeOk = false;
+    errors.push(themeError("scheme", "invalid_scheme", schemeError));
+  } else if (isUnsafeThemeText(scheme)) {
+    schemeOk = false;
+    errors.push(
+      themeError("scheme", "unsafe_text", "스킴 이름에 사용할 수 없는 문자가 포함되어 있습니다."),
+    );
+  } else if (!allowReservedScheme) {
+    const reservedScheme = RESERVED_SCHEME_NAMES.find(
+      (name) => name.toLowerCase() === scheme.toLowerCase(),
+    );
+    if (reservedScheme) {
+      schemeOk = false;
+      errors.push(
+        themeError(
+          "scheme",
+          "reserved_scheme",
+          `${reservedScheme}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`,
+        ),
+      );
+    }
+  }
+
+  const palette = typeof input.palette === "string" ? input.palette.trim() : "";
+  let paletteOk = true;
+  const paletteError = skinNameError("팔레트", palette);
+  if (paletteError) {
+    paletteOk = false;
+    errors.push(themeError("palette", "invalid_palette", paletteError));
+  } else if (isUnsafeThemeText(palette)) {
+    paletteOk = false;
+    errors.push(
+      themeError("palette", "unsafe_text", "팔레트 이름에 사용할 수 없는 문자가 포함되어 있습니다."),
+    );
+  }
+
+  // id: optional, must equal the canonical {scheme}/{palette} value after trim.
+  const canonicalId = scheme && palette ? canonicalSkinId(scheme, palette) : "";
+  const id = canonicalId;
+  let idOk = schemeOk && paletteOk;
+  if (idOk && input.id !== undefined) {
+    const providedId = typeof input.id === "string" ? input.id.trim() : null;
+    if (providedId !== canonicalId) {
+      idOk = false;
+      errors.push(
+        themeError("id", "invalid_id", "스킴 ID는 {스킴}/{팔레트} 형식과 일치해야 합니다."),
+      );
+    }
+  }
+
+  if (idOk) {
+    const existingIds = options?.existingIds ?? [];
+    const excludeId = options?.excludeId;
+    const duplicate = existingIds.some((existing) => existing === id && existing !== excludeId);
+    if (duplicate) {
+      idOk = false;
+      errors.push(themeError("id", "duplicate_id", `이미 존재하는 스킴입니다: ${id}`));
+    }
+  }
+
+  // displayName: optional; trimmed, omitted when empty.
+  let displayName: string | undefined;
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== "string") {
+      errors.push(
+        themeError("displayName", "invalid_display_name", "표시 이름은 문자열이어야 합니다."),
+      );
+    } else {
+      const trimmedName = input.displayName.trim();
+      if (trimmedName.length > MAX_THEME_DISPLAY_NAME_LENGTH) {
+        errors.push(
+          themeError(
+            "displayName",
+            "invalid_display_name",
+            `표시 이름은 ${MAX_THEME_DISPLAY_NAME_LENGTH}자 이하여야 합니다.`,
+          ),
+        );
+      } else if (trimmedName.length > 0) {
+        if (isUnsafeThemeText(trimmedName)) {
+          errors.push(
+            themeError(
+              "displayName",
+              "unsafe_text",
+              "표시 이름에 사용할 수 없는 문자가 포함되어 있습니다.",
+            ),
+          );
+        } else {
+          displayName = trimmedName;
+        }
+      }
+    }
+  }
+
+  const brightness =
+    input.brightness === "light" || input.brightness === "dark" ? input.brightness : null;
+  if (brightness === null) {
+    errors.push(
+      themeError("brightness", "invalid_brightness", "밝기 구분은 light 또는 dark여야 합니다."),
+    );
+  }
+
+  // tokens: required 15-token object, no unknown keys, no prototype keys.
+  let tokens: RequiredThemeTokens | undefined;
+  const rawTokens = input.tokens;
+  if (!isPlainObject(rawTokens)) {
+    errors.push(themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다."));
+  } else {
+    const tokenPrototypeErrors = prototypeKeyErrors(rawTokens, "tokens");
+    if (tokenPrototypeErrors.length > 0) {
+      errors.push(...tokenPrototypeErrors);
+      return { ok: false, errors };
+    }
+
+    const unknownTokenKeys = Object.keys(rawTokens)
+      .filter((key) => !REQUIRED_TOKEN_KEY_SET.has(key))
+      .sort();
+    for (const key of unknownTokenKeys) {
+      const label = truncateFieldKey(key);
+      errors.push(
+        themeError(`tokens.${label}`, "unknown_token", `알 수 없는 토큰 키입니다: ${label}`),
+      );
+    }
+
+    const normalizedTokens: Partial<Record<RequiredTokenKey, string>> = {};
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      if (!Object.hasOwn(rawTokens, key)) {
+        errors.push(
+          themeError(`tokens.${key}`, "missing_token", `필수 토큰이 누락되었습니다: ${key}`),
+        );
+        continue;
+      }
+      const value = rawTokens[key];
+      const opaque = OPAQUE_TOKEN_KEY_SET.has(key);
+      const normalized = normalizeThemeColor(value, !opaque);
+      if (normalized === null) {
+        if (opaque && normalizeThemeColor(value, true) !== null) {
+          errors.push(
+            themeError(
+              `tokens.${key}`,
+              "opaque_token_alpha",
+              `${key} 토큰은 알파 채널을 사용할 수 없습니다 (#rrggbb만 허용).`,
+            ),
+          );
+        } else {
+          errors.push(
+            themeError(
+              `tokens.${key}`,
+              "invalid_color",
+              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+            ),
+          );
+        }
+        continue;
+      }
+      normalizedTokens[key] = normalized;
+    }
+    if (Object.keys(normalizedTokens).length === REQUIRED_TOKEN_KEYS.length) {
+      tokens = normalizedTokens as RequiredThemeTokens;
+    }
+  }
+
+  // overrides: optional; only the 25 derived color tokens are overridable.
+  let overrides: ThemeTokenOverrides | undefined;
+  const rawOverrides = input.overrides;
+  if (rawOverrides !== undefined) {
+    if (!isPlainObject(rawOverrides)) {
+      errors.push(themeError("overrides", "invalid_input", "오버라이드는 객체여야 합니다."));
+    } else {
+      const overridePrototypeErrors = prototypeKeyErrors(rawOverrides, "overrides");
+      if (overridePrototypeErrors.length > 0) {
+        errors.push(...overridePrototypeErrors);
+        return { ok: false, errors };
+      }
+
+      const ownOverrideKeys = Object.keys(rawOverrides);
+      const ownOverrideKeySet = new Set(ownOverrideKeys);
+      for (const key of [...ownOverrideKeys].sort()) {
+        const label = truncateFieldKey(key);
+        if (REQUIRED_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "required_token_override",
+              `필수 토큰은 오버라이드할 수 없습니다: ${key}`,
+            ),
+          );
+        } else if (COMPOSITE_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "composite_token_override",
+              `합성 토큰은 오버라이드할 수 없습니다: ${key}`,
+            ),
+          );
+        } else if (!SEMANTIC_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "unknown_override_key",
+              `알 수 없는 오버라이드 토큰입니다: ${label}`,
+            ),
+          );
+        }
+      }
+
+      const normalizedOverrides: Partial<Record<OverridableTokenKey, string>> = {};
+      for (const key of OVERRIDABLE_TOKEN_KEYS) {
+        if (!ownOverrideKeySet.has(key)) continue;
+        const normalized = normalizeThemeColor(rawOverrides[key], true);
+        if (normalized === null) {
+          errors.push(
+            themeError(
+              `overrides.${key}`,
+              "invalid_color",
+              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+            ),
+          );
+          continue;
+        }
+        normalizedOverrides[key] = normalized;
+      }
+      if (Object.keys(normalizedOverrides).length > 0) overrides = normalizedOverrides;
+    }
+  }
+
+  // source: optional plain-text provenance metadata; unknown keys are ignored.
+  let source: ThemeSourceMetadata | undefined;
+  const rawSource = input.source;
+  if (rawSource !== undefined) {
+    if (!isPlainObject(rawSource)) {
+      errors.push(themeError("source", "invalid_input", "출처 메타데이터는 객체여야 합니다."));
+    } else if (Object.keys(rawSource).length > MAX_THEME_SOURCE_KEYS) {
+      errors.push(
+        themeError(
+          "source",
+          "input_too_large",
+          `출처 메타데이터는 최대 ${MAX_THEME_SOURCE_KEYS}개 필드만 가질 수 있습니다.`,
+        ),
+      );
+      return { ok: false, errors };
+    } else {
+      const sourcePrototypeErrors = prototypeKeyErrors(rawSource, "source");
+      if (sourcePrototypeErrors.length > 0) {
+        errors.push(...sourcePrototypeErrors);
+        return { ok: false, errors };
+      }
+
+      const normalizedSource: Partial<Record<ThemeSourceKey, string>> = {};
+      for (const key of THEME_SOURCE_KEYS) {
+        if (!Object.hasOwn(rawSource, key)) continue;
+        const value = rawSource[key];
+        if (value === undefined) continue;
+        if (typeof value !== "string") {
+          errors.push(
+            themeError(
+              `source.${key}`,
+              "invalid_source_field",
+              "출처 메타데이터는 문자열이어야 합니다.",
+            ),
+          );
+          continue;
+        }
+        const trimmedValue = value.trim();
+        if (trimmedValue.length === 0) continue;
+        if (trimmedValue.length > MAX_THEME_SOURCE_FIELD_LENGTH) {
+          errors.push(
+            themeError(
+              `source.${key}`,
+              "invalid_source_field",
+              `출처 메타데이터는 ${MAX_THEME_SOURCE_FIELD_LENGTH}자 이하여야 합니다.`,
+            ),
+          );
+          continue;
+        }
+        if (isUnsafeThemeText(trimmedValue)) {
+          errors.push(
+            themeError(
+              `source.${key}`,
+              "unsafe_text",
+              "출처 메타데이터에 사용할 수 없는 문자가 포함되어 있습니다.",
+            ),
+          );
+          continue;
+        }
+        normalizedSource[key] = trimmedValue;
+      }
+      if (Object.keys(normalizedSource).length > 0) source = normalizedSource;
+    }
+  }
+
+  // Unknown top-level metadata keys are ignored and never copied to the output.
+  if (errors.length > 0) return { ok: false, errors };
+
+  const theme: ThemeDefinition = {
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id,
+    scheme,
+    palette,
+    ...(displayName !== undefined ? { displayName } : {}),
+    brightness: brightness as Brightness,
+    tokens: tokens as RequiredThemeTokens,
+    ...(overrides !== undefined ? { overrides } : {}),
+    ...(source !== undefined ? { source } : {}),
+  };
+  return { ok: true, theme };
+}
+
+function canonicalThemeRecord(theme: ThemeDefinition): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id: theme.id,
+    scheme: theme.scheme,
+    palette: theme.palette,
+  };
+  if (typeof theme.displayName === "string" && theme.displayName.length > 0) {
+    record.displayName = theme.displayName;
+  }
+  record.brightness = theme.brightness;
+
+  const tokens: Record<string, string> = {};
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    tokens[key] = theme.tokens[key];
+  }
+  record.tokens = tokens;
+
+  const overrides = theme.overrides;
+  if (overrides) {
+    const canonicalOverrides: Record<string, string> = {};
+    for (const key of OVERRIDABLE_TOKEN_KEYS) {
+      if (Object.hasOwn(overrides, key)) {
+        const value = overrides[key];
+        if (typeof value === "string") canonicalOverrides[key] = value;
+      }
+    }
+    if (Object.keys(canonicalOverrides).length > 0) record.overrides = canonicalOverrides;
+  }
+
+  const source = theme.source;
+  if (source) {
+    const canonicalSource: Record<string, string> = {};
+    for (const key of THEME_SOURCE_KEYS) {
+      if (Object.hasOwn(source, key)) {
+        const value = source[key];
+        if (typeof value === "string" && value.length > 0) canonicalSource[key] = value;
+      }
+    }
+    if (Object.keys(canonicalSource).length > 0) record.source = canonicalSource;
+  }
+
+  return record;
+}
+
+export function serializeThemeDefinition(theme: ThemeDefinition): string {
+  return JSON.stringify(canonicalThemeRecord(theme));
+}
+
+export interface AppearanceStateV2 {
+  readonly layout: LayoutId;
+  readonly skinId: string;
+  readonly customSkins: readonly ThemeDefinition[];
+}
+
+export const DEFAULT_APPEARANCE_V2: AppearanceStateV2 = {
+  layout: DEFAULT_LAYOUT_ID,
+  skinId: DEFAULT_SKIN_ID,
+  customSkins: [],
+};
+
+export interface AppearanceRecordV2Options {
+  readonly builtinSkinIds?: readonly string[];
+}
+
+const BUILTIN_SKIN_IDS: readonly string[] = BUILTIN_SKINS.map((skin) => skin.id);
+
+function defaultAppearanceV2(): AppearanceStateV2 {
+  return { layout: DEFAULT_LAYOUT_ID, skinId: DEFAULT_SKIN_ID, customSkins: [] };
+}
+
+export function parseAppearanceRecordV2(
+  raw: string | null | undefined,
+  options?: AppearanceRecordV2Options,
+): AppearanceStateV2 {
+  if (typeof raw !== "string" || raw.length === 0) return defaultAppearanceV2();
+  if (raw.length > MAX_APPEARANCE_RECORD_LENGTH) return defaultAppearanceV2();
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return defaultAppearanceV2();
+  }
+  if (!isPlainObject(parsed)) return defaultAppearanceV2();
+  if (prototypeKeyErrors(parsed, "").length > 0) return defaultAppearanceV2();
+  if (parsed.version !== APPEARANCE_STORAGE_VERSION_V2) return defaultAppearanceV2();
+
+  const layout = resolveLayoutId(parsed.layout);
+  const accepted: ThemeDefinition[] = [];
+  const acceptedIds: string[] = [];
+  if (Array.isArray(parsed.customSkins)) {
+    for (const item of parsed.customSkins.slice(0, MAX_CUSTOM_THEMES)) {
+      const result = parseThemeDefinition(item, { existingIds: acceptedIds });
+      if (result.ok) {
+        accepted.push(result.theme);
+        acceptedIds.push(result.theme.id);
+      }
+    }
+  }
+
+  const builtinSkinIds = options?.builtinSkinIds ?? BUILTIN_SKIN_IDS;
+  const candidateSkin = parsed.skin;
+  const skinId =
+    typeof candidateSkin === "string" &&
+    (builtinSkinIds.includes(candidateSkin) || acceptedIds.includes(candidateSkin))
+      ? candidateSkin
+      : DEFAULT_SKIN_ID;
+
+  return { layout, skinId, customSkins: accepted };
+}
+
+export function serializeAppearanceRecordV2(
+  state: AppearanceStateV2,
+  options?: AppearanceRecordV2Options,
+): string {
+  const accepted: ThemeDefinition[] = [];
+  const acceptedIds: string[] = [];
+  const customSkins = Array.isArray(state.customSkins)
+    ? state.customSkins.slice(0, MAX_CUSTOM_THEMES)
+    : [];
+  for (const item of customSkins) {
+    const result = parseThemeDefinition(item, { existingIds: acceptedIds });
+    if (result.ok) {
+      accepted.push(result.theme);
+      acceptedIds.push(result.theme.id);
+    }
+  }
+
+  const builtinSkinIds = options?.builtinSkinIds ?? BUILTIN_SKIN_IDS;
+  const candidateSkin = state.skinId;
+  const skin =
+    typeof candidateSkin === "string" &&
+    (builtinSkinIds.includes(candidateSkin) || acceptedIds.includes(candidateSkin))
+      ? candidateSkin
+      : DEFAULT_SKIN_ID;
+
+  return JSON.stringify({
+    version: APPEARANCE_STORAGE_VERSION_V2,
+    layout: resolveLayoutId(state.layout),
+    skin,
+    customSkins: accepted.map((theme) => canonicalThemeRecord(theme)),
+  });
+}

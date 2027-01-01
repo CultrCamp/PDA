@@ -2,17 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   APPEARANCE_STORAGE_VERSION,
+  APPEARANCE_STORAGE_VERSION_V2,
   BUILTIN_SKINS,
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SOURCE_URL,
   COMPOSITE_TOKEN_KEYS,
+  DEFAULT_APPEARANCE_V2,
   DEFAULT_LAYOUT_ID,
   DEFAULT_SKIN_ID,
   DERIVED_COLOR_TOKEN_KEYS,
   DERIVED_TOKEN_KEYS,
   LAYOUT_IDS,
   LEGACY_THEME_SCHEMA_VERSIONS,
+  MAX_APPEARANCE_RECORD_LENGTH,
+  MAX_CUSTOM_THEMES,
   MAX_SKIN_NAME_LENGTH,
+  MAX_THEME_DEFINITION_KEYS,
+  MAX_THEME_DISPLAY_NAME_LENGTH,
+  MAX_THEME_SOURCE_FIELD_LENGTH,
+  MAX_THEME_SOURCE_KEYS,
   OPAQUE_TOKEN_KEYS,
   OVERRIDABLE_TOKEN_KEYS,
   PALETTE_COLOR_KEYS,
@@ -22,20 +30,27 @@ import {
   SUPPORTED_THEME_SCHEMA_VERSIONS,
   THEME_SCHEMA_POLICY,
   THEME_SCHEMA_VERSION,
+  THEME_SOURCE_KEYS,
   TOKEN_CSS_VAR_NAMES,
   TOKEN_CSS_VAR_PREFIX,
+  classifyThemeSchemaVersion,
   clearAppearanceMemory,
   colorSchemeFor,
   contrastRatio,
   contrastWarnings,
   deriveColorTokens,
   getSkinById,
+  normalizeThemeColor,
   parseAppearanceRecord,
+  parseAppearanceRecordV2,
   parseCustomSkins,
+  parseThemeDefinition,
   readStoredAppearance,
   resolveLayoutId,
   resolveSkinId,
   serializeAppearanceRecord,
+  serializeAppearanceRecordV2,
+  serializeThemeDefinition,
   tokenCssVarName,
   validateCustomSkin,
   withCustomSkin,
@@ -44,9 +59,11 @@ import {
 } from "../src/appearance.ts";
 import type {
   AppearanceState,
+  AppearanceStateV2,
   CustomSkinInput,
   SemanticTokenKey,
   ThemeDefinition,
+  ThemeDefinitionValidationOptions,
   ThemeSchemaVersionKind,
   ThemeSourceMetadata,
   ThemeTokenOverrides,
@@ -620,4 +637,1088 @@ test("theme definition v2 fixture uses all 15 required tokens with valid overrid
   for (const value of Object.values(source)) {
     assert.equal(/^[a-z]+:\/\//.test(value ?? ""), false);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2 validation and serialization (#127)
+// ---------------------------------------------------------------------------
+
+const VALID_THEME_TOKENS = {
+  bg: "#101014",
+  base: "#16161D",
+  surface: "#1e1e28",
+  "surface-2": "#282836",
+  text: "#e6e6f0",
+  "text-muted": "#b0b0c4",
+  "on-primary": "#16161d",
+  primary: "#a78bfa",
+  focus: "#7aa2f7",
+  danger: "#f7768e",
+  warning: "#e0af68",
+  success: "#9ece6a",
+  info: "#7dcfff",
+  border: "#3a3a4d",
+  "border-strong": "#4a4a63",
+} as const;
+
+function validThemeInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: 2,
+    scheme: "Example",
+    palette: "Dark",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+    ...overrides,
+  };
+}
+
+function parsedTheme(
+  input: unknown,
+  options?: ThemeDefinitionValidationOptions,
+): ThemeDefinition {
+  const result = parseThemeDefinition(input, options);
+  if (!result.ok) {
+    assert.fail(`expected a valid theme, got: ${JSON.stringify(result.errors)}`);
+  }
+  return result.theme;
+}
+
+function themeErrorPairs(
+  input: unknown,
+  options?: ThemeDefinitionValidationOptions,
+): Array<[string, string]> {
+  const result = parseThemeDefinition(input, options);
+  if (result.ok) {
+    assert.fail("expected theme validation errors");
+  }
+  return result.errors.map((error) => [error.field, error.code]);
+}
+
+test("normalizeThemeColor accepts 6/8-digit hex and rejects alpha when disallowed", () => {
+  assert.equal(normalizeThemeColor("#1E1E2E"), "#1e1e2e");
+  assert.equal(normalizeThemeColor("  1e1e2e  "), "#1e1e2e");
+  assert.equal(normalizeThemeColor("#4A4A6399"), "#4a4a6399");
+  assert.equal(normalizeThemeColor("4a4a6399"), "#4a4a6399");
+  assert.equal(normalizeThemeColor("  4A4A6399 ", true), "#4a4a6399");
+
+  // 8-digit values are rejected when alpha is not allowed, even with an `ff` alpha.
+  assert.equal(normalizeThemeColor("#4a4a63ff", false), null);
+  assert.equal(normalizeThemeColor("4a4a63ff", false), null);
+  assert.equal(normalizeThemeColor("#4a4a6300", false), null);
+  assert.equal(normalizeThemeColor("#4a4a63", false), "#4a4a63");
+  assert.equal(normalizeThemeColor("#4A4A63", false), "#4a4a63");
+
+  const rejected: unknown[] = [
+    "#fff",
+    "fff",
+    "#12345",
+    "#1234567",
+    "#123456789",
+    "#1234567g",
+    "# 123456",
+    "#123456 #",
+    "123456; background: red",
+    "red",
+    "rebeccapurple",
+    "transparent",
+    "currentColor",
+    "rgb(0, 0, 0)",
+    "rgba(0, 0, 0, 0.5)",
+    "hsl(0 0% 0%)",
+    "var(--color-bg)",
+    "calc(1 + 2)",
+    "expression(alert(1))",
+    "url(https://example.com/x.png)",
+    "data:text/html,<script>",
+    "#12345\n6",
+    123,
+    0,
+    null,
+    undefined,
+    true,
+    {},
+    [],
+    ["#123456"],
+  ];
+  for (const value of rejected) {
+    assert.equal(normalizeThemeColor(value), null, `expected reject: ${String(value)}`);
+  }
+});
+
+test("parseThemeDefinition normalizes a valid v2 definition without mutating the input", () => {
+  const input: Record<string, unknown> = {
+    schemaVersion: 2,
+    id: " Example/Dark ",
+    scheme: " Example ",
+    palette: " Dark ",
+    displayName: "  Example Dark  ",
+    brightness: "dark",
+    tokens: {
+      ...VALID_THEME_TOKENS,
+      bg: "101014",
+      base: "#16161D",
+      surface: " #1E1E28 ",
+    },
+    overrides: {
+      "input-border": "#4A4A6399",
+      "primary-soft": "AABBCC",
+    },
+    source: {
+      scheme: " Example ",
+      reference: "example/palette",
+      license: "Apache-2.0",
+      attribution: "Copyright (c) 2026 Example",
+    },
+    futureMetadata: { anything: true },
+    unknownFlag: "ignored",
+  };
+  const snapshot = JSON.stringify(input);
+  const tokens = input.tokens as Record<string, unknown>;
+  const overrides = input.overrides as Record<string, unknown>;
+  const source = input.source as Record<string, unknown>;
+  Object.freeze(tokens);
+  Object.freeze(overrides);
+  Object.freeze(source);
+  Object.freeze(input);
+
+  const theme = parsedTheme(input);
+  assert.equal(JSON.stringify(input), snapshot);
+  assert.deepEqual(Object.keys(theme), [
+    "schemaVersion",
+    "id",
+    "scheme",
+    "palette",
+    "displayName",
+    "brightness",
+    "tokens",
+    "overrides",
+    "source",
+  ]);
+  assert.equal(theme.schemaVersion, 2);
+  assert.equal(theme.id, "Example/Dark");
+  assert.equal(theme.scheme, "Example");
+  assert.equal(theme.palette, "Dark");
+  assert.equal(theme.displayName, "Example Dark");
+  assert.equal(theme.brightness, "dark");
+  assert.deepEqual(Object.keys(theme.tokens), [...REQUIRED_TOKEN_KEYS]);
+  assert.equal(theme.tokens.bg, "#101014");
+  assert.equal(theme.tokens.base, "#16161d");
+  assert.equal(theme.tokens.surface, "#1e1e28");
+  assert.deepEqual(Object.keys(theme.overrides ?? {}), ["primary-soft", "input-border"]);
+  assert.equal(theme.overrides?.["primary-soft"], "#aabbcc");
+  assert.equal(theme.overrides?.["input-border"], "#4a4a6399");
+  assert.deepEqual(Object.keys(theme.source ?? {}), [...THEME_SOURCE_KEYS]);
+  assert.equal(theme.source?.scheme, "Example");
+  assert.equal(theme.source?.reference, "example/palette");
+  assert.equal(theme.source?.license, "Apache-2.0");
+  assert.equal(theme.source?.attribution, "Copyright (c) 2026 Example");
+  assert.equal(Object.hasOwn(theme, "futureMetadata"), false);
+  assert.equal(Object.hasOwn(theme, "unknownFlag"), false);
+  assert.equal(Object.getPrototypeOf(theme), Object.prototype);
+});
+
+test("parseThemeDefinition omits empty optional fields and derives the canonical id", () => {
+  const theme = parsedTheme({
+    schemaVersion: 2,
+    scheme: " Example ",
+    palette: " Dark ",
+    brightness: "light",
+    displayName: "   ",
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: {},
+    source: { scheme: "   ", reference: "", license: "\t", attribution: "  " },
+    metadata: { ignored: true },
+    futureField: "ignored",
+  });
+  assert.equal(theme.id, "Example/Dark");
+  assert.equal(theme.scheme, "Example");
+  assert.equal(theme.palette, "Dark");
+  assert.equal(Object.hasOwn(theme, "displayName"), false);
+  assert.equal(Object.hasOwn(theme, "overrides"), false);
+  assert.equal(Object.hasOwn(theme, "source"), false);
+  assert.equal(Object.hasOwn(theme, "metadata"), false);
+  assert.equal(Object.hasOwn(theme, "futureField"), false);
+  assert.deepEqual(Object.keys(theme), [
+    "schemaVersion",
+    "id",
+    "scheme",
+    "palette",
+    "brightness",
+    "tokens",
+  ]);
+
+  const explicitUndefined = parsedTheme(
+    validThemeInput({ overrides: undefined, source: undefined, displayName: undefined }),
+  );
+  assert.equal(Object.hasOwn(explicitUndefined, "overrides"), false);
+  assert.equal(Object.hasOwn(explicitUndefined, "source"), false);
+  assert.equal(Object.hasOwn(explicitUndefined, "displayName"), false);
+});
+
+test("parseThemeDefinition validates displayName length, type, and safety", () => {
+  const name64 = "가".repeat(MAX_THEME_DISPLAY_NAME_LENGTH);
+  assert.equal(MAX_THEME_DISPLAY_NAME_LENGTH, 64);
+  assert.equal(parsedTheme(validThemeInput({ displayName: `  ${name64}  ` })).displayName, name64);
+
+  const tooLong = "가".repeat(MAX_THEME_DISPLAY_NAME_LENGTH + 1);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ displayName: tooLong })), [
+    ["displayName", "invalid_display_name"],
+  ]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ displayName: 42 })), [
+    ["displayName", "invalid_display_name"],
+  ]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ displayName: { text: "x" } })), [
+    ["displayName", "invalid_display_name"],
+  ]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ displayName: "<b>Name</b>" })), [
+    ["displayName", "unsafe_text"],
+  ]);
+});
+
+test("classifyThemeSchemaVersion classifies supported, legacy, and unsupported values", () => {
+  assert.equal(classifyThemeSchemaVersion(THEME_SCHEMA_VERSION), "supported");
+  assert.equal(classifyThemeSchemaVersion(2), "supported");
+  assert.equal(classifyThemeSchemaVersion(1), "legacy");
+  assert.equal(classifyThemeSchemaVersion(undefined), "legacy");
+
+  const unsupported: unknown[] = [3, 0, -1, 2.5, "2", "1", null, true, false, {}, [], [2], Number.NaN];
+  for (const value of unsupported) {
+    assert.equal(classifyThemeSchemaVersion(value), "unsupported", String(value));
+  }
+});
+
+test("parseThemeDefinition rejects legacy and unsupported schema versions", () => {
+  assert.deepEqual(themeErrorPairs(validThemeInput({ schemaVersion: 1 })), [
+    ["schemaVersion", "legacy_schema_version"],
+  ]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ schemaVersion: undefined })), [
+    ["schemaVersion", "legacy_schema_version"],
+  ]);
+
+  const missing = validThemeInput();
+  delete missing.schemaVersion;
+  assert.deepEqual(themeErrorPairs(missing), [["schemaVersion", "legacy_schema_version"]]);
+
+  for (const version of [3, "2", null, 0, true]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ schemaVersion: version })),
+      [["schemaVersion", "unsupported_schema_version"]],
+      String(version),
+    );
+  }
+});
+
+test("parseThemeDefinition reports missing required tokens in canonical order", () => {
+  const tokens: Record<string, unknown> = { ...VALID_THEME_TOKENS };
+  delete tokens.bg;
+  delete tokens.text;
+  delete tokens["border-strong"];
+  assert.deepEqual(themeErrorPairs(validThemeInput({ tokens })), [
+    ["tokens.bg", "missing_token"],
+    ["tokens.text", "missing_token"],
+    ["tokens.border-strong", "missing_token"],
+  ]);
+});
+
+test("parseThemeDefinition rejects unknown token keys in sorted order with truncated fields", () => {
+  const longKey = `unknown-${"k".repeat(40)}`;
+  const truncated = longKey.slice(0, 32);
+  const tokens: Record<string, unknown> = {
+    ...VALID_THEME_TOKENS,
+    zeta: "#000000",
+    alpha: "#000000",
+    [longKey]: "#000000",
+  };
+  const result = parseThemeDefinition(validThemeInput({ tokens }));
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.deepEqual(
+    result.errors.map((error) => [error.field, error.code]),
+    [
+      ["tokens.alpha", "unknown_token"],
+      [`tokens.${truncated}`, "unknown_token"],
+      ["tokens.zeta", "unknown_token"],
+    ],
+  );
+  const longError = result.errors.find((error) => error.field === `tokens.${truncated}`);
+  assert.ok(longError);
+  assert.equal(longError.message.includes(truncated), true);
+  assert.equal(longError.message.includes(longKey), false);
+});
+
+test("parseThemeDefinition rejects opaque alpha on bg/base but allows alpha elsewhere", () => {
+  assert.deepEqual(
+    themeErrorPairs(
+      validThemeInput({
+        tokens: {
+          ...VALID_THEME_TOKENS,
+          bg: "#101014ff",
+          base: "#16161d80",
+          surface: "#1e1e2880",
+          text: "#e6e6f080",
+          "surface-2": "#28283600",
+          primary: "#a78bfaff",
+        },
+      }),
+    ),
+    [
+      ["tokens.bg", "opaque_token_alpha"],
+      ["tokens.base", "opaque_token_alpha"],
+    ],
+  );
+
+  const withAlpha = parsedTheme(
+    validThemeInput({
+      tokens: {
+        ...VALID_THEME_TOKENS,
+        surface: "#1e1e2880",
+        text: "#e6e6f0cc",
+        primary: "#a78bfa00",
+      },
+    }),
+  );
+  assert.equal(withAlpha.tokens.surface, "#1e1e2880");
+  assert.equal(withAlpha.tokens.text, "#e6e6f0cc");
+  assert.equal(withAlpha.tokens.primary, "#a78bfa00");
+});
+
+test("parseThemeDefinition rejects invalid token colors and non-object tokens", () => {
+  assert.deepEqual(
+    themeErrorPairs(
+      validThemeInput({
+        tokens: {
+          ...VALID_THEME_TOKENS,
+          surface: "red",
+          "surface-2": "url(https://evil.example/x)",
+          text: "#12345",
+          primary: "var(--color-bg)",
+          focus: "rgb(1, 2, 3)",
+          danger: "calc(1 + 2)",
+          warning: "#e0af68; background: red",
+        },
+      }),
+    ),
+    [
+      ["tokens.surface", "invalid_color"],
+      ["tokens.surface-2", "invalid_color"],
+      ["tokens.text", "invalid_color"],
+      ["tokens.primary", "invalid_color"],
+      ["tokens.focus", "invalid_color"],
+      ["tokens.danger", "invalid_color"],
+      ["tokens.warning", "invalid_color"],
+    ],
+  );
+
+  for (const tokens of [null, undefined, [], "tokens", 42]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ tokens })),
+      [["tokens", "invalid_input"]],
+      String(tokens),
+    );
+  }
+});
+
+test("parseThemeDefinition normalizes valid overrides in canonical order", () => {
+  const theme = parsedTheme(
+    validThemeInput({
+      overrides: {
+        "scrim-end": "00000000",
+        "input-border": "#4A4A63FF",
+        "text-subtle": "#AABBCC",
+      },
+    }),
+  );
+  const overrides = theme.overrides ?? {};
+  assert.deepEqual(Object.keys(overrides), ["text-subtle", "input-border", "scrim-end"]);
+  assert.equal(overrides["text-subtle"], "#aabbcc");
+  assert.equal(overrides["input-border"], "#4a4a63ff");
+  assert.equal(overrides["scrim-end"], "#00000000");
+});
+
+test("parseThemeDefinition rejects required, composite, unknown, and invalid overrides", () => {
+  assert.deepEqual(
+    themeErrorPairs(
+      validThemeInput({
+        overrides: {
+          primary: "#aabbcc",
+          bg: "#000000",
+          "stage-bg": "#000000",
+          secondary: "#000000",
+          "not-a-token": "#000000",
+          "input-border": "not-a-color",
+        },
+      }),
+    ),
+    [
+      ["overrides.bg", "required_token_override"],
+      ["overrides.not-a-token", "unknown_override_key"],
+      ["overrides.primary", "required_token_override"],
+      ["overrides.secondary", "unknown_override_key"],
+      ["overrides.stage-bg", "composite_token_override"],
+      ["overrides.input-border", "invalid_color"],
+    ],
+  );
+
+  for (const overrides of [null, [], "input-border", 7]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ overrides })),
+      [["overrides", "invalid_input"]],
+      String(overrides),
+    );
+  }
+});
+
+test("parseThemeDefinition enforces v1-compatible scheme and palette name rules", () => {
+  for (const scheme of ["", "   ", "A/B", "x".repeat(MAX_SKIN_NAME_LENGTH + 1)]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ scheme })),
+      [["scheme", "invalid_scheme"]],
+      JSON.stringify(scheme),
+    );
+  }
+  for (const palette of ["", "  ", "A/B", "y".repeat(MAX_SKIN_NAME_LENGTH + 1)]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ palette })),
+      [["palette", "invalid_palette"]],
+      JSON.stringify(palette),
+    );
+  }
+  for (const scheme of [123, null, {}, ["Example"]]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ scheme })),
+      [["scheme", "invalid_scheme"]],
+      String(scheme),
+    );
+  }
+
+  // 32 characters are allowed.
+  const longName = "x".repeat(MAX_SKIN_NAME_LENGTH);
+  const theme = parsedTheme(validThemeInput({ scheme: longName }));
+  assert.equal(theme.scheme, longName);
+  assert.equal(theme.id, `${longName}/Dark`);
+
+  // Names are trimmed before validation.
+  const trimmed = parsedTheme(validThemeInput({ scheme: "  Example  ", palette: "  Dark  " }));
+  assert.equal(trimmed.id, "Example/Dark");
+});
+
+test("parseThemeDefinition rejects reserved built-in scheme names unless explicitly allowed", () => {
+  for (const scheme of ["Catppuccin", "catppuccin", "CATPPUCCIN", "Affection", "affection"]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ scheme, palette: "Custom" })),
+      [["scheme", "reserved_scheme"]],
+      scheme,
+    );
+  }
+
+  const allowed = parsedTheme(validThemeInput({ scheme: "Catppuccin", palette: "Custom" }), {
+    allowReservedScheme: true,
+  });
+  assert.equal(allowed.id, "Catppuccin/Custom");
+
+  // Reserved names only protect the scheme field; palette names stay valid like v1.
+  const paletteName = parsedTheme(validThemeInput({ scheme: "Example", palette: "Catppuccin" }));
+  assert.equal(paletteName.id, "Example/Catppuccin");
+});
+
+test("parseThemeDefinition validates explicit ids and rejects duplicates while honoring excludeId", () => {
+  assert.deepEqual(themeErrorPairs(validThemeInput({ id: "Other/Dark" })), [
+    ["id", "invalid_id"],
+  ]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ id: 123 })), [["id", "invalid_id"]]);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ id: "Example/Dark/Extra" })), [
+    ["id", "invalid_id"],
+  ]);
+
+  const trimmed = parsedTheme(validThemeInput({ id: "  Example/Dark  " }));
+  assert.equal(trimmed.id, "Example/Dark");
+
+  assert.deepEqual(
+    themeErrorPairs(validThemeInput({ id: "Example/Dark" }), {
+      existingIds: ["Catppuccin/Latte", "Example/Dark"],
+    }),
+    [["id", "duplicate_id"]],
+  );
+
+  const edited = parsedTheme(validThemeInput({ id: "Example/Dark" }), {
+    existingIds: ["Catppuccin/Latte", "Example/Dark"],
+    excludeId: "Example/Dark",
+  });
+  assert.equal(edited.id, "Example/Dark");
+
+  const distinct = parsedTheme(validThemeInput({ id: "Example/Dark" }), {
+    existingIds: ["Catppuccin/Latte", "Other/Dark"],
+  });
+  assert.equal(distinct.id, "Example/Dark");
+});
+
+test("parseThemeDefinition requires light or dark brightness", () => {
+  assert.equal(parsedTheme(validThemeInput({ brightness: "light" })).brightness, "light");
+  assert.equal(parsedTheme(validThemeInput({ brightness: "dark" })).brightness, "dark");
+  for (const brightness of ["Light", "DARK", "medium", "", null, undefined, 1, true]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ brightness })),
+      [["brightness", "invalid_brightness"]],
+      String(brightness),
+    );
+  }
+});
+
+test("parseThemeDefinition rejects prototype pollution keys at every level without polluting Object.prototype", () => {
+  const tokensJson = JSON.stringify(VALID_THEME_TOKENS);
+  const rootInput: unknown = JSON.parse(
+    `{"schemaVersion":2,"scheme":"Example","palette":"Dark","brightness":"dark","tokens":${tokensJson},"__proto__":{"polluted":"root"},"constructor":{"prototype":{"polluted":"root"}},"prototype":{"polluted":"root"}}`,
+  );
+  const rootResult = parseThemeDefinition(rootInput);
+  assert.equal(rootResult.ok, false);
+  if (!rootResult.ok) {
+    assert.deepEqual(
+      rootResult.errors.map((error) => [error.field, error.code]),
+      [
+        ["__proto__", "prototype_key"],
+        ["constructor", "prototype_key"],
+        ["prototype", "prototype_key"],
+      ],
+    );
+  }
+
+  const nested: Array<[string, string]> = [
+    [
+      "tokens",
+      `{"__proto__":{"polluted":"tokens"},"constructor":{"prototype":{"polluted":"tokens"}},"prototype":{"polluted":"tokens"}}`,
+    ],
+    [
+      "overrides",
+      `{"__proto__":"#000000","constructor":"#000000","prototype":"#000000"}`,
+    ],
+    ["source", `{"__proto__":"polluted","constructor":"polluted","prototype":"polluted"}`],
+  ];
+  for (const [field, nestedJson] of nested) {
+    const parts = [
+      `"schemaVersion":2`,
+      `"scheme":"Example"`,
+      `"palette":"Dark"`,
+      `"brightness":"dark"`,
+      `"tokens":${field === "tokens" ? nestedJson : tokensJson}`,
+    ];
+    if (field !== "tokens") parts.push(`"${field}":${nestedJson}`);
+    const parsed: unknown = JSON.parse(`{${parts.join(",")}}`);
+    const result = parseThemeDefinition(parsed);
+    assert.equal(result.ok, false, field);
+    if (!result.ok) {
+      assert.deepEqual(
+        result.errors.map((error) => [error.field, error.code]),
+        [
+          [`${field}.__proto__`, "prototype_key"],
+          [`${field}.constructor`, "prototype_key"],
+          [`${field}.prototype`, "prototype_key"],
+        ],
+        field,
+      );
+    }
+  }
+
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+  assert.equal("polluted" in {}, false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal((JSON.parse("{}") as Record<string, unknown>).polluted, undefined);
+});
+
+test("parseThemeDefinition rejects CSS, URL, HTML, script, and control characters in metadata text", () => {
+  const unsafeValues = [
+    "url(https://evil.example/x)",
+    "URL(https://evil.example/x)",
+    "var(--color-bg)",
+    "calc(1 + 2)",
+    "expression(alert(1))",
+    "eval(1)",
+    "attr(data-x)",
+    "env(secret)",
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "color: red; background: blue",
+    "a { color: red }",
+    "`${alert(1)}`",
+    "@import url(x)",
+    "@IMPORT 'x'",
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "vbscript:msgbox(1)",
+    "data:text/html,<script>",
+    "https://example.com/theme",
+    "http://example.com",
+    "line\nbreak",
+    "tab\tchar",
+    "nul\u0000byte",
+    "del\u007fchar",
+  ];
+  for (const value of unsafeValues) {
+    const result = parseThemeDefinition(validThemeInput({ source: { reference: value } }));
+    assert.equal(result.ok, false, JSON.stringify(value));
+    if (!result.ok) {
+      assert.deepEqual(
+        result.errors.map((error) => [error.field, error.code]),
+        [["source.reference", "unsafe_text"]],
+        JSON.stringify(value),
+      );
+    }
+  }
+
+  // Legitimate provenance values still pass.
+  const safe = parsedTheme(
+    validThemeInput({
+      source: {
+        scheme: "Example",
+        reference: "example/palette",
+        license: "Apache-2.0",
+        attribution: "Copyright (c) 2026 Example",
+      },
+    }),
+  );
+  assert.deepEqual(safe.source, {
+    scheme: "Example",
+    reference: "example/palette",
+    license: "Apache-2.0",
+    attribution: "Copyright (c) 2026 Example",
+  });
+
+  const korean = parsedTheme(
+    validThemeInput({ displayName: "예시 테마", source: { attribution: "저작자 예시" } }),
+  );
+  assert.equal(korean.displayName, "예시 테마");
+  assert.equal(korean.source?.attribution, "저작자 예시");
+});
+
+test("parseThemeDefinition rejects unsafe text in scheme, palette, and displayName", () => {
+  for (const value of ["a<b>c", "x;y", "calc(1)", "javascript:alert(1)", "`x`"]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ scheme: value })),
+      [["scheme", "unsafe_text"]],
+      value,
+    );
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ palette: value })),
+      [["palette", "unsafe_text"]],
+      value,
+    );
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ displayName: value })),
+      [["displayName", "unsafe_text"]],
+      value,
+    );
+  }
+});
+
+test("parseThemeDefinition enforces definition, source, and field size limits", () => {
+  const tooManyFields = validThemeInput();
+  for (let index = 0; index < MAX_THEME_DEFINITION_KEYS; index += 1) {
+    tooManyFields[`extra${index}`] = index;
+  }
+  assert.equal(Object.keys(tooManyFields).length > MAX_THEME_DEFINITION_KEYS, true);
+  assert.deepEqual(themeErrorPairs(tooManyFields), [["form", "input_too_large"]]);
+
+  const maxFields = validThemeInput();
+  const baseKeyCount = Object.keys(maxFields).length;
+  for (let index = 0; index < MAX_THEME_DEFINITION_KEYS - baseKeyCount; index += 1) {
+    maxFields[`extra${index}`] = index;
+  }
+  assert.equal(Object.keys(maxFields).length, MAX_THEME_DEFINITION_KEYS);
+  assert.equal(parsedTheme(maxFields).id, "Example/Dark");
+
+  const sourceTooMany: Record<string, string> = {};
+  for (let index = 0; index < MAX_THEME_SOURCE_KEYS; index += 1) {
+    sourceTooMany[`extra${index}`] = "x";
+  }
+  sourceTooMany.scheme = "Example";
+  assert.equal(Object.keys(sourceTooMany).length, MAX_THEME_SOURCE_KEYS + 1);
+  assert.deepEqual(themeErrorPairs(validThemeInput({ source: sourceTooMany })), [
+    ["source", "input_too_large"],
+  ]);
+
+  const maxSourceLength = "a".repeat(MAX_THEME_SOURCE_FIELD_LENGTH);
+  assert.equal(
+    parsedTheme(validThemeInput({ source: { reference: maxSourceLength } })).source?.reference,
+    maxSourceLength,
+  );
+  assert.deepEqual(
+    themeErrorPairs(
+      validThemeInput({ source: { reference: "a".repeat(MAX_THEME_SOURCE_FIELD_LENGTH + 1) } }),
+    ),
+    [["source.reference", "invalid_source_field"]],
+  );
+  assert.deepEqual(themeErrorPairs(validThemeInput({ source: { reference: 123 } })), [
+    ["source.reference", "invalid_source_field"],
+  ]);
+
+  const ignored = parsedTheme(
+    validThemeInput({ source: { scheme: "Example", unknown: "ignored" } }),
+  );
+  assert.deepEqual(Object.keys(ignored.source ?? {}), ["scheme"]);
+  assert.equal(Object.hasOwn(ignored.source ?? {}, "unknown"), false);
+
+  for (const source of [null, [], "source", 7]) {
+    assert.deepEqual(
+      themeErrorPairs(validThemeInput({ source })),
+      [["source", "invalid_input"]],
+      String(source),
+    );
+  }
+});
+
+test("parseThemeDefinition rejects non-object input", () => {
+  for (const input of [null, undefined, "theme", 42, true, [], [validThemeInput()]]) {
+    assert.deepEqual(
+      themeErrorPairs(input),
+      [["form", "invalid_input"]],
+      String(input),
+    );
+  }
+});
+
+test("serializeThemeDefinition is deterministic and round-trips through parseThemeDefinition", () => {
+  const input = validThemeInput({
+    id: "Example/Dark",
+    displayName: "Example Dark",
+    tokens: { ...VALID_THEME_TOKENS, bg: "101014" },
+    overrides: { "input-border": "#4A4A6399", "primary-soft": "#AABBCC" },
+    source: {
+      scheme: "Example",
+      reference: "example/palette",
+      license: "MIT",
+      attribution: "Copyright (c) 2026 Example",
+    },
+    ignoredMetadata: "not copied",
+  });
+  const theme = parsedTheme(input);
+  const first = serializeThemeDefinition(theme);
+  const parsedJson = JSON.parse(first) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsedJson), [
+    "schemaVersion",
+    "id",
+    "scheme",
+    "palette",
+    "displayName",
+    "brightness",
+    "tokens",
+    "overrides",
+    "source",
+  ]);
+  assert.equal(parsedJson.schemaVersion, 2);
+  assert.deepEqual(Object.keys(parsedJson.tokens as Record<string, unknown>), [
+    ...REQUIRED_TOKEN_KEYS,
+  ]);
+  assert.deepEqual(Object.keys(parsedJson.overrides as Record<string, unknown>), [
+    "primary-soft",
+    "input-border",
+  ]);
+  assert.deepEqual(Object.keys(parsedJson.source as Record<string, unknown>), [
+    ...THEME_SOURCE_KEYS,
+  ]);
+
+  const reparsed = parseThemeDefinition(parsedJson);
+  assert.equal(reparsed.ok, true);
+  if (reparsed.ok) assert.deepEqual(reparsed.theme, theme);
+  assert.equal(serializeThemeDefinition(theme), first);
+
+  const withExtra = { ...theme, extraRuntimeKey: "ignored" } as unknown as ThemeDefinition;
+  assert.equal(serializeThemeDefinition(withExtra), first);
+
+  const minimal = parsedTheme({
+    schemaVersion: 2,
+    scheme: "Example",
+    palette: "Dark",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  });
+  const minimalJson = JSON.parse(serializeThemeDefinition(minimal)) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(minimalJson), [
+    "schemaVersion",
+    "id",
+    "scheme",
+    "palette",
+    "brightness",
+    "tokens",
+  ]);
+  assert.equal(Object.hasOwn(minimalJson, "displayName"), false);
+  assert.equal(Object.hasOwn(minimalJson, "overrides"), false);
+  assert.equal(Object.hasOwn(minimalJson, "source"), false);
+  assert.equal(
+    serializeThemeDefinition(minimal),
+    serializeThemeDefinition(parsedTheme(JSON.parse(serializeThemeDefinition(minimal)))),
+  );
+});
+
+test("parseAppearanceRecordV2 parses and round-trips a valid v2 record", () => {
+  const custom = parsedTheme(
+    validThemeInput({
+      scheme: "Mine",
+      palette: "Dusk",
+      displayName: "Mine Dusk",
+      overrides: { "input-border": "#4a4a6399" },
+      source: { scheme: "Mine", license: "MIT" },
+    }),
+  );
+  const state: AppearanceStateV2 = {
+    layout: "affection",
+    skinId: "Mine/Dusk",
+    customSkins: [custom],
+  };
+  const raw = serializeAppearanceRecordV2(state);
+  const record = JSON.parse(raw) as Record<string, unknown>;
+  assert.equal(APPEARANCE_STORAGE_VERSION_V2, 2);
+  assert.deepEqual(Object.keys(record), ["version", "layout", "skin", "customSkins"]);
+  assert.equal(record.version, 2);
+  assert.equal(record.layout, "affection");
+  assert.equal(record.skin, "Mine/Dusk");
+  assert.deepEqual(record.customSkins, [JSON.parse(serializeThemeDefinition(custom))]);
+
+  const reparsed = parseAppearanceRecordV2(raw);
+  assert.equal(reparsed.layout, "affection");
+  assert.equal(reparsed.skinId, "Mine/Dusk");
+  assert.deepEqual(reparsed.customSkins, [custom]);
+  assert.equal(serializeAppearanceRecordV2(reparsed), raw);
+});
+
+test("parseAppearanceRecordV2 resolves the active skin against builtins and accepted custom themes", () => {
+  const builtinRecord = JSON.stringify({
+    version: 2,
+    layout: "affection",
+    skin: "Catppuccin/Mocha",
+    customSkins: [],
+  });
+  assert.equal(parseAppearanceRecordV2(builtinRecord).skinId, "Catppuccin/Mocha");
+
+  const customBuiltin = parseAppearanceRecordV2(
+    JSON.stringify({ version: 2, layout: "affection", skin: "Builtin/Extra", customSkins: [] }),
+    { builtinSkinIds: ["Builtin/Extra"] },
+  );
+  assert.equal(customBuiltin.skinId, "Builtin/Extra");
+
+  const missingSkin = parseAppearanceRecordV2(
+    JSON.stringify({ version: 2, layout: "affection", skin: "Missing/Skin", customSkins: [] }),
+  );
+  assert.equal(missingSkin.skinId, DEFAULT_SKIN_ID);
+  assert.equal(missingSkin.skinId, "Catppuccin/Latte");
+
+  const unknownLayout = parseAppearanceRecordV2(
+    JSON.stringify({ version: 2, layout: "unknown", skin: "Catppuccin/Latte", customSkins: [] }),
+  );
+  assert.equal(unknownLayout.layout, DEFAULT_LAYOUT_ID);
+  assert.equal(unknownLayout.layout, "affection");
+
+  const nonStringSkin = parseAppearanceRecordV2(
+    JSON.stringify({ version: 2, layout: "affection", skin: 42, customSkins: [] }),
+  );
+  assert.equal(nonStringSkin.skinId, DEFAULT_SKIN_ID);
+});
+
+test("parseAppearanceRecordV2 keeps valid custom themes and skips corrupt, duplicate, and reserved entries", () => {
+  const dusk = {
+    schemaVersion: 2,
+    scheme: "Mine",
+    palette: "Dusk",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const dawn = {
+    schemaVersion: 2,
+    scheme: "Mine",
+    palette: "Dawn",
+    brightness: "light",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const corrupt = {
+    schemaVersion: 2,
+    scheme: "Broken",
+    palette: "One",
+    brightness: "dark",
+    tokens: { bg: "#000000" },
+  };
+  const badColor = {
+    schemaVersion: 2,
+    scheme: "Bad",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS, text: "red" },
+  };
+  const reservedCatppuccin = {
+    schemaVersion: 2,
+    scheme: "Catppuccin",
+    palette: "Custom",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const reservedAffection = {
+    schemaVersion: 2,
+    scheme: "affection",
+    palette: "Custom",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const legacy = {
+    schemaVersion: 1,
+    scheme: "Old",
+    palette: "One",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  };
+  const raw = JSON.stringify({
+    version: 2,
+    layout: "affection",
+    skin: "Mine/Dawn",
+    customSkins: [
+      dusk,
+      corrupt,
+      "nope",
+      null,
+      42,
+      dawn,
+      dusk,
+      badColor,
+      reservedCatppuccin,
+      reservedAffection,
+      legacy,
+    ],
+  });
+  const state = parseAppearanceRecordV2(raw);
+  assert.deepEqual(
+    state.customSkins.map((theme) => theme.id),
+    ["Mine/Dusk", "Mine/Dawn"],
+  );
+  assert.equal(state.skinId, "Mine/Dawn");
+
+  const notArray = parseAppearanceRecordV2(
+    JSON.stringify({ version: 2, layout: "affection", skin: "Catppuccin/Latte", customSkins: "nope" }),
+  );
+  assert.deepEqual(notArray.customSkins, []);
+});
+
+test("parseAppearanceRecordV2 falls back to fresh defaults for corrupt records", () => {
+  const corrupt: Array<string | null | undefined> = [
+    null,
+    undefined,
+    "",
+    "   ",
+    "not json",
+    "{",
+    "[]",
+    "null",
+    '"text"',
+    "42",
+    "true",
+    "{}",
+    JSON.stringify({ version: 1, layout: "affection", skin: "Catppuccin/Latte", customSkins: [] }),
+    JSON.stringify({ version: 3, layout: "affection", skin: "Catppuccin/Latte", customSkins: [] }),
+    JSON.stringify({ version: "2", layout: "affection", skin: "Catppuccin/Latte", customSkins: [] }),
+  ];
+  for (const raw of corrupt) {
+    assert.deepEqual(
+      parseAppearanceRecordV2(raw),
+      { layout: DEFAULT_LAYOUT_ID, skinId: DEFAULT_SKIN_ID, customSkins: [] },
+      String(raw),
+    );
+  }
+
+  assert.equal(DEFAULT_APPEARANCE_V2.layout, "affection");
+  assert.equal(DEFAULT_APPEARANCE_V2.skinId, "Catppuccin/Latte");
+  assert.deepEqual([...DEFAULT_APPEARANCE_V2.customSkins], []);
+
+  // Each fallback returns a fresh object and array.
+  const first = parseAppearanceRecordV2("not json");
+  const second = parseAppearanceRecordV2("not json");
+  assert.notEqual(first, second);
+  assert.notEqual(first.customSkins, second.customSkins);
+  assert.notEqual(first, DEFAULT_APPEARANCE_V2);
+
+  // Root prototype pollution keys reject the whole record.
+  const pollutedRoot = `{"version":2,"layout":"affection","skin":"Catppuccin/Latte","customSkins":[],"__proto__":{"polluted":"record"},"constructor":{"prototype":{"polluted":"record"}},"prototype":{"polluted":"record"}}`;
+  assert.deepEqual(parseAppearanceRecordV2(pollutedRoot), {
+    layout: DEFAULT_LAYOUT_ID,
+    skinId: DEFAULT_SKIN_ID,
+    customSkins: [],
+  });
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+});
+
+test("parseAppearanceRecordV2 limits custom themes and rejects oversized records", () => {
+  const themes = Array.from({ length: MAX_CUSTOM_THEMES + 6 }, (_, index) => ({
+    schemaVersion: 2,
+    scheme: `Scheme${index}`,
+    palette: "Dark",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS },
+  }));
+  const raw = JSON.stringify({
+    version: 2,
+    layout: "affection",
+    skin: "Scheme0/Dark",
+    customSkins: themes,
+  });
+  assert.equal(raw.length < MAX_APPEARANCE_RECORD_LENGTH, true);
+  const state = parseAppearanceRecordV2(raw);
+  assert.equal(state.customSkins.length, MAX_CUSTOM_THEMES);
+  assert.equal(state.customSkins[0]?.id, "Scheme0/Dark");
+  assert.equal(state.customSkins[MAX_CUSTOM_THEMES - 1]?.id, `Scheme${MAX_CUSTOM_THEMES - 1}/Dark`);
+  assert.equal(state.skinId, "Scheme0/Dark");
+
+  const oversized = `{"version":2,"layout":"affection","skin":"Catppuccin/Latte","customSkins":[],"note":"${"a".repeat(MAX_APPEARANCE_RECORD_LENGTH)}"}`;
+  assert.equal(oversized.length > MAX_APPEARANCE_RECORD_LENGTH, true);
+  assert.deepEqual(parseAppearanceRecordV2(oversized), {
+    layout: DEFAULT_LAYOUT_ID,
+    skinId: DEFAULT_SKIN_ID,
+    customSkins: [],
+  });
+});
+
+test("serializeAppearanceRecordV2 resolves layout and skin and emits canonical themes", () => {
+  const invalidState = {
+    layout: "unknown",
+    skinId: "Missing/Skin",
+    customSkins: [],
+  } as unknown as AppearanceStateV2;
+  const fallback = JSON.parse(serializeAppearanceRecordV2(invalidState)) as Record<string, unknown>;
+  assert.deepEqual(fallback, {
+    version: 2,
+    layout: "affection",
+    skin: "Catppuccin/Latte",
+    customSkins: [],
+  });
+
+  const customBuiltin = JSON.parse(
+    serializeAppearanceRecordV2(
+      { layout: "affection", skinId: "Builtin/Extra", customSkins: [] },
+      { builtinSkinIds: ["Builtin/Extra"] },
+    ),
+  ) as Record<string, unknown>;
+  assert.equal(customBuiltin.skin, "Builtin/Extra");
+
+  const unnormalized = {
+    schemaVersion: 2,
+    id: "Mine/Dusk",
+    scheme: "Mine",
+    palette: "Dusk",
+    brightness: "dark",
+    tokens: { ...VALID_THEME_TOKENS, bg: "101014", surface: "#1E1E28" },
+    overrides: { "input-border": "#4A4A6399" },
+    source: { scheme: "Mine", license: "MIT", ignored: "dropped" },
+    extraRuntimeKey: "dropped",
+  } as unknown as ThemeDefinition;
+  const record = JSON.parse(
+    serializeAppearanceRecordV2({
+      layout: "affection",
+      skinId: "Mine/Dusk",
+      customSkins: [unnormalized, unnormalized],
+    }),
+  ) as { customSkins: Array<Record<string, unknown>> };
+  assert.equal(record.customSkins.length, 1);
+  const theme = record.customSkins[0];
+  assert.ok(theme);
+  assert.equal(theme.id, "Mine/Dusk");
+  const tokens = theme.tokens as Record<string, string>;
+  assert.equal(tokens.bg, "#101014");
+  assert.equal(tokens.surface, "#1e1e28");
+  assert.deepEqual(Object.keys(tokens), [...REQUIRED_TOKEN_KEYS]);
+  assert.deepEqual(theme.overrides, { "input-border": "#4a4a6399" });
+  assert.deepEqual(theme.source, { scheme: "Mine", license: "MIT" });
+  assert.equal(Object.hasOwn(theme, "extraRuntimeKey"), false);
 });
