@@ -191,6 +191,15 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 }
 .state-banner-degraded { background: var(--color-warning-bg); color: var(--color-text); }
 .state-banner-stale { background: var(--color-info-bg); color: var(--color-text); }
+.emergency-banner {
+  flex: none;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 16px; font-size: 12px; font-weight: 700;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-danger-bg); color: var(--color-danger);
+}
+.emergency-banner[data-emergency-banner="read_only"] { background: var(--color-warning-bg); color: var(--color-text); }
+.emergency-banner-snapshot { font-weight: 400; color: var(--color-text-muted); }
 .availability-banner { background: var(--color-warning-bg); color: var(--color-text); flex-wrap: wrap; }
 .availability-banner .availability-list { justify-content: flex-end; }
 .availability-section {

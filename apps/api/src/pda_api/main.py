@@ -33,6 +33,7 @@ from pda_api.auth import (
     parse_reproof_frame,
 )
 from pda_api.character_activation import CharacterActivationService
+from pda_api.emergency import emergency_banner_from_app
 from pda_api.frames import (
     FrameAnalysisError,
     FrameAnalysisStore,
@@ -155,6 +156,16 @@ class Readiness(BaseModel):
     mode: ReadinessMode
     database: DependencyStatus
     worker: ReadinessWorker
+    emergency_banner: Literal["emergency", "read_only"] | None = None
+
+
+def _readiness_payload(app: FastAPI, body: Readiness) -> dict[str, Any]:
+    payload = body.model_dump(mode="json")
+    if getattr(app.state, "emergency_coordinator", None) is None:
+        payload.pop("emergency_banner", None)
+    else:
+        payload["emergency_banner"] = emergency_banner_from_app(app)
+    return payload
 
 
 class WorkerDiagnostics(BaseModel):
@@ -801,6 +812,7 @@ def create_app(
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.diagnostics import install_diagnostics
+    from pda_api.emergency import install_emergency
     from pda_api.integrations import install_integrations
     from pda_api.jobs import install_jobs
     from pda_api.mail import install_mail
@@ -830,6 +842,7 @@ def create_app(
     install_runtime_info(app, owner)
     install_operations(app, owner)
     install_availability(app, owner)
+    install_emergency(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -965,7 +978,7 @@ def create_app(
                 database="unavailable",
                 worker="unknown",
             )
-            return JSONResponse(body.model_dump(mode="json"), status_code=503)
+            return JSONResponse(_readiness_payload(request.app, body), status_code=503)
         worker_state = health.readiness_state
         _log_readiness_transition(
             request.app,
@@ -976,14 +989,14 @@ def create_app(
         )
         if health.ready:
             body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
-            return JSONResponse(body.model_dump(mode="json"), status_code=200)
+            return JSONResponse(_readiness_payload(request.app, body), status_code=200)
         body = Readiness(
             status="not_ready",
             mode="degraded",
             database="ok",
             worker=worker_state,
         )
-        return JSONResponse(body.model_dump(mode="json"), status_code=503)
+        return JSONResponse(_readiness_payload(request.app, body), status_code=503)
 
     @app.get("/api/v1/ops/diagnostics", response_model_exclude_none=True)
     async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:

@@ -753,3 +753,42 @@ test("InfraView and AvailabilityList render the nine availability rows without c
   assertAvailabilityMarkup(listOffline, offlineRows, "AvailabilityList offline");
   assertNoTerms(listOffline, forbidden, "AvailabilityList offline");
 });
+
+test("EmergencyBanner renders only the minimal mode label without explanatory prose", async () => {
+  const { EmergencyBanner, formatSnapshotAt } = await load("/src/EmergencyBanner.tsx");
+
+  const emergency = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: "emergency" }),
+  );
+  assert.match(emergency, /role="status"/);
+  assert.match(emergency, /class="emergency-banner emergency-banner-emergency"/);
+  assert.match(emergency, /data-emergency-banner="emergency"/);
+  assert.equal(emergency.replace(/<[^>]+>/g, ""), "비상");
+
+  const readOnly = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: "read_only" }),
+  );
+  assert.match(readOnly, /class="emergency-banner emergency-banner-read_only"/);
+  assert.match(readOnly, /data-emergency-banner="read_only"/);
+  assert.equal(readOnly.replace(/<[^>]+>/g, ""), "읽기 전용");
+
+  const hidden = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: null }),
+  );
+  assert.equal(hidden, "");
+
+  const synced = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, {
+      banner: "emergency",
+      snapshotAt: "2026-12-29T14:22:05Z",
+    }),
+  );
+  assert.equal(synced.replace(/<[^>]+>/g, ""), "비상 동기화 2026-12-29 14:22");
+  assertNoTerms(
+    synced,
+    ["SQLite", "PostgreSQL", "장애", "복구", "전환", "운영"],
+    "EmergencyBanner",
+  );
+  assert.equal(formatSnapshotAt("not-a-timestamp"), null);
+  assert.equal(formatSnapshotAt(null), null);
+});

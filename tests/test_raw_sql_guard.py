@@ -17,6 +17,10 @@ ALLOWED = {
     "packages/persistence/src/pda_persistence/schema.py": "DDL server_default and partial-index predicates",
     "packages/persistence/src/pda_persistence/alembic_runner.py": "PostgreSQL advisory lock calls",
     "packages/agent-runtime/src/pda_agent_runtime/llm_slot.py": "SQLite PRAGMA and schema migration statements",
+    "packages/persistence/src/pda_persistence/emergency/schema.py": "ADR-023 stdlib sqlite3 emergency schema and migration statements",
+    "packages/persistence/src/pda_persistence/emergency/store.py": "ADR-023 stdlib sqlite3 emergency PRAGMA and single-writer statements",
+    "packages/persistence/src/pda_persistence/emergency/snapshot.py": "ADR-023 stdlib sqlite3 emergency snapshot projection statements",
+    "packages/persistence/src/pda_persistence/emergency/journal.py": "ADR-023 stdlib sqlite3 emergency journal and outbox statements",
 }
 
 SCAN_DIRS = ("apps", "packages")

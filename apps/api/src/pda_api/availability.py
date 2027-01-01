@@ -17,6 +17,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Request, Response
 from pydantic import BaseModel
 
+from pda_api.emergency import journal_available_from_app
 from pda_mcp.model import IntegrationKind
 
 type Authorize = Callable[[Request], Awaitable[UUID]]
@@ -235,7 +236,7 @@ async def collect_availability(app: FastAPI, owner_id: UUID) -> AvailabilityView
     local: dict[LocalKey, LocalState] = {
         "checks": "available",
         "alert": "available",
-        "journal": "unavailable",
+        "journal": ("available" if journal_available_from_app(app) else "unavailable"),
     }
     return AvailabilityView(external=external, local=local, auth="valid")
 

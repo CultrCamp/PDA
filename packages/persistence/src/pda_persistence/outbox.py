@@ -142,6 +142,8 @@ class OutboxPoller:
         for event in events:
             handler = self._handlers.get(event.topic)
             if handler is None:
+                handler = self._handlers.get("*")
+            if handler is None:
                 continue
             try:
                 await handler(event)

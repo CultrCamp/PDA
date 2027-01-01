@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -37,6 +38,7 @@ from pda_api.character_activation import (
     CharacterActivationValidator,
 )
 from pda_api.character_card import CharacterCardService
+from pda_api.emergency import EmergencyRuntime, build_emergency_runtime
 from pda_api.frames import FrameAnalysisStore
 from pda_api.integrations import seed_bundled_integrations
 from pda_api.logging_middleware import (
@@ -112,6 +114,7 @@ from pda_persistence.db import (
     create_null_pool_engine,
     create_sessionmaker,
 )
+from pda_persistence.emergency import EmergencyError, SnapshotEntity
 from pda_persistence.emotion import PostgresEmotionStore
 from pda_persistence.env_config import (
     DEFAULT_ORIGIN,
@@ -559,6 +562,7 @@ def create_server_app(
         content_policy, content_sink = build_content_capture(config)
         app.state.content_policy = content_policy
         app.state.content_sink = content_sink
+        emergency_runtime: EmergencyRuntime | None = None
         try:
             timezone_store = PostgresServerTimezoneStore(sessions)
             timezone_resolver = ServerTimezoneResolver(
@@ -1181,6 +1185,48 @@ def create_server_app(
                     await wakeup.wait(POLL_INTERVAL_SECONDS)
 
             outbox_repository = PostgresOutboxRepository(sessions)
+            emergency_dir = config.provider_slot_root.parent / "emergency"
+            runtime: EmergencyRuntime | None = None
+            try:
+                runtime = build_emergency_runtime(
+                    emergency_dir / "emergency.sqlite3",
+                    emergency_dir / "emergency-keys.json",
+                    chat_keys_ref=config.chat_keys_ref,
+                )
+            except EmergencyError as exc:
+                exception_class, reason = classify_exception(exc)
+                logger.warning(
+                    "emergency_runtime_unavailable exception_class=%s reason=%s",
+                    exception_class,
+                    reason,
+                )
+                app.state.emergency_coordinator = None
+            if runtime is not None:
+                emergency_runtime = runtime
+                app.state.emergency_coordinator = runtime.coordinator
+                app.state.emergency_store = runtime.store
+                app.state.emergency_projector = runtime.projector
+                app.state.emergency_journal = runtime.journal
+            registered_handlers = getattr(app.state, "outbox_handlers", None)
+            if not isinstance(registered_handlers, dict):
+                registered_handlers = {}
+                app.state.outbox_handlers = registered_handlers
+
+            snapshot_payloads: dict[tuple[str, str], dict[str, Any]] = {}
+            snapshot_payload_limit = 512
+
+            async def emergency_outbox_handler(event: OutboxEvent) -> None:
+                if runtime is None or not runtime.projector.mark_from_outbox_event(
+                    event
+                ):
+                    return
+                key = (event.entity_type, str(event.entity_id))
+                snapshot_payloads.pop(key, None)
+                snapshot_payloads[key] = dict(event.payload)
+                while len(snapshot_payloads) > snapshot_payload_limit:
+                    snapshot_payloads.pop(next(iter(snapshot_payloads)))
+
+            registered_handlers["*"] = emergency_outbox_handler
 
             async def outbox_loop() -> None:
                 owner_id: UUID | None = None
@@ -1197,9 +1243,62 @@ def create_server_app(
                                 handlers = {}
                             poller = OutboxPoller(outbox_repository, owner_id, handlers)
                             await poller.tick()
+                            if runtime is not None:
+                                runtime.coordinator.record_pg_result(True)
+                                if snapshot_payloads:
+                                    entities = [
+                                        SnapshotEntity(
+                                            entity_type=entity_type,
+                                            entity_id=entity_id,
+                                            payload=payload,
+                                        )
+                                        for (
+                                            entity_type,
+                                            entity_id,
+                                        ), payload in snapshot_payloads.items()
+                                    ]
+                                    try:
+                                        await asyncio.to_thread(
+                                            runtime.projector.rebuild,
+                                            entities,
+                                        )
+                                    except Exception as exc:  # noqa: BLE001 - loop stays alive.
+                                        exception_class, reason = classify_exception(
+                                            exc
+                                        )
+                                        logger.warning(
+                                            "emergency_snapshot_rebuild_error "
+                                            "exception_class=%s reason=%s",
+                                            exception_class,
+                                            reason,
+                                        )
+                                    finally:
+                                        snapshot_payloads.clear()
+                                now_iso = datetime.datetime.now(
+                                    datetime.UTC
+                                ).isoformat()
+                                try:
+                                    await asyncio.to_thread(
+                                        runtime.store.update_meta,
+                                        auth_checked_at=now_iso,
+                                        policy_checked_at=now_iso,
+                                        settings_checked_at=now_iso,
+                                        secret_checked_at=now_iso,
+                                        last_sync_at=now_iso,
+                                    )
+                                except Exception as exc:  # noqa: BLE001 - loop stays alive.
+                                    exception_class, reason = classify_exception(exc)
+                                    logger.warning(
+                                        "emergency_freshness_update_error "
+                                        "exception_class=%s reason=%s",
+                                        exception_class,
+                                        reason,
+                                    )
                     except asyncio.CancelledError:
                         raise
                     except (SQLAlchemyError, OSError, TimeoutError) as exc:
+                        if isinstance(exc, SQLAlchemyError) and runtime is not None:
+                            runtime.coordinator.record_pg_result(False)
                         exception_class, reason = classify_exception(exc)
                         logger.warning(
                             "outbox_poll_error exception_class=%s reason=%s",
@@ -1298,6 +1397,17 @@ def create_server_app(
                     with suppress(asyncio.CancelledError):
                         await heartbeat_task
                 app.state.watchdog_emitter = None
+                if emergency_runtime is not None:
+                    with suppress(Exception):
+                        emergency_runtime.store.close()
+                    emergency_runtime = None
+                outbox_handlers_state = getattr(app.state, "outbox_handlers", None)
+                if isinstance(outbox_handlers_state, dict):
+                    outbox_handlers_state.pop("*", None)
+                app.state.emergency_coordinator = None
+                app.state.emergency_store = None
+                app.state.emergency_projector = None
+                app.state.emergency_journal = None
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1355,6 +1465,13 @@ def create_server_app(
                     with suppress(Exception):
                         content_sink.close(timeout=2.0)
         finally:
+            if emergency_runtime is not None:
+                with suppress(Exception):
+                    emergency_runtime.store.close()
+                app.state.emergency_coordinator = None
+                app.state.emergency_store = None
+                app.state.emergency_projector = None
+                app.state.emergency_journal = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
