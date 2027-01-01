@@ -4,11 +4,23 @@ import path from "node:path";
 import test from "node:test";
 import { APACHE_2_0_LICENSE_TEXT } from "../src/themeLicenses.ts";
 import {
+  BUILTIN_THEME_LICENSE_NOTICES,
+  BUILTIN_THEME_PRESETS,
+  TOKYO_NIGHT_ATTRIBUTION,
+} from "../src/appearance.ts";
+import type { BuiltinThemeLicenseNotice } from "../src/appearance.ts";
+import {
   LICENSE_CATEGORY_LABELS,
   LICENSE_CATEGORY_ORDER,
   LICENSE_MANIFEST,
   validateLicenseManifest,
 } from "../src/licenses/manifest.ts";
+import {
+  COLOR_SCHEME_ENTRIES,
+  colorSchemeEntryForNotice,
+} from "../src/licenses/entries/colorSchemes.ts";
+import { BUNDLED_CHARACTER_ENTRIES } from "../src/licenses/entries/bundledCharacters.ts";
+import { UPSTREAM_ENTRIES } from "../src/licenses/entries/upstream.ts";
 import { LICENSE_SOURCE_URL_ALLOWLIST } from "../src/licenses/validation.ts";
 import type {
   LicenseCategory,
@@ -1174,6 +1186,504 @@ function cloneLicenseManifest(): {
   };
 }
 
+// --- Color scheme, bundled character, and upstream coverage helpers --------
+
+function slugifySchemeName(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function normalizeDisplayName(value: string): string {
+  return value.replace(/\s*\(/g, " (").replace(/\s+/g, " ").trim();
+}
+
+function normalizeLicenseText(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+}
+
+function relativeTextRegistration(file: string): string {
+  const relative = path.relative(textsDir, file).split(path.sep).join("/");
+  return `./texts/${relative}?raw`;
+}
+
+function stripTsComments(source: string): string {
+  let result = "";
+  let index = 0;
+  let quote: string | undefined;
+  while (index < source.length) {
+    const ch = source[index];
+    if (quote !== undefined) {
+      result += ch;
+      if (ch === "\\" && index + 1 < source.length) {
+        result += source[index + 1];
+        index += 2;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      index += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      result += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "/") {
+      while (index < source.length && source[index] !== "\n") index += 1;
+      continue;
+    }
+    if (ch === "/" && source[index + 1] === "*") {
+      index += 2;
+      while (
+        index < source.length &&
+        !(source[index] === "*" && source[index + 1] === "/")
+      ) {
+        index += 1;
+      }
+      index += 2;
+      continue;
+    }
+    result += ch;
+    index += 1;
+  }
+  return result;
+}
+
+function colorSchemeCoverageErrors(
+  notices: readonly BuiltinThemeLicenseNotice[],
+  presets: readonly { readonly scheme: string }[],
+  manifest: LicenseManifest,
+  textMap: Readonly<Record<string, string>>,
+): string[] {
+  const errors: string[] = [];
+  const noticeSchemes = new Set(notices.map((notice) => notice.scheme));
+  const presetSchemes = new Set(presets.map((preset) => preset.scheme));
+  for (const scheme of presetSchemes) {
+    if (!noticeSchemes.has(scheme)) {
+      errors.push(
+        `color-scheme: missing license notice for built-in scheme ${scheme}`,
+      );
+    }
+  }
+  for (const notice of notices) {
+    if (!presetSchemes.has(notice.scheme)) {
+      errors.push(
+        `color-scheme: stale license notice for ${notice.scheme} (no built-in presets)`,
+      );
+    }
+  }
+
+  const entries = manifest.entries.filter(
+    (entry) => entry.category === "color-scheme",
+  );
+  const byId = new Map<string, LicenseEntry>();
+  for (const entry of entries) {
+    if (byId.has(entry.id)) {
+      errors.push(`color-scheme: duplicate license entry for ${entry.id}`);
+      continue;
+    }
+    byId.set(entry.id, entry);
+  }
+
+  const expectedIds = new Set<string>();
+  for (const notice of notices) {
+    const slug = slugifySchemeName(notice.scheme);
+    const id = `color-scheme-${slug}`;
+    expectedIds.add(id);
+    const expectedTextId =
+      notice.license === "Apache-2.0" ? "apache-2.0" : `mit-${slug}`;
+    const entry = byId.get(id);
+    if (!entry) {
+      errors.push(
+        `color-scheme: missing license entry for ${notice.scheme} (${id})`,
+      );
+    } else {
+      if (entry.name !== notice.scheme) {
+        errors.push(
+          `color-scheme: name mismatch for ${notice.scheme}: manifest ${entry.name}`,
+        );
+      }
+      if (entry.license !== notice.license) {
+        errors.push(
+          `color-scheme: license mismatch for ${notice.scheme}: manifest ${entry.license}, notice ${notice.license}`,
+        );
+      }
+      if (entry.copyright !== notice.attribution) {
+        errors.push(
+          `color-scheme: copyright mismatch for ${notice.scheme}: manifest ${entry.copyright}, notice ${notice.attribution}`,
+        );
+      }
+      if (entry.sourceUrl !== notice.sourceUrl) {
+        errors.push(
+          `color-scheme: sourceUrl mismatch for ${notice.scheme}: manifest ${entry.sourceUrl ?? "none"}, notice ${notice.sourceUrl}`,
+        );
+      }
+      if (entry.licenseTextId !== expectedTextId) {
+        errors.push(
+          `color-scheme: licenseTextId mismatch for ${notice.scheme}: manifest ${entry.licenseTextId}, expected ${expectedTextId}`,
+        );
+      }
+      if (entry.version.trim().length === 0) {
+        errors.push(`color-scheme: ${id} must declare a version`);
+      }
+    }
+    const text = textMap[expectedTextId];
+    if (typeof text !== "string" || text.trim().length === 0) {
+      errors.push(
+        `color-scheme: missing license text "${expectedTextId}" for ${notice.scheme}`,
+      );
+    } else if (
+      notice.license === "Apache-2.0" &&
+      text !== APACHE_2_0_LICENSE_TEXT
+    ) {
+      errors.push(
+        `color-scheme: license text "${expectedTextId}" for ${notice.scheme} must equal APACHE_2_0_LICENSE_TEXT`,
+      );
+    } else if (notice.license === "MIT" && !text.includes(notice.attribution)) {
+      errors.push(
+        `color-scheme: license text "${expectedTextId}" for ${notice.scheme} must include "${notice.attribution}"`,
+      );
+    }
+  }
+  for (const id of byId.keys()) {
+    if (!expectedIds.has(id)) {
+      errors.push(
+        `color-scheme: stale license entry ${id} (no built-in scheme notice)`,
+      );
+    }
+  }
+  return errors;
+}
+
+interface VendorComponentRecord {
+  readonly name: string;
+  readonly sourceUrl: string;
+  readonly pin: string;
+  readonly license: string;
+}
+
+interface VendorModelRow {
+  readonly id: string;
+  readonly displayName: string;
+  readonly sourceUrl: string;
+  readonly commit: string;
+  readonly license: string;
+  readonly author: string;
+}
+
+interface BundledModelRecord {
+  readonly id: string;
+  readonly displayName?: string;
+  readonly license: string;
+  readonly copyright?: string;
+  readonly sourceUrl?: string;
+  readonly commit?: string;
+  readonly licenseText: string;
+}
+
+interface BundledPackJson {
+  license?: string;
+  creator?: { name?: string; url?: string };
+}
+
+function readVendorManifest(): string {
+  return fs.readFileSync(
+    path.join(repoRoot, "vendor", "ASSET_MANIFEST.md"),
+    "utf8",
+  );
+}
+
+function stripBackticks(value: string): string {
+  return value.replace(/`/g, "").trim();
+}
+
+function firstHttpsUrl(value: string): string {
+  const match = /https:\/\/[^\s)`]+/.exec(value);
+  assert.ok(match, `expected an https URL in "${value}"`);
+  return match[0].replace(/[.,;]+$/, "");
+}
+
+function vendorTableRows(
+  source: string,
+  startMarker: string,
+  endMarker: string,
+): string[][] {
+  const start = source.indexOf(startMarker);
+  assert.ok(start >= 0, `vendor/ASSET_MANIFEST.md is missing ${startMarker}`);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert.ok(end > start, `vendor/ASSET_MANIFEST.md is missing ${endMarker}`);
+  const rows: string[][] = [];
+  for (const line of source
+    .slice(start + startMarker.length, end)
+    .split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|")) continue;
+    const cells = trimmed
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
+    if (cells.length === 0) continue;
+    if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) continue;
+    if (cells[0] === "구성 요소" || cells[0] === "모델 ID") continue;
+    rows.push(cells);
+  }
+  return rows;
+}
+
+function parseVendorUpstreamComponents(): VendorComponentRecord[] {
+  return vendorTableRows(readVendorManifest(), "## 1.", "## 2.").map(
+    (cells) => ({
+      name: stripBackticks(cells[0]),
+      sourceUrl: firstHttpsUrl(cells[1]),
+      pin: stripBackticks(/`([^`]+)`/.exec(cells[2])?.[1] ?? cells[2]),
+      license: stripBackticks(cells[3]),
+    }),
+  );
+}
+
+function parseVendorModels(): VendorModelRow[] {
+  return vendorTableRows(
+    readVendorManifest(),
+    "## 3.",
+    "### 포함 및 준수 조건",
+  ).map((cells) => {
+    const licenseCell = cells[6];
+    const license = /[A-Z]{2}-[A-Z-]+-\d+\.\d+/.exec(licenseCell)?.[0];
+    assert.ok(license, `expected a license id in "${licenseCell}"`);
+    const author = /Copyright\s+`([^`]+)`/.exec(licenseCell)?.[1];
+    assert.ok(author, `expected an author in "${licenseCell}"`);
+    return {
+      id: stripBackticks(cells[0]),
+      displayName: cells[1].trim(),
+      sourceUrl: firstHttpsUrl(cells[2]),
+      commit: stripBackticks(cells[3]),
+      license,
+      author,
+    };
+  });
+}
+
+function readBundledModels(): BundledModelRecord[] {
+  const modelsRoot = path.join(webRoot, "public", "models");
+  const vendorRows = parseVendorModels();
+  const vendorById = new Map(vendorRows.map((row) => [row.id, row]));
+  const dirs = fs
+    .readdirSync(modelsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  return dirs.map((id) => {
+    const modelDir = path.join(modelsRoot, id);
+    const pack = readJson<BundledPackJson>(path.join(modelDir, "pack.json"));
+    const vendor = vendorById.get(id);
+    const author = vendor?.author ?? pack.creator?.name;
+    return {
+      id,
+      displayName: vendor?.displayName,
+      license: pack.license ?? "",
+      copyright: author ? `Copyright ${author}` : undefined,
+      sourceUrl: vendor?.sourceUrl ?? pack.creator?.url,
+      commit: vendor?.commit,
+      licenseText: fs.readFileSync(path.join(modelDir, "LICENSE.md"), "utf8"),
+    };
+  });
+}
+
+function bundledCharacterCoverageErrors(
+  models: readonly BundledModelRecord[],
+  manifest: LicenseManifest,
+  textMap: Readonly<Record<string, string>>,
+): string[] {
+  const errors: string[] = [];
+  const entries = manifest.entries.filter(
+    (entry) => entry.category === "bundled-character",
+  );
+  const byId = new Map<string, LicenseEntry>();
+  for (const entry of entries) {
+    if (byId.has(entry.id)) {
+      errors.push(`bundled-character: duplicate license entry for ${entry.id}`);
+      continue;
+    }
+    byId.set(entry.id, entry);
+  }
+  const expectedIds = new Set<string>();
+  for (const model of models) {
+    const id = `character-${model.id}`;
+    expectedIds.add(id);
+    const textId = `model-${model.id}`;
+    const entry = byId.get(id);
+    if (!entry) {
+      errors.push(
+        `bundled-character: missing license entry for ${model.id} (${id})`,
+      );
+    } else {
+      if (entry.name.trim().length === 0) {
+        errors.push(`bundled-character: ${id} must declare a name`);
+      } else if (
+        model.displayName !== undefined &&
+        normalizeDisplayName(entry.name) !==
+          normalizeDisplayName(model.displayName)
+      ) {
+        errors.push(
+          `bundled-character: name mismatch for ${model.id}: manifest ${entry.name}, vendor ${model.displayName}`,
+        );
+      }
+      if (entry.license !== model.license) {
+        errors.push(
+          `bundled-character: license mismatch for ${model.id}: manifest ${entry.license}, pack.json ${model.license}`,
+        );
+      }
+      if (
+        model.copyright !== undefined &&
+        entry.copyright !== model.copyright
+      ) {
+        errors.push(
+          `bundled-character: copyright mismatch for ${model.id}: manifest ${entry.copyright}, expected ${model.copyright}`,
+        );
+      }
+      if (
+        model.sourceUrl !== undefined &&
+        entry.sourceUrl !== model.sourceUrl
+      ) {
+        errors.push(
+          `bundled-character: sourceUrl mismatch for ${model.id}: manifest ${entry.sourceUrl ?? "none"}, expected ${model.sourceUrl}`,
+        );
+      }
+      if (entry.licenseTextId !== textId) {
+        errors.push(
+          `bundled-character: licenseTextId mismatch for ${model.id}: manifest ${entry.licenseTextId}, expected ${textId}`,
+        );
+      }
+      if (entry.version.trim().length === 0) {
+        errors.push(`bundled-character: ${id} must declare a version`);
+      }
+      if (
+        typeof entry.notes !== "string" ||
+        !entry.notes.includes(`모델 ID: ${model.id}`)
+      ) {
+        errors.push(
+          `bundled-character: ${id} notes must contain "모델 ID: ${model.id}"`,
+        );
+      }
+      if (model.commit !== undefined) {
+        const shortCommit = model.commit.slice(0, 7);
+        if (!`${entry.version}\n${entry.notes ?? ""}`.includes(shortCommit)) {
+          errors.push(
+            `bundled-character: ${id} must record pinned commit ${shortCommit}`,
+          );
+        }
+      }
+    }
+    const text = textMap[textId];
+    if (typeof text !== "string" || text.trim().length === 0) {
+      errors.push(
+        `bundled-character: missing license text "${textId}" for ${model.id}`,
+      );
+    } else if (text !== model.licenseText) {
+      errors.push(
+        `bundled-character: license text "${textId}" for ${model.id} must equal public/models/${model.id}/LICENSE.md`,
+      );
+    }
+  }
+  for (const id of byId.keys()) {
+    if (!expectedIds.has(id)) {
+      errors.push(
+        `bundled-character: stale license entry ${id} (no matching public/models pack)`,
+      );
+    }
+  }
+  return errors;
+}
+
+function upstreamCoverageErrors(
+  components: readonly VendorComponentRecord[],
+  manifest: LicenseManifest,
+  textMap: Readonly<Record<string, string>>,
+): string[] {
+  const errors: string[] = [];
+  const entries = manifest.entries.filter(
+    (entry) => entry.category === "upstream",
+  );
+  const byId = new Map<string, LicenseEntry>();
+  const seenNames = new Set<string>();
+  for (const entry of entries) {
+    if (byId.has(entry.id)) {
+      errors.push(`upstream: duplicate license entry for ${entry.id}`);
+      continue;
+    }
+    byId.set(entry.id, entry);
+    if (seenNames.has(entry.name)) {
+      errors.push(`upstream: duplicate license entry name for ${entry.name}`);
+    }
+    seenNames.add(entry.name);
+  }
+  const expectedIds = new Set<string>();
+  for (const component of components) {
+    const slug = component.name.replace(/^vendor\//, "");
+    const id = `upstream-${slug}`;
+    expectedIds.add(id);
+    const entry = byId.get(id);
+    if (!entry) {
+      errors.push(
+        `upstream: missing license entry for ${component.name} (${id})`,
+      );
+    } else {
+      if (entry.name !== component.name) {
+        errors.push(
+          `upstream: name mismatch for ${id}: manifest ${entry.name}, expected ${component.name}`,
+        );
+      }
+      if (entry.license !== component.license) {
+        errors.push(
+          `upstream: license mismatch for ${component.name}: manifest ${entry.license}, expected ${component.license}`,
+        );
+      }
+      if (entry.sourceUrl !== component.sourceUrl) {
+        errors.push(
+          `upstream: sourceUrl mismatch for ${component.name}: manifest ${entry.sourceUrl ?? "none"}, expected ${component.sourceUrl}`,
+        );
+      }
+      if (entry.licenseTextId !== "agpl-3.0") {
+        errors.push(
+          `upstream: licenseTextId mismatch for ${component.name}: manifest ${entry.licenseTextId}, expected agpl-3.0`,
+        );
+      }
+      if (entry.version.trim().length === 0) {
+        errors.push(`upstream: ${id} must declare a version`);
+      }
+      const shortPin =
+        component.pin.length > 7 ? component.pin.slice(0, 7) : component.pin;
+      if (!`${entry.version}\n${entry.notes ?? ""}`.includes(shortPin)) {
+        errors.push(`upstream: ${id} must record pinned ${shortPin}`);
+      }
+    }
+    const text = textMap["agpl-3.0"];
+    if (typeof text !== "string" || text.trim().length === 0) {
+      errors.push(
+        `upstream: missing license text "agpl-3.0" for ${component.name}`,
+      );
+    }
+  }
+  for (const id of byId.keys()) {
+    if (!expectedIds.has(id)) {
+      errors.push(
+        `upstream: stale license entry ${id} (no matching ASSET_MANIFEST component)`,
+      );
+    }
+  }
+  return errors;
+}
+
 const texts = readLicenseTexts();
 
 const webPackageJson = readJson<PackageJson>(
@@ -1347,7 +1857,8 @@ test("local license texts are registered, non-empty, and unmodified", () => {
     "mit-react-dom",
     "mit-scheduler",
   ];
-  const baseIdsOnDisk = walkTextFiles(textsDir)
+  const allTextFiles = walkTextFiles(textsDir);
+  const baseIdsOnDisk = allTextFiles
     .filter((file) => path.dirname(file) === textsDir)
     .map((file) => path.basename(file, ".txt"))
     .sort();
@@ -1366,6 +1877,29 @@ test("local license texts are registered, non-empty, and unmodified", () => {
     LICENSE_MANIFEST.entries.map((entry) => entry.licenseTextId),
   );
 
+  // Every .txt file under texts/ (top-level, schemes/, models/, server/) must
+  // be registered by its relative posix path in texts.ts or serverTexts.ts and
+  // referenced by a manifest entry.
+  const fileById = new Map<string, string>();
+  for (const file of allTextFiles) {
+    const id = path.basename(file, ".txt");
+    assert.equal(
+      fileById.has(id),
+      false,
+      `duplicate license text id "${id}" in ${path.relative(repoRoot, file)}`,
+    );
+    fileById.set(id, file);
+    const registration = relativeTextRegistration(file);
+    assert.ok(
+      registrationSources.includes(registration),
+      `license text ${id} is not registered via ${registration} in texts.ts or serverTexts.ts`,
+    );
+    assert.ok(
+      manifestTextIds.has(id),
+      `orphan license text file ${path.relative(repoRoot, file)}`,
+    );
+  }
+
   for (const id of baseTextIds) {
     assert.ok(texts[id] !== undefined, `base license text ${id} must exist`);
     assert.ok(texts[id].trim().length > 0, `${id} must not be empty`);
@@ -1378,47 +1912,27 @@ test("local license texts are registered, non-empty, and unmodified", () => {
 
   for (const entry of LICENSE_MANIFEST.entries) {
     const id = entry.licenseTextId;
-    const serverFile = path.join(textsDir, "server", `${id}.txt`);
-    const baseFile = path.join(textsDir, `${id}.txt`);
-    const file = fs.existsSync(serverFile) ? serverFile : baseFile;
+    const file = fileById.get(id);
     assert.ok(
-      fs.existsSync(file),
+      file !== undefined,
       `${entry.id} references missing license text ${id}`,
     );
     assert.ok(texts[id] !== undefined, `license text ${id} must be loaded`);
     assert.ok(texts[id].trim().length > 0, `${id} must not be empty`);
-    if (file === serverFile) {
-      assert.ok(
-        serverTextsSource.includes(`./texts/server/${id}.txt?raw`) ||
-          textsSource.includes(`./texts/server/${id}.txt?raw`),
-        `serverTexts.ts must register ${id}`,
-      );
-    } else {
-      assert.ok(
-        textsSource.includes(`./texts/${id}.txt?raw`),
-        `texts.ts must register ${id}`,
-      );
-    }
+    assert.ok(
+      registrationSources.includes(relativeTextRegistration(file)),
+      `license text ${id} is not registered by texts.ts or serverTexts.ts`,
+    );
     assert.ok(!/<script|<\/script|<!doctype html|<html/i.test(texts[id]));
   }
 
-  for (const file of walkTextFiles(textsDir)) {
-    const id = path.basename(file, ".txt");
-    assert.ok(
-      manifestTextIds.has(id),
-      `orphan license text file ${path.relative(repoRoot, file)}`,
-    );
-    const expectedRegistration =
-      path.dirname(file) === textsDir
-        ? `./texts/${id}.txt?raw`
-        : `./texts/server/${id}.txt?raw`;
-    assert.ok(
-      registrationSources.includes(expectedRegistration),
-      `license text ${id} is not registered by texts.ts or serverTexts.ts`,
-    );
-  }
-
   assert.equal(texts["apache-2.0"], APACHE_2_0_LICENSE_TEXT);
+  assert.equal(
+    texts["mit-generic"],
+    undefined,
+    "scheme MIT notices must not share a generic MIT text",
+  );
+  assert.equal(fs.existsSync(path.join(textsDir, "mit-generic.txt")), false);
 
   const verbatimSources: Readonly<Record<string, string>> = {
     "agpl-3.0": path.join(repoRoot, "LICENSE"),
@@ -1437,6 +1951,92 @@ test("local license texts are registered, non-empty, and unmodified", () => {
       ),
       `${id}.txt must be a verbatim copy of ${sourcePath}`,
     );
+  }
+
+  // Bundled character license texts are byte-identical copies of each pack's
+  // LICENSE.md.
+  const modelLicenseSources: Readonly<Record<string, string>> = {
+    "model-hanaka-haru": path.join(
+      webRoot,
+      "public",
+      "models",
+      "hanaka-haru",
+      "LICENSE.md",
+    ),
+    "model-iruka": path.join(
+      webRoot,
+      "public",
+      "models",
+      "iruka",
+      "LICENSE.md",
+    ),
+    "model-baek-sundeok": path.join(
+      webRoot,
+      "public",
+      "models",
+      "baek-sundeok",
+      "LICENSE.md",
+    ),
+  };
+  for (const [id, sourcePath] of Object.entries(modelLicenseSources)) {
+    assert.ok(fs.existsSync(sourcePath), `missing model license ${sourcePath}`);
+    assert.ok(
+      fs
+        .readFileSync(path.join(textsDir, "models", `${id}.txt`))
+        .equals(fs.readFileSync(sourcePath)),
+      `${id}.txt must be a byte-identical copy of ${sourcePath}`,
+    );
+  }
+
+  // The vendored langcore LICENSE matches the project AGPL text after newline
+  // and trailing-whitespace normalization.
+  const vendorLicensePath = path.join(
+    repoRoot,
+    "vendor",
+    "langcore-live2d-studio",
+    "LICENSE",
+  );
+  assert.ok(
+    fs.existsSync(vendorLicensePath),
+    "vendor/langcore-live2d-studio/LICENSE must exist",
+  );
+  assert.equal(
+    normalizeLicenseText(fs.readFileSync(vendorLicensePath, "utf8")),
+    normalizeLicenseText(texts["agpl-3.0"]),
+    "vendor/langcore-live2d-studio/LICENSE must match agpl-3.0.txt after normalization",
+  );
+
+  // Each MIT scheme notice carries its own copyright line.
+  const schemeTextCopyrights: Readonly<Record<string, string>> = {
+    "mit-day-of-seoul": "Copyright (c) Cultr.Camp",
+    "mit-catppuccin": "Copyright (c) 2021 Catppuccin",
+    "mit-rose-pine": "Copyright (c) 2023 Rosé Pine",
+    "mit-flexoki": "Copyright (c) 2023 Steph Ango",
+    "mit-kanagawa": "Copyright (c) 2021 Tommaso Laurenzi",
+  };
+  for (const [id, copyright] of Object.entries(schemeTextCopyrights)) {
+    const text = texts[id];
+    assert.ok(text !== undefined, `scheme license text ${id} must exist`);
+    assert.ok(text.trim().length > 0, `${id} must not be empty`);
+    assert.ok(
+      text.startsWith("MIT License"),
+      `${id} must start with the MIT License title`,
+    );
+    assert.ok(
+      text.includes(copyright),
+      `${id} must include "${copyright}"`,
+    );
+    assert.ok(
+      text.includes("Permission is hereby granted, free of charge"),
+      `${id} must contain the MIT permission text`,
+    );
+    const file = fileById.get(id);
+    assert.ok(file, `missing file for ${id}`);
+    assert.ok(
+      textsSource.includes(relativeTextRegistration(file)),
+      `texts.ts must register ${id}`,
+    );
+    assert.ok(!/<script|<\/script|<!doctype html|<html/i.test(text));
   }
 
   const bananaLicense = path.join(
@@ -1474,16 +2074,57 @@ test("manifest covers the full production dependency closure", () => {
   const runtimeEntries = LICENSE_MANIFEST.entries.filter(
     (entry) => entry.category === "web-runtime",
   );
-  const runtimeByName = new Map(
-    runtimeEntries.map((entry) => [entry.name, entry]),
-  );
   assert.deepEqual(
-    [...runtimeByName.keys()].sort(),
-    [...combinedClosure.keys()].sort(),
+    runtimeEntries.map((entry) => entry.name).sort(),
+    [
+      "@mediapipe/tasks-vision",
+      "commander",
+      "katex",
+      "pinyin-pro",
+      "react",
+      "react-dom",
+      "scheduler",
+    ],
+  );
+  assert.equal(runtimeEntries.length, 7);
+  assert.equal(
+    runtimeEntries.some((entry) => entry.name === "banana-live2d-player"),
+    false,
+    "banana-live2d-player is an upstream component, not a web-runtime entry",
+  );
+
+  const upstreamEntries = LICENSE_MANIFEST.entries.filter(
+    (entry) => entry.category === "upstream",
+  );
+  const coverageEntries = [...runtimeEntries, ...upstreamEntries];
+  const entryByName = new Map<string, LicenseEntry>();
+  for (const entry of coverageEntries) {
+    assert.equal(
+      entryByName.has(entry.name),
+      false,
+      `duplicate manifest entry name ${entry.name}`,
+    );
+    entryByName.set(entry.name, entry);
+  }
+  assert.deepEqual(
+    [...entryByName.keys()].sort(),
+    [...combinedClosure.keys(), "vendor/langcore-live2d-studio"].sort(),
+  );
+  assert.equal(
+    entryByName.get("banana-live2d-player")?.id,
+    "upstream-banana-live2d-player",
+  );
+  assert.equal(entryByName.get("banana-live2d-player")?.category, "upstream");
+  assert.equal(
+    LICENSE_MANIFEST.entries.filter(
+      (entry) => entry.name === "banana-live2d-player",
+    ).length,
+    1,
+    "banana-live2d-player must appear exactly once in the manifest",
   );
 
   for (const [name, locked] of combinedClosure) {
-    const entry = runtimeByName.get(name);
+    const entry = entryByName.get(name);
     assert.ok(entry, `missing manifest entry for ${name}`);
     assert.equal(entry.version, locked.version, `${name} version must match lockfile`);
     assert.equal(entry.license, locked.license, `${name} license must match lockfile`);
@@ -1797,7 +2438,35 @@ test("manifest exclusions cover JS dev, Python dev, platform, and other entries"
     "excluded-custom-color-schemes",
     "excluded-test-assets",
     "excluded-user-character-packs",
+    "excluded-vendor-langcore-characters",
+    "excluded-vendor-langcore-mediapipe",
+    "excluded-vendor-langcore-models",
   ]);
+
+  const otherById = new Map(
+    LICENSE_MANIFEST.excluded.map((exclusion) => [exclusion.id, exclusion]),
+  );
+  const testAssetsExclusion = otherById.get("excluded-test-assets");
+  assert.ok(testAssetsExclusion);
+  assert.ok(
+    testAssetsExclusion.reason.includes(
+      "packages/live2d-adapter/fixtures/synthetic/",
+    ),
+    "excluded-test-assets reason must mention packages/live2d-adapter/fixtures/synthetic/",
+  );
+  for (const [id, pathFragment] of [
+    ["excluded-vendor-langcore-models", "public/model"],
+    ["excluded-vendor-langcore-characters", "public/characters"],
+    ["excluded-vendor-langcore-mediapipe", "public/mediapipe"],
+  ] as const) {
+    const exclusion = otherById.get(id);
+    assert.ok(exclusion, `${id} exclusion must exist`);
+    assert.ok(
+      exclusion.name.includes(pathFragment),
+      `${id} name must mention ${pathFragment}`,
+    );
+    assert.ok(exclusion.reason.trim().length > 0);
+  }
 
   const excludedNames = new Set(
     LICENSE_MANIFEST.excluded.map((exclusion) => exclusion.name),
@@ -1951,6 +2620,21 @@ test("validation allows email addresses in copyright and SPDX expressions", () =
 });
 
 test("validation enforces the sourceUrl policy", () => {
+  assert.deepEqual(
+    [...LICENSE_SOURCE_URL_ALLOWLIST].sort(),
+    [
+      "catppuccin.com",
+      "cultr.camp",
+      "github.com",
+      "rosepinetheme.com",
+      "stephango.com",
+    ],
+  );
+  assert.equal(
+    new Set(LICENSE_SOURCE_URL_ALLOWLIST).size,
+    LICENSE_SOURCE_URL_ALLOWLIST.length,
+  );
+
   assertInvalid((manifest) => {
     manifest.entries[0].sourceUrl = "https://github.com/example/pda";
   }, /omit sourceUrl/);
@@ -1985,6 +2669,21 @@ test("validation enforces the sourceUrl policy", () => {
   assertInvalid((manifest) => {
     manifest.entries[1].sourceUrl = "https://github.com/react/<script>";
   }, /HTML/);
+
+  assertInvalid((manifest) => {
+    manifest.entries[1].sourceUrl = "https://www.stephango.com/flexoki";
+  }, /allowlist/);
+
+  for (const allowedUrl of [
+    "https://catppuccin.com/palette/",
+    "https://cultr.camp/day_of_seoul/",
+    "https://rosepinetheme.com/palette/",
+    "https://stephango.com/flexoki",
+  ]) {
+    assertValid((manifest) => {
+      manifest.entries[1].sourceUrl = allowedUrl;
+    });
+  }
 
   assertValid((manifest) => {
     delete manifest.entries[1].sourceUrl;
@@ -2057,4 +2756,593 @@ test("validateLicenseManifest never throws on malformed input", () => {
   );
   assert.equal(missingTexts.ok, false);
   assert.ok(missingTexts.errors.length > 0);
+});
+
+test("color-scheme entries match BUILTIN_THEME_LICENSE_NOTICES 1:1", () => {
+  assert.deepEqual(
+    COLOR_SCHEME_ENTRIES.map((entry) => entry.id),
+    [
+      "color-scheme-day-of-seoul",
+      "color-scheme-catppuccin",
+      "color-scheme-rose-pine",
+      "color-scheme-flexoki",
+      "color-scheme-tokyo-night",
+      "color-scheme-kanagawa",
+    ],
+  );
+  assert.deepEqual(
+    COLOR_SCHEME_ENTRIES.map((entry) => entry.name),
+    [
+      "Day of Seoul",
+      "Catppuccin",
+      "Rosé Pine",
+      "Flexoki",
+      "Tokyo Night",
+      "Kanagawa",
+    ],
+  );
+  assert.equal(COLOR_SCHEME_ENTRIES.length, BUILTIN_THEME_LICENSE_NOTICES.length);
+  assert.equal(COLOR_SCHEME_ENTRIES.length, 6);
+  assert.equal(
+    BUILTIN_THEME_LICENSE_NOTICES.some((notice) => notice.scheme === "Affection"),
+    false,
+  );
+  assert.equal(
+    COLOR_SCHEME_ENTRIES.some(
+      (entry) => entry.id.includes("affection") || entry.name === "Affection",
+    ),
+    false,
+  );
+
+  for (let index = 0; index < BUILTIN_THEME_LICENSE_NOTICES.length; index += 1) {
+    const notice = BUILTIN_THEME_LICENSE_NOTICES[index];
+    const entry = COLOR_SCHEME_ENTRIES[index];
+    const slug = slugifySchemeName(notice.scheme);
+    assert.equal(entry.category, "color-scheme");
+    assert.equal(entry.id, `color-scheme-${slug}`);
+    assert.equal(entry.name, notice.scheme);
+    assert.equal(entry.license, notice.license);
+    assert.equal(entry.copyright, notice.attribution);
+    assert.equal(entry.sourceUrl, notice.sourceUrl);
+    assert.ok(entry.version.trim().length > 0);
+    assert.deepEqual(
+      colorSchemeEntryForNotice(notice, BUILTIN_THEME_PRESETS),
+      entry,
+      `${notice.scheme} entry must be derived from its notice`,
+    );
+    if (notice.license === "Apache-2.0") {
+      assert.equal(entry.licenseTextId, "apache-2.0");
+      assert.equal(texts[entry.licenseTextId], APACHE_2_0_LICENSE_TEXT);
+    } else {
+      assert.equal(entry.license, "MIT");
+      assert.equal(entry.licenseTextId, `mit-${slug}`);
+      assert.ok(texts[entry.licenseTextId]?.includes(notice.attribution));
+    }
+  }
+
+  const dayOfSeoul = COLOR_SCHEME_ENTRIES[0];
+  assert.equal(dayOfSeoul.id, "color-scheme-day-of-seoul");
+  assert.equal(dayOfSeoul.name, "Day of Seoul");
+  assert.equal(dayOfSeoul.license, "MIT");
+  assert.equal(dayOfSeoul.copyright, "Copyright (c) Cultr.Camp");
+  assert.equal(dayOfSeoul.sourceUrl, "https://cultr.camp/day_of_seoul/");
+  assert.equal(dayOfSeoul.licenseTextId, "mit-day-of-seoul");
+
+  const tokyoNight = COLOR_SCHEME_ENTRIES.find(
+    (entry) => entry.id === "color-scheme-tokyo-night",
+  );
+  assert.ok(tokyoNight);
+  assert.equal(tokyoNight.name, "Tokyo Night");
+  assert.equal(tokyoNight.license, "Apache-2.0");
+  assert.equal(tokyoNight.licenseTextId, "apache-2.0");
+  assert.equal(tokyoNight.copyright, TOKYO_NIGHT_ATTRIBUTION);
+  assert.equal(texts[tokyoNight.licenseTextId], APACHE_2_0_LICENSE_TEXT);
+
+  const manifestSchemes = LICENSE_MANIFEST.entries.filter(
+    (entry) => entry.category === "color-scheme",
+  );
+  assert.equal(manifestSchemes.length, 6);
+  assert.deepEqual(manifestSchemes, [...COLOR_SCHEME_ENTRIES]);
+
+  const source = stripTsComments(
+    fs.readFileSync(path.join(licenseDir, "entries", "colorSchemes.ts"), "utf8"),
+  );
+  assert.ok(source.includes("BUILTIN_THEME_LICENSE_NOTICES"));
+  assert.equal(
+    /https?:\/\//.test(source),
+    false,
+    "colorSchemes.ts must not hardcode source URLs",
+  );
+  for (const scheme of [
+    "Day of Seoul",
+    "Catppuccin",
+    "Rosé Pine",
+    "Flexoki",
+    "Tokyo Night",
+    "Kanagawa",
+  ]) {
+    assert.equal(
+      source.includes(scheme),
+      false,
+      `colorSchemes.ts must not hardcode scheme name ${scheme}`,
+    );
+  }
+
+  assert.deepEqual(
+    colorSchemeCoverageErrors(
+      BUILTIN_THEME_LICENSE_NOTICES,
+      BUILTIN_THEME_PRESETS,
+      LICENSE_MANIFEST,
+      texts,
+    ),
+    [],
+  );
+});
+
+test("color-scheme coverage helper detects new schemes without notices and stale entries", () => {
+  assert.deepEqual(
+    colorSchemeCoverageErrors(
+      BUILTIN_THEME_LICENSE_NOTICES,
+      BUILTIN_THEME_PRESETS,
+      LICENSE_MANIFEST,
+      texts,
+    ),
+    [],
+  );
+
+  // A new built-in scheme added without a license notice fails coverage.
+  const extendedPresets = [...BUILTIN_THEME_PRESETS, { scheme: "Solarized" }];
+  const missingNoticeErrors = colorSchemeCoverageErrors(
+    BUILTIN_THEME_LICENSE_NOTICES,
+    extendedPresets,
+    LICENSE_MANIFEST,
+    texts,
+  );
+  assert.ok(
+    missingNoticeErrors.some((error) =>
+      error.includes("missing license notice for built-in scheme Solarized"),
+    ),
+    missingNoticeErrors.join(" | "),
+  );
+
+  // A new notice without a manifest entry fails coverage.
+  const solarizedNotice: BuiltinThemeLicenseNotice = {
+    scheme: "Solarized",
+    sourceUrl: "https://stephango.com/solarized",
+    license: "MIT",
+    attribution: "Copyright (c) Ethan Schoonover",
+    notice:
+      "Palette source: https://stephango.com/solarized · MIT License · Copyright (c) Ethan Schoonover",
+    source: {
+      scheme: "Solarized",
+      reference: "altercation/solarized",
+      license: "MIT",
+      attribution: "Copyright (c) Ethan Schoonover",
+    },
+  };
+  const extendedTexts = {
+    ...texts,
+    "mit-solarized":
+      "MIT License\n\nCopyright (c) Ethan Schoonover\n\nPermission is hereby granted, free of charge\n",
+  };
+  const missingEntryErrors = colorSchemeCoverageErrors(
+    [...BUILTIN_THEME_LICENSE_NOTICES, solarizedNotice],
+    extendedPresets,
+    LICENSE_MANIFEST,
+    extendedTexts,
+  );
+  assert.ok(
+    missingEntryErrors.some((error) =>
+      error.includes(
+        "missing license entry for Solarized (color-scheme-solarized)",
+      ),
+    ),
+    missingEntryErrors.join(" | "),
+  );
+
+  // Missing license text fails coverage.
+  const missingTextMap = { ...texts };
+  delete missingTextMap["mit-catppuccin"];
+  const missingTextErrors = colorSchemeCoverageErrors(
+    BUILTIN_THEME_LICENSE_NOTICES,
+    BUILTIN_THEME_PRESETS,
+    LICENSE_MANIFEST,
+    missingTextMap,
+  );
+  assert.ok(
+    missingTextErrors.some((error) =>
+      error.includes('missing license text "mit-catppuccin" for Catppuccin'),
+    ),
+    missingTextErrors.join(" | "),
+  );
+
+  // Stale manifest entry fails coverage.
+  const staleManifest = cloneLicenseManifest();
+  staleManifest.entries.push({
+    id: "color-scheme-stale",
+    category: "color-scheme",
+    name: "Stale Scheme",
+    version: "1.0.0",
+    license: "MIT",
+    copyright: "Copyright (c) Stale",
+    licenseTextId: "mit-stale",
+    sourceUrl: "https://stephango.com/stale",
+  });
+  const staleErrors = colorSchemeCoverageErrors(
+    BUILTIN_THEME_LICENSE_NOTICES,
+    BUILTIN_THEME_PRESETS,
+    staleManifest,
+    { ...texts, "mit-stale": "MIT License\n\nCopyright (c) Stale\n" },
+  );
+  assert.ok(
+    staleErrors.some((error) =>
+      error.includes("stale license entry color-scheme-stale"),
+    ),
+    staleErrors.join(" | "),
+  );
+
+  // Field mismatches fail coverage.
+  const mismatchedManifest = cloneLicenseManifest();
+  const dayEntry = mismatchedManifest.entries.find(
+    (entry) => entry.id === "color-scheme-day-of-seoul",
+  );
+  assert.ok(dayEntry);
+  dayEntry.sourceUrl = "https://github.com/CultrCamp/day_of_seoul";
+  const mismatchErrors = colorSchemeCoverageErrors(
+    BUILTIN_THEME_LICENSE_NOTICES,
+    BUILTIN_THEME_PRESETS,
+    mismatchedManifest,
+    texts,
+  );
+  assert.ok(
+    mismatchErrors.some((error) =>
+      error.includes("sourceUrl mismatch for Day of Seoul"),
+    ),
+    mismatchErrors.join(" | "),
+  );
+});
+
+test("bundled-character entries match public/models pack.json and LICENSE.md 1:1", () => {
+  const vendorModels = parseVendorModels();
+  assert.deepEqual(
+    vendorModels.map((row) => row.id).sort(),
+    ["baek-sundeok", "hanaka-haru", "iruka"],
+  );
+
+  const models = readBundledModels();
+  assert.deepEqual(
+    models.map((model) => model.id),
+    ["baek-sundeok", "hanaka-haru", "iruka"],
+  );
+  assert.equal(models.length, 3);
+
+  assert.deepEqual(
+    BUNDLED_CHARACTER_ENTRIES.map((entry) => entry.id),
+    ["character-hanaka-haru", "character-iruka", "character-baek-sundeok"],
+  );
+  assert.deepEqual(
+    BUNDLED_CHARACTER_ENTRIES.map((entry) => entry.name),
+    ["하나카 하루 (Hanaka Haru)", "iRUKA (이루카)", "백순덕"],
+  );
+
+  const manifestBundled = LICENSE_MANIFEST.entries.filter(
+    (entry) => entry.category === "bundled-character",
+  );
+  assert.equal(manifestBundled.length, 3);
+  assert.deepEqual(manifestBundled, [...BUNDLED_CHARACTER_ENTRIES]);
+
+  const modelsRoot = path.join(webRoot, "public", "models");
+  for (const entry of BUNDLED_CHARACTER_ENTRIES) {
+    const modelId = entry.id.replace(/^character-/, "");
+    const model = models.find((candidate) => candidate.id === modelId);
+    assert.ok(model, `missing public/models pack for ${entry.id}`);
+    const vendor = vendorModels.find((row) => row.id === modelId);
+    assert.ok(vendor, `missing vendor/ASSET_MANIFEST.md §3 row for ${modelId}`);
+    const pack = readJson<BundledPackJson>(
+      path.join(modelsRoot, modelId, "pack.json"),
+    );
+
+    assert.equal(entry.category, "bundled-character");
+    assert.equal(entry.license, "CC-BY-NC-ND-4.0");
+    assert.equal(entry.license, pack.license);
+    assert.equal(entry.license, vendor.license);
+    assert.equal(entry.copyright, "Copyright fregmented");
+    assert.equal(entry.copyright, `Copyright ${vendor.author}`);
+    assert.equal(entry.sourceUrl, vendor.sourceUrl);
+    assert.equal(
+      normalizeDisplayName(entry.name),
+      normalizeDisplayName(vendor.displayName),
+    );
+    assert.equal(entry.licenseTextId, `model-${modelId}`);
+    assert.ok(entry.version.trim().length > 0);
+    assert.ok(
+      entry.notes?.includes(`모델 ID: ${modelId}`),
+      `${entry.id} notes must contain 모델 ID: ${modelId}`,
+    );
+    const shortCommit = vendor.commit.slice(0, 7);
+    assert.ok(
+      `${entry.version}\n${entry.notes ?? ""}`.includes(shortCommit),
+      `${entry.id} must record pinned commit ${shortCommit}`,
+    );
+
+    const licenseBytes = fs.readFileSync(
+      path.join(modelsRoot, modelId, "LICENSE.md"),
+    );
+    const textBytes = fs.readFileSync(
+      path.join(textsDir, "models", `model-${modelId}.txt`),
+    );
+    assert.ok(
+      textBytes.equals(licenseBytes),
+      `model-${modelId}.txt must be byte-identical to public/models/${modelId}/LICENSE.md`,
+    );
+    assert.equal(texts[entry.licenseTextId], licenseBytes.toString("utf8"));
+    assert.ok(
+      licenseBytes.toString("utf8").includes("CC BY-NC-ND 4.0"),
+      `public/models/${modelId}/LICENSE.md must state CC BY-NC-ND 4.0`,
+    );
+  }
+
+  assert.deepEqual(
+    bundledCharacterCoverageErrors(models, LICENSE_MANIFEST, texts),
+    [],
+  );
+});
+
+test("bundled-character coverage helper detects new packs without entries and stale entries", () => {
+  const models = readBundledModels();
+  assert.deepEqual(
+    bundledCharacterCoverageErrors(models, LICENSE_MANIFEST, texts),
+    [],
+  );
+
+  // A new bundled character pack without a manifest entry fails coverage.
+  const newModel: BundledModelRecord = {
+    id: "new-character",
+    displayName: "New Character",
+    license: "CC-BY-NC-ND-4.0",
+    copyright: "Copyright fregmented",
+    sourceUrl: "https://github.com/fregmented/new-character",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    licenseText: "# License — New Character\n",
+  };
+  const missingEntryErrors = bundledCharacterCoverageErrors(
+    [...models, newModel],
+    LICENSE_MANIFEST,
+    { ...texts, "model-new-character": newModel.licenseText },
+  );
+  assert.ok(
+    missingEntryErrors.some((error) =>
+      error.includes(
+        "missing license entry for new-character (character-new-character)",
+      ),
+    ),
+    missingEntryErrors.join(" | "),
+  );
+
+  // Missing license text fails coverage.
+  const missingTextMap = { ...texts };
+  delete missingTextMap["model-iruka"];
+  const missingTextErrors = bundledCharacterCoverageErrors(
+    models,
+    LICENSE_MANIFEST,
+    missingTextMap,
+  );
+  assert.ok(
+    missingTextErrors.some((error) =>
+      error.includes('missing license text "model-iruka" for iruka'),
+    ),
+    missingTextErrors.join(" | "),
+  );
+
+  // License text that differs from LICENSE.md fails coverage.
+  const mismatchTextMap = {
+    ...texts,
+    "model-iruka": `${texts["model-iruka"]}\n`,
+  };
+  const mismatchErrors = bundledCharacterCoverageErrors(
+    models,
+    LICENSE_MANIFEST,
+    mismatchTextMap,
+  );
+  assert.ok(
+    mismatchErrors.some((error) =>
+      error.includes(
+        'license text "model-iruka" for iruka must equal public/models/iruka/LICENSE.md',
+      ),
+    ),
+    mismatchErrors.join(" | "),
+  );
+
+  // A pack.json license that differs from the manifest fails coverage.
+  const wrongLicenseModels = models.map((model) =>
+    model.id === "iruka" ? { ...model, license: "MIT" } : model,
+  );
+  const licenseErrors = bundledCharacterCoverageErrors(
+    wrongLicenseModels,
+    LICENSE_MANIFEST,
+    texts,
+  );
+  assert.ok(
+    licenseErrors.some((error) =>
+      error.includes("license mismatch for iruka"),
+    ),
+    licenseErrors.join(" | "),
+  );
+
+  // Stale manifest entry fails coverage.
+  const staleManifest = cloneLicenseManifest();
+  staleManifest.entries.push({
+    id: "character-stale",
+    category: "bundled-character",
+    name: "Stale Character",
+    version: "1.0.0",
+    license: "CC-BY-NC-ND-4.0",
+    copyright: "Copyright fregmented",
+    licenseTextId: "model-stale",
+    sourceUrl: "https://github.com/fregmented/stale",
+    notes: "모델 ID: stale",
+  });
+  const staleErrors = bundledCharacterCoverageErrors(
+    models,
+    staleManifest,
+    { ...texts, "model-stale": "License\n" },
+  );
+  assert.ok(
+    staleErrors.some((error) =>
+      error.includes("stale license entry character-stale"),
+    ),
+    staleErrors.join(" | "),
+  );
+});
+
+test("upstream entries match vendor/ASSET_MANIFEST.md §1", () => {
+  const components = parseVendorUpstreamComponents();
+  assert.deepEqual(
+    components.map((component) => component.name),
+    ["vendor/langcore-live2d-studio", "banana-live2d-player"],
+  );
+  assert.deepEqual(
+    UPSTREAM_ENTRIES.map((entry) => entry.id),
+    ["upstream-langcore-live2d-studio", "upstream-banana-live2d-player"],
+  );
+  assert.deepEqual(
+    UPSTREAM_ENTRIES.map((entry) => entry.name),
+    ["vendor/langcore-live2d-studio", "banana-live2d-player"],
+  );
+
+  const manifestUpstream = LICENSE_MANIFEST.entries.filter(
+    (entry) => entry.category === "upstream",
+  );
+  assert.equal(manifestUpstream.length, 2);
+  assert.deepEqual(manifestUpstream, [...UPSTREAM_ENTRIES]);
+
+  for (const entry of UPSTREAM_ENTRIES) {
+    const component = components.find(
+      (candidate) => candidate.name === entry.name,
+    );
+    assert.ok(component, `missing ASSET_MANIFEST §1 row for ${entry.name}`);
+    assert.equal(entry.category, "upstream");
+    assert.equal(entry.license, "AGPL-3.0-only");
+    assert.equal(entry.license, component.license);
+    assert.equal(entry.licenseTextId, "agpl-3.0");
+    assert.equal(entry.sourceUrl, component.sourceUrl);
+    assert.ok(entry.version.trim().length > 0);
+    assert.ok(entry.copyright.trim().length > 0);
+    const shortPin =
+      component.pin.length > 7 ? component.pin.slice(0, 7) : component.pin;
+    assert.ok(
+      `${entry.version}\n${entry.notes ?? ""}`.includes(shortPin),
+      `${entry.id} must record pinned ${shortPin}`,
+    );
+  }
+
+  const bananaEntries = LICENSE_MANIFEST.entries.filter(
+    (entry) => entry.name === "banana-live2d-player",
+  );
+  assert.equal(
+    bananaEntries.length,
+    1,
+    "banana-live2d-player must appear exactly once in the manifest",
+  );
+  assert.equal(bananaEntries[0].id, "upstream-banana-live2d-player");
+  assert.equal(bananaEntries[0].category, "upstream");
+  assert.equal(
+    LICENSE_MANIFEST.entries.some(
+      (entry) =>
+        entry.category === "web-runtime" &&
+        entry.name === "banana-live2d-player",
+    ),
+    false,
+  );
+
+  const excludedById = new Map(
+    LICENSE_MANIFEST.excluded.map((exclusion) => [exclusion.id, exclusion]),
+  );
+  for (const [id, pathFragment] of [
+    ["excluded-vendor-langcore-models", "public/model"],
+    ["excluded-vendor-langcore-characters", "public/characters"],
+    ["excluded-vendor-langcore-mediapipe", "public/mediapipe"],
+  ] as const) {
+    const exclusion = excludedById.get(id);
+    assert.ok(exclusion, `${id} exclusion must exist`);
+    assert.ok(
+      exclusion.name.includes(pathFragment),
+      `${id} name must mention ${pathFragment}`,
+    );
+    assert.ok(exclusion.reason.trim().length > 0);
+  }
+
+  assert.deepEqual(
+    upstreamCoverageErrors(components, LICENSE_MANIFEST, texts),
+    [],
+  );
+});
+
+test("upstream coverage helper detects new vendor components and stale entries", () => {
+  const components = parseVendorUpstreamComponents();
+  assert.deepEqual(
+    upstreamCoverageErrors(components, LICENSE_MANIFEST, texts),
+    [],
+  );
+
+  // A new vendor component without a manifest entry fails coverage.
+  const newComponent: VendorComponentRecord = {
+    name: "vendor/new-upstream",
+    sourceUrl: "https://github.com/example/new-upstream",
+    pin: "abcdef0123456789",
+    license: "AGPL-3.0-only",
+  };
+  const missingEntryErrors = upstreamCoverageErrors(
+    [...components, newComponent],
+    LICENSE_MANIFEST,
+    texts,
+  );
+  assert.ok(
+    missingEntryErrors.some((error) =>
+      error.includes(
+        "missing license entry for vendor/new-upstream (upstream-new-upstream)",
+      ),
+    ),
+    missingEntryErrors.join(" | "),
+  );
+
+  // Missing AGPL license text fails coverage.
+  const missingTextMap = { ...texts };
+  delete missingTextMap["agpl-3.0"];
+  const missingTextErrors = upstreamCoverageErrors(
+    components,
+    LICENSE_MANIFEST,
+    missingTextMap,
+  );
+  assert.ok(
+    missingTextErrors.some((error) =>
+      error.includes('missing license text "agpl-3.0"'),
+    ),
+    missingTextErrors.join(" | "),
+  );
+
+  // Stale manifest entry fails coverage.
+  const staleManifest = cloneLicenseManifest();
+  staleManifest.entries.push({
+    id: "upstream-stale-component",
+    category: "upstream",
+    name: "stale-component",
+    version: "1.0.0",
+    license: "AGPL-3.0-only",
+    copyright: "Copyright (c) Stale",
+    licenseTextId: "agpl-3.0",
+    sourceUrl: "https://github.com/example/stale-component",
+    notes: "고정 버전: 1.0.0",
+  });
+  const staleErrors = upstreamCoverageErrors(
+    components,
+    staleManifest,
+    texts,
+  );
+  assert.ok(
+    staleErrors.some((error) =>
+      error.includes("stale license entry upstream-stale-component"),
+    ),
+    staleErrors.join(" | "),
+  );
 });

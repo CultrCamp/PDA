@@ -4,7 +4,8 @@ import type { LicenseEntry } from "../types.ts";
 // react -> (none), react-dom -> scheduler, katex -> commander,
 // @pda/live2d-adapter -> banana-live2d-player -> @mediapipe/tasks-vision,
 // pinyin-pro. @pda/live2d-adapter itself is project-owned and listed under
-// the project category.
+// the project category. banana-live2d-player is reported under the upstream
+// category (entries/upstream.ts) alongside the vendored LangCore studio.
 export const WEB_RUNTIME_ENTRIES: readonly LicenseEntry[] = Object.freeze([
   Object.freeze({
     id: "web-react",
@@ -55,16 +56,6 @@ export const WEB_RUNTIME_ENTRIES: readonly LicenseEntry[] = Object.freeze([
     copyright: "Copyright (c) 2011 TJ Holowaychuk <tj@vision-media.ca>",
     licenseTextId: "mit-commander",
     sourceUrl: "https://github.com/tj/commander.js",
-  }),
-  Object.freeze({
-    id: "web-banana-live2d-player",
-    category: "web-runtime",
-    name: "banana-live2d-player",
-    version: "0.8.0",
-    license: "AGPL-3.0-only",
-    copyright: "저작권 고지 없음 (LICENSE.md에 저작권 표시 없음)",
-    licenseTextId: "agpl-3.0",
-    sourceUrl: "https://github.com/banana-live2d/banana-live2d-player",
   }),
   Object.freeze({
     id: "web-mediapipe-tasks-vision",

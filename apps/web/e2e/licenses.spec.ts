@@ -59,6 +59,24 @@ async function categoryFilter(page: Page, name: string): Promise<Locator> {
     .first();
 }
 
+function categorySection(page: Page, label: string): Locator {
+  return page
+    .locator("section")
+    .filter({
+      has: page.getByRole("heading", { name: label, level: 2, exact: true }),
+    })
+    .first();
+}
+
+function licenseCard(scope: Locator, page: Page, name: string): Locator {
+  return scope
+    .locator(".licenses-card")
+    .filter({
+      has: page.getByRole("heading", { name, level: 3, exact: true }),
+    })
+    .first();
+}
+
 /**
  * Finds the disclosure control whose expanded content is the project's
  * verbatim AGPL-3.0 text, leaving it collapsed again before returning.
@@ -295,6 +313,189 @@ test("unauthenticated /licenses renders static notices without external requests
     await fastapiToggle.click();
     await expect(fastapiToggle).toHaveAttribute("aria-expanded", "false");
     await expect(fastapiTextPanel).toBeHidden();
+
+    // Built-in color schemes list every external scheme in notice order.
+    const schemeFilter = await categoryFilter(page, "내장 컬러 스킴");
+    await schemeFilter.click();
+    const schemeSection = categorySection(page, "내장 컬러 스킴");
+    await expect(schemeSection).toBeVisible();
+    await expect(schemeSection.getByRole("heading", { level: 3 })).toHaveText([
+      "Day of Seoul",
+      "Catppuccin",
+      "Rosé Pine",
+      "Flexoki",
+      "Tokyo Night",
+      "Kanagawa",
+    ]);
+    await expect(
+      schemeSection.getByText("Affection", { exact: true }),
+    ).toHaveCount(0);
+
+    const dayOfSeoulCard = licenseCard(schemeSection, page, "Day of Seoul");
+    await expect(dayOfSeoulCard).toBeVisible();
+    await expect(dayOfSeoulCard.getByText("MIT", { exact: true })).toBeVisible();
+    await expect(
+      dayOfSeoulCard.getByText("Copyright (c) Cultr.Camp", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dayOfSeoulCard.getByRole("link", {
+        name: "https://cultr.camp/day_of_seoul/",
+        exact: true,
+      }),
+    ).toHaveAttribute("href", "https://cultr.camp/day_of_seoul/");
+
+    // Tokyo Night expands its verbatim Apache-2.0 license text.
+    const tokyoCard = licenseCard(schemeSection, page, "Tokyo Night");
+    const tokyoToggle = tokyoCard.locator("button.licenses-toggle");
+    const tokyoPanel = tokyoCard.locator(".licenses-text-panel");
+    await expect(tokyoToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(tokyoPanel).toBeHidden();
+    await tokyoToggle.click();
+    await expect(tokyoToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(tokyoPanel).toBeVisible();
+    await expect(tokyoPanel).toContainText("Apache License");
+    await expect(tokyoPanel).toContainText("Version 2.0, January 2004");
+    await tokyoToggle.click();
+    await expect(tokyoToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(tokyoPanel).toBeHidden();
+
+    await allFilter.click();
+    await expect(visibleText(page, "KaTeX")).toBeVisible();
+
+    // Bundled character assets list the three packs with author and license.
+    const characterFilter = await categoryFilter(page, "번들 캐릭터 자산");
+    await characterFilter.click();
+    const characterSection = categorySection(page, "번들 캐릭터 자산");
+    await expect(characterSection).toBeVisible();
+    await expect(characterSection.getByRole("heading", { level: 3 })).toHaveText([
+      "하나카 하루 (Hanaka Haru)",
+      "iRUKA (이루카)",
+      "백순덕",
+    ]);
+    for (const [name, modelId, sourceUrl] of [
+      [
+        "하나카 하루 (Hanaka Haru)",
+        "hanaka-haru",
+        "https://github.com/fregmented/hanaka_haru",
+      ],
+      ["iRUKA (이루카)", "iruka", "https://github.com/fregmented/iRUKA"],
+      [
+        "백순덕",
+        "baek-sundeok",
+        "https://github.com/fregmented/baek-sundeok",
+      ],
+    ] as const) {
+      const card = licenseCard(characterSection, page, name);
+      await expect(card, name).toBeVisible();
+      await expect(
+        card.getByText("CC-BY-NC-ND-4.0", { exact: true }),
+        `${name} license`,
+      ).toBeVisible();
+      await expect(
+        card.getByText("Copyright fregmented", { exact: true }),
+        `${name} copyright`,
+      ).toBeVisible();
+      await expect(
+        card.getByText(`모델 ID: ${modelId}`),
+        `${name} model id`,
+      ).toBeVisible();
+      const sourceLink = card.getByRole("link", {
+        name: sourceUrl,
+        exact: true,
+      });
+      await expect(sourceLink, `${name} source`).toHaveAttribute(
+        "href",
+        sourceUrl,
+      );
+      await expect(sourceLink, `${name} source`).toHaveAttribute(
+        "target",
+        "_blank",
+      );
+    }
+
+    // iRUKA expands its verbatim pack license text.
+    const irukaCard = licenseCard(characterSection, page, "iRUKA (이루카)");
+    const irukaToggle = irukaCard.locator("button.licenses-toggle");
+    const irukaPanel = irukaCard.locator(".licenses-text-panel");
+    await expect(irukaToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(irukaPanel).toBeHidden();
+    await irukaToggle.click();
+    await expect(irukaToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(irukaPanel).toBeVisible();
+    await expect(irukaPanel).toContainText("License — iRUKA Character Pack");
+    await expect(irukaPanel).toContainText("CC-BY-NC-ND-4.0");
+    await irukaToggle.click();
+    await expect(irukaToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(irukaPanel).toBeHidden();
+
+    await allFilter.click();
+    await expect(visibleText(page, "KaTeX")).toBeVisible();
+
+    // Upstream and vendor components are listed with their pinned versions.
+    const upstreamFilter = await categoryFilter(
+      page,
+      "업스트림 · 벤더 구성요소",
+    );
+    await upstreamFilter.click();
+    const upstreamSection = categorySection(page, "업스트림 · 벤더 구성요소");
+    await expect(upstreamSection).toBeVisible();
+    await expect(upstreamSection.getByRole("heading", { level: 3 })).toHaveText([
+      "vendor/langcore-live2d-studio",
+      "banana-live2d-player",
+    ]);
+
+    const langcoreCard = licenseCard(
+      upstreamSection,
+      page,
+      "vendor/langcore-live2d-studio",
+    );
+    await expect(langcoreCard).toBeVisible();
+    await expect(
+      langcoreCard.getByText("AGPL-3.0-only", { exact: true }),
+    ).toBeVisible();
+    await expect(langcoreCard).toContainText("e49a900");
+
+    const bananaCard = licenseCard(
+      upstreamSection,
+      page,
+      "banana-live2d-player",
+    );
+    await expect(bananaCard).toBeVisible();
+    await expect(
+      bananaCard.getByText("AGPL-3.0-only", { exact: true }),
+    ).toBeVisible();
+    await expect(bananaCard).toContainText("0.8.0");
+
+    const langcoreToggle = langcoreCard.locator("button.licenses-toggle");
+    const langcorePanel = langcoreCard.locator(".licenses-text-panel");
+    await expect(langcoreToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(langcorePanel).toBeHidden();
+    await langcoreToggle.click();
+    await expect(langcoreToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(langcorePanel).toBeVisible();
+    await expect(langcorePanel).toContainText(
+      "GNU AFFERO GENERAL PUBLIC LICENSE",
+    );
+    await langcoreToggle.click();
+    await expect(langcoreToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(langcorePanel).toBeHidden();
+
+    await allFilter.click();
+    await expect(visibleText(page, "KaTeX")).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        name: "banana-live2d-player",
+        level: 3,
+        exact: true,
+      }),
+    ).toHaveCount(1);
+    await expect(
+      categorySection(page, "웹 런타임 라이브러리").getByRole("heading", {
+        name: "banana-live2d-player",
+        level: 3,
+        exact: true,
+      }),
+    ).toHaveCount(0);
 
     expect(externalRequests).toEqual([]);
     expect(popups).toBe(0);

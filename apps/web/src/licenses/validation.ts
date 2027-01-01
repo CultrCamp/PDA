@@ -9,7 +9,11 @@ import type {
 // Hostnames that may appear in `sourceUrl`. Only verified official upstream
 // repositories belong here. URLs must also use https without credentials.
 export const LICENSE_SOURCE_URL_ALLOWLIST: readonly string[] = Object.freeze([
+  "catppuccin.com",
+  "cultr.camp",
   "github.com",
+  "rosepinetheme.com",
+  "stephango.com",
 ]);
 
 const ALLOWED_SOURCE_HOSTS: ReadonlySet<string> = new Set(

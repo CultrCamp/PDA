@@ -9,8 +9,13 @@
 - `entries/project.ts` — 프로젝트 자체 고지
 - `entries/webRuntime.ts` — 웹 런타임 라이브러리 고지
 - `entries/serverRuntime.ts` — 서버 런타임 라이브러리 고지(생성 파일)
+- `entries/colorSchemes.ts` — 내장 컬러 스킴 고지(`BUILTIN_THEME_LICENSE_NOTICES`·`BUILTIN_THEME_PRESETS`에서 파생)
+- `entries/bundledCharacters.ts` — 번들 캐릭터 자산 고지
+- `entries/upstream.ts` — 업스트림·벤더 구성요소 고지
 - `manifest.ts` — 스키마 버전·갱신 기준일·전체 항목·제외 항목
 - `texts/*.txt` — 원문을 변형하지 않은 기본 라이선스 전문
+- `texts/schemes/*.txt` — 내장 컬러 스킴의 MIT 라이선스 전문
+- `texts/models/*.txt` — 번들 캐릭터 `LICENSE.md` 원문 바이트 복사본
 - `texts/server/*.txt` — 서버 런타임 패키지의 원문 라이선스 전문(생성 파일)
 - `texts.ts` — 텍스트 자산을 `?raw`로 묶어 내보내는 모듈
 - `serverTexts.ts` — 서버 런타임 텍스트 자산을 `?raw`로 묶어 내보내는 모듈(생성 파일)
@@ -56,15 +61,27 @@ uv run --locked python apps/web/scripts/extract-server-licenses.py
 7. 내용이 바뀌면 `manifest.ts`의 `updatedAt`을 갱신 기준일(UTC `YYYY-MM-DD`)로 수정한다.
 8. `apps/web`에서 `npm run lint && npm run typecheck && npm test`를 실행하고, 루트에서 `uv run --locked pytest tests/test_server_runtime_licenses.py`를 실행한다. 커버리지 테스트는 새 의존성·텍스트 누락 시 실패한다.
 
-## 후속 분류 추가
+### 내장 컬러 스킴 갱신
 
-- 내장 컬러 스킴(#144): `entries/colorSchemes.ts`에 `category: "color-scheme"` 항목을 추가한다. 화면 설정 고지와 같은 출처·라이선스 목록을 사용한다.
-- 번들 캐릭터 자산(#144): `entries/bundledCharacters.ts`에 `category: "bundled-character"` 항목을 추가하고 각 `pack.json`·`LICENSE.md`의 저작자·라이선스와 일치시킨다.
-- 업스트림·벤더 구성요소(#144): `entries/upstream.ts`에 `category: "upstream"` 항목을 추가하고 `vendor/ASSET_MANIFEST.md`와 일치시킨다.
+- `entries/colorSchemes.ts`는 `apps/web/src/appearance.ts`의 `BUILTIN_THEME_LICENSE_NOTICES`와 `BUILTIN_THEME_PRESETS`에서 항목을 파생한다. 스킴 이름·출처 URL·라이선스·저작권 고지를 이 파일에 하드코딩하지 않는다.
+- 스킴을 추가하거나 고지가 바뀌면 `appearance.ts`의 `BUILTIN_THEME_LICENSE_NOTICES`를 먼저 갱신한다. MIT 스킴이면 `texts/schemes/mit-<slug>.txt`를 추가하고 `texts.ts`에 등록한다. `Apache-2.0`은 기존 `texts/apache-2.0.txt`를 재사용한다.
+- 항목 `version`은 해당 스킴의 프리셋 수와 이름을 `BUILTIN_THEME_PRESETS`에서 자동으로 계산한다.
+
+### 번들 캐릭터 자산 갱신
+
+- `entries/bundledCharacters.ts`는 `vendor/ASSET_MANIFEST.md` §3과 각 `apps/web/public/models/<id>/pack.json`·`LICENSE.md`에 일치시킨다.
+- 라이선스 전문은 각 모델의 `LICENSE.md`를 바이트 그대로 `texts/models/model-<id>.txt`에 복사하고 `texts.ts`에 등록한다.
+- 표시 이름·고정 커밋·라이선스·저작자·파츠 수와 금지 조건을 `notes`에 기록한다.
+
+### 업스트림·벤더 구성요소 갱신
+
+- `entries/upstream.ts`는 `vendor/ASSET_MANIFEST.md` §1의 고정 버전·커밋·라이선스와 일치시킨다.
+- `banana-live2d-player`는 `web-runtime`이 아니라 `upstream` 분류로 고지한다.
+- `vendor/ASSET_MANIFEST.md` §2의 업스트림 번들 제외 자산은 `manifest.ts`의 `VENDOR_EXCLUSIONS`에 사유와 함께 기록한다.
 
 ## 제약
 
-- `sourceUrl`은 `https`만 허용하고 `validation.ts`의 `LICENSE_SOURCE_URL_ALLOWLIST`에 등록된 호스트만 쓴다. 자격 증명과 포트를 포함하지 않는다.
+- `sourceUrl`은 `https`만 허용하고 `validation.ts`의 `LICENSE_SOURCE_URL_ALLOWLIST`에 등록된 호스트만 쓴다(`catppuccin.com`, `cultr.camp`, `github.com`, `rosepinetheme.com`, `stephango.com`). 자격 증명과 포트를 포함하지 않는다.
 - 메타데이터와 라이선스 전문에는 HTML·스크립트·`javascript:`를 넣지 않는다. 저작권 표시의 `<user@host>` 이메일은 허용한다.
 - 프로젝트 항목은 확인되지 않은 공개 소스 URL을 넣지 않으므로 `sourceUrl`을 생략한다.
 - 서버 런타임 생성 파일은 수동 편집하지 않고 스크립트로 다시 생성한다. 라이선스 원문 파일은 인코딩·줄바꿈을 변형하지 않고 바이트 그대로 기록한다.
