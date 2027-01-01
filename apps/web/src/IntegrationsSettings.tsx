@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IntegrationCard } from "./IntegrationCard";
 import { IntegrationCreateDialog } from "./IntegrationCreateDialog";
+import { MailAccountsSection } from "./MailAccountsSection";
 import {
   INTEGRATION_ERROR_LABELS,
   POST_CREATE_FAILURE_CODES,
@@ -230,6 +231,8 @@ export function IntegrationsSettings() {
           onCreate={handleCreate}
         />
       )}
+
+      <MailAccountsSection />
 
       <section aria-label="등록된 MCP 통합 목록" className="provider-section">
         <div className="provider-section-header">
