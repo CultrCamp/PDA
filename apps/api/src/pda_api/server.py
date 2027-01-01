@@ -59,6 +59,7 @@ from pda_api.setup_token import announce_setup_token
 from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
+from pda_api.watchdog_heartbeat import build_watchdog_emitter, run_heartbeat_loop
 from pda_emotion import EmotionEngine
 from pda_logging import (
     ContentCaptureConfig,
@@ -1250,6 +1251,18 @@ def create_server_app(
             ]
             worker_task = asyncio.create_task(worker_loop())
             outbox_task = asyncio.create_task(outbox_loop())
+            emitter = build_watchdog_emitter(config)
+            heartbeat_task: asyncio.Task[None] | None = None
+            if emitter is not None and config.watchdog is not None:
+                app.state.watchdog_emitter = emitter
+                heartbeat_task = asyncio.create_task(
+                    run_heartbeat_loop(
+                        emitter,
+                        interval_seconds=float(
+                            config.watchdog.heartbeat_interval_seconds
+                        ),
+                    )
+                )
             emit(
                 "server",
                 "server.started",
@@ -1280,6 +1293,11 @@ def create_server_app(
                 outbox_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await outbox_task
+                if heartbeat_task is not None:
+                    heartbeat_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await heartbeat_task
+                app.state.watchdog_emitter = None
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):

@@ -23,6 +23,7 @@ members = [
     "pda-scheduler",
     "pda-security",
     "pda-speech",
+    "pda-watchdog",
     "pda-worker",
 ]
 
@@ -857,6 +858,7 @@ dependencies = [
     { name = "pda-request-queue" },
     { name = "pda-scheduler" },
     { name = "pda-speech" },
+    { name = "pda-watchdog" },
     { name = "pda-worker" },
 ]
 
@@ -887,6 +889,7 @@ requires-dist = [
     { name = "pda-request-queue", editable = "packages/request-queue" },
     { name = "pda-scheduler", editable = "packages/scheduler" },
     { name = "pda-speech", editable = "packages/speech" },
+    { name = "pda-watchdog", editable = "apps/watchdog" },
     { name = "pda-worker", editable = "apps/worker" },
 ]
 
@@ -961,6 +964,7 @@ dependencies = [
     { name = "pda-scheduler" },
     { name = "pda-security" },
     { name = "pda-speech" },
+    { name = "pda-watchdog" },
     { name = "pda-worker" },
     { name = "python-multipart" },
     { name = "uvicorn" },
@@ -984,6 +988,7 @@ requires-dist = [
     { name = "pda-scheduler", editable = "packages/scheduler" },
     { name = "pda-security", editable = "packages/security" },
     { name = "pda-speech", editable = "packages/speech" },
+    { name = "pda-watchdog", editable = "apps/watchdog" },
     { name = "pda-worker", editable = "apps/worker" },
     { name = "python-multipart", specifier = ">=0.0.20,<1" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
@@ -1241,6 +1246,27 @@ dependencies = [
 requires-dist = [
     { name = "pda-emotion", editable = "packages/emotion" },
     { name = "pydantic", specifier = ">=2.13,<3" },
+]
+
+[[package]]
+name = "pda-watchdog"
+version = "1.0.28"
+source = { editable = "apps/watchdog" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx2" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.168.3,<1" },
+    { name = "httpx2", specifier = ">=2,<3" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+    { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "uvicorn", specifier = ">=0.58,<1" },
 ]
 
 [[package]]
