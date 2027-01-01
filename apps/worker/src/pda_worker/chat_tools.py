@@ -1130,6 +1130,7 @@ async def build_chat_tool_session(
         timeout=service.timeout,
         policy=service.policy,
         mail_send=service.mail_send,
+        permission_filter=service.permission_filter,
     )
     return ChatToolSession(
         service=turn_service,

@@ -933,6 +933,7 @@ class DynamicAgentWorker:
             timeout=self._tool_service.timeout,
             policy=self._tool_service.policy,
             mail_send=self._tool_service.mail_send,
+            permission_filter=self._tool_service.permission_filter,
         )
 
     def _concrete_tool_policy(

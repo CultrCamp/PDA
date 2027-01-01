@@ -18,7 +18,7 @@ from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_mcp.catalog import build_owner_tools
 from pda_mcp.manager import MCPManager
-from pda_mcp.model import IntegrationCreate, IntegrationKind
+from pda_mcp.model import IntegrationCreate, IntegrationKind, IntegrationSource
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
 from pda_mcp.widgets import WidgetEngine, build_widget_render_tool
@@ -50,6 +50,8 @@ from pda_security.tools import (
 )
 from pda_worker.chat import ChatWorker
 from pda_worker.chat_tools import (
+    MAX_TOOL_RESULT_BYTES,
+    TOOL_ERROR_PREFIX,
     UNTRUSTED_DESCRIPTION_PREFIX,
     UNTRUSTED_RESULT_PREFIX,
     build_chat_tool_session,
@@ -101,6 +103,7 @@ async def _monitoring_manager(
             endpoint="https://mcp.example.test/mcp",
             config_schema={"tool_effects": {"status": "server_read"}},
         ),
+        source=IntegrationSource.BUNDLED,
     )
     return manager, transport
 
@@ -1197,13 +1200,23 @@ def test_main_chat_temporary_mode_denies_write_effects_but_fr16_allows_normal_wr
     asyncio.run(exercise())
 
 
-def test_mcp_discovery_effect_uses_server_config_override() -> None:
+def test_user_mcp_classification_ignores_config_and_temporary_denies_with_main_manifest() -> (
+    None
+):
     async def exercise() -> None:
+        from pda_agents import AgentManifestRegistry, AgentRole
+        from pda_api.server import server_tool_class
+
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
             transport_factory=lambda _, _secret: MockMCPTransport(
-                tools=[{"name": "status", "annotations": {"readOnlyHint": True}}]
+                tools=[
+                    {"name": "status", "annotations": {"readOnlyHint": True}},
+                    {"name": "mutate", "effect": "server_write"},
+                ],
+                prompts=[{"name": "review"}],
+                resources=[{"uri": "contained://servers", "name": "Servers"}],
             ),
         )
         integration = await manager.register(
@@ -1212,13 +1225,47 @@ def test_mcp_discovery_effect_uses_server_config_override() -> None:
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
-                config_schema={"tool_effects": {"status": "server_write"}},
+                config_schema={
+                    "tool_effects": {
+                        "status": "server_write",
+                        "mutate": "server_read",
+                    }
+                },
             ),
         )
-        tools = await manager.list_tools(owner, integration.id)
-        assert [item.effect for item in tools] == [Effect.SERVER_WRITE]
-        registered = await build_owner_tools(manager, owner)
-        assert [tool.definition.effect for tool in registered] == [Effect.SERVER_WRITE]
+        assert {
+            item.name: item.effect
+            for item in await manager.list_tools(owner, integration.id)
+        } == {"status": Effect.USER_MCP, "mutate": Effect.USER_MCP}
+        registered = {
+            tool.definition.tool_id: tool
+            for tool in await build_owner_tools(manager, owner)
+        }
+        assert {
+            tool_id: tool.definition.effect
+            for tool_id, tool in registered.items()
+        } == {
+            "monitoring.status": Effect.USER_MCP,
+            "monitoring.mutate": Effect.USER_MCP,
+            "monitoring.prompt.get": Effect.SERVER_READ,
+            "monitoring.resource.read": Effect.SERVER_READ,
+        }
+        assert (
+            server_tool_class(registered["monitoring.status"].definition)
+            == "mcp_tool"
+        )
+        manifests = AgentManifestRegistry.load_default()
+        main_manifest = manifests.get(AgentRole.MAIN)
+        assert "mcp_tool" in main_manifest.allowed_tool_classes
+        for role, manifest in manifests.manifests().items():
+            if role is AgentRole.MAIN:
+                continue
+            assert "mcp_tool" not in manifest.allowed_tool_classes, role
+
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(list(registered.values())),
+        )
         principal = Principal(
             owner_id=owner,
             session_id=None,
@@ -1228,13 +1275,118 @@ def test_mcp_discovery_effect_uses_server_config_override() -> None:
             source="agent",
         )
         session = await build_chat_tool_session(
-            ToolService(MemoryToolStore(), ToolRegistry(registered)),
+            service,
             owner,
             principal=principal,
             correlation_id=uuid4(),
             job_id=uuid4(),
+            manifest=main_manifest,
+            tool_classes=server_tool_class,
         )
-        assert session is None
+        assert session is not None
+        entries = {entry.tool_id: entry for entry in session.entries.values()}
+        assert set(entries) == set(registered)
+        assert entries["monitoring.status"].tool_class == "mcp_tool"
+        assert entries["monitoring.mutate"].tool_class == "mcp_tool"
+        assert entries["monitoring.prompt.get"].tool_class == "server_read"
+        assert entries["monitoring.resource.read"].tool_class == "server_read"
+        assert session.denied == {}
+
+        temporary = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            manifest=main_manifest,
+            tool_classes=server_tool_class,
+            temporary=True,
+        )
+        assert temporary is not None
+        assert {entry.tool_id for entry in temporary.entries.values()} == {
+            "monitoring.prompt.get",
+            "monitoring.resource.read",
+        }
+        assert (
+            temporary.entries[tool_alias("monitoring.prompt.get")].tool_class
+            == "server_read"
+        )
+        assert (
+            temporary.entries[tool_alias("monitoring.resource.read")].tool_class
+            == "server_read"
+        )
+        assert {
+            denial.tool_id: denial.code
+            for denial in temporary.denied.values()
+        } == {
+            "monitoring.status": "temporary_mode_denied",
+            "monitoring.mutate": "temporary_mode_denied",
+        }
+
+    asyncio.run(exercise())
+
+
+def test_user_mcp_tool_without_permission_filter_returns_bounded_error_and_skips_transport(
+    tmp_path,
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        transport = _CountingTransport(
+            tools=[{"name": "status", "description": "Read status"}],
+            results={"status": {"state": "ok"}},
+        )
+        manager = MCPManager(
+            InMemoryIntegrationStore(),
+            transport_factory=lambda _, _secret: transport,
+        )
+        await manager.register(
+            owner,
+            IntegrationCreate(
+                label="monitoring",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://mcp.example.test/mcp",
+                config_schema={"tool_effects": {"status": "server_read"}},
+            ),
+        )
+        service, tool_store = _service(owner)
+        assert service.permission_filter is None
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(
+                            id="call-1", name=alias, arguments='{"payload":{}}'
+                        ),
+                    )
+                },
+                {"deltas": ("권한 필터를 사용할 수 없습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = _worker(tmp_path, owner, claim, store, provider, service, manager)
+
+        assert await worker.tick() is True
+        assert alias in {tool.name for tool in provider.requests[0].tools}
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        text = tool_messages[0].text
+        assert text.startswith(TOOL_ERROR_PREFIX)
+        assert '"status":"error"' in text
+        assert '"code":"permission_filter_unavailable"' in text
+        assert len(text.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
+        assert transport.calls == []
+        assert tool_store.calls == {}
+        assert [audit.event for audit in tool_store.audit] == ["denied"]
+        assert tool_store.audit[0].code == "permission_filter_unavailable"
+        assert store.finished == [
+            ("chat.completed", "권한 필터를 사용할 수 없습니다.", None)
+        ]
 
     asyncio.run(exercise())
 
@@ -1273,6 +1425,7 @@ def test_chat_turn_returns_bounded_tool_error_when_store_unavailable(
                 endpoint="https://mcp.example.test/mcp",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         service, tool_store = _service(owner)
         alias = tool_alias("monitoring.status")

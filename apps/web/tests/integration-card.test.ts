@@ -235,3 +235,85 @@ test("IntegrationResourceLists renders resources and resource templates", () => 
   assert.match(html, /contained:\/\/servers\/\{name\}/);
   assert.match(html, /<span class="badge">비활성<\/span>/);
 });
+
+test("IntegrationCard renders the user_mcp effect label badge for a user MCP tool", async () => {
+  const toolsServer = await createServer({
+    configFile: false,
+    root: path.resolve(import.meta.dirname, ".."),
+    logLevel: "error",
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
+    optimizeDeps: { disabled: true, noDiscovery: true, include: [] },
+    plugins: [
+      {
+        name: "stub-integration-resource",
+        enforce: "pre",
+        resolveId(source: string) {
+          if (source.endsWith("useIntegrationResource")) {
+            return "\0stub:useIntegrationResource";
+          }
+          return null;
+        },
+        load(id: string) {
+          if (id !== "\0stub:useIntegrationResource") return null;
+          return `
+const tools = [
+  {
+    integration_id: "00000000-0000-0000-0000-000000000001",
+    name: "custom_tool",
+    description: "",
+    schema_hash: "",
+    effect: "user_mcp",
+    enabled: true,
+  },
+];
+export function useIntegrationResourceResponse(_id, endpoint) {
+  const data =
+    endpoint === "resources"
+      ? { items: [], templates: [] }
+      : { items: endpoint === "tools" ? tools : [] };
+  return {
+    open: endpoint === "tools",
+    loading: false,
+    error: "",
+    data,
+    toggle() {},
+    reload: async () => {},
+  };
+}
+export function useIntegrationResource(id, endpoint) {
+  const response = useIntegrationResourceResponse(id, endpoint);
+  return { ...response, items: response.data.items };
+}
+`;
+        },
+      },
+    ],
+  });
+  try {
+    const module = await toolsServer.ssrLoadModule("/src/IntegrationCard.tsx");
+    const { IntegrationCard: MockedIntegrationCard } = module as {
+      IntegrationCard: React.ComponentType<{
+        item: IntegrationItem;
+        busy: boolean;
+        onUpdate: (id: string, patch: Record<string, unknown>) => Promise<IntegrationItem>;
+        onDelete: (item: IntegrationItem) => Promise<void>;
+        onRefreshManifest: (item: IntegrationItem) => Promise<void>;
+      }>;
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(MockedIntegrationCard, {
+        item: integrationItem(),
+        busy: false,
+        onUpdate: async () => integrationItem(),
+        onDelete: async () => {},
+        onRefreshManifest: async () => {},
+      }),
+    );
+    assert.match(
+      html,
+      /<strong>custom_tool<\/strong><span class="badge">사용자 MCP<\/span>/,
+    );
+  } finally {
+    await toolsServer.close();
+  }
+});

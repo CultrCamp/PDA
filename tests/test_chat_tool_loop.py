@@ -23,6 +23,7 @@ from pda_mcp.manager import MCPManager
 from pda_mcp.model import (
     IntegrationCreate,
     IntegrationKind,
+    IntegrationSource,
     IntegrationTool,
 )
 from pda_mcp.store import InMemoryIntegrationStore
@@ -225,6 +226,7 @@ def test_main_chat_turn_executes_enabled_mcp_tool_and_returns_final_answer(
                 endpoint="https://mcp.example.test/mcp",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         widget_engine = WidgetEngine(integrations)
         tool_store = MemoryToolStore()
@@ -419,6 +421,7 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
                     }
                 },
             ),
+            source=IntegrationSource.BUNDLED,
         )
         tool_store = MemoryToolStore()
         service = ToolService(
@@ -473,8 +476,13 @@ def test_streamed_tool_call_deltas_are_assembled_and_executed_in_index_order(
     asyncio.run(exercise())
 
 
-def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
+def test_mcp_discovery_classifies_user_tools_as_user_mcp_and_bundled_fail_closed() -> (
+    None
+):
     async def exercise() -> None:
+        from pda_agents import AgentManifestRegistry, AgentRole
+        from pda_api.server import server_tool_class
+
         owner = uuid4()
         manager = MCPManager(
             InMemoryIntegrationStore(),
@@ -484,40 +492,84 @@ def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
                     {"name": "mutate", "annotations": {"destructiveHint": True}},
                     {"name": "write", "effect": "server_write"},
                     {"name": "configured"},
+                    {"name": "bad", "effect": "server_read"},
+                    {"name": "nonstr", "effect": "server_read"},
+                    {"name": "missing"},
                 ]
             ),
         )
-        integration = await manager.register(
+        config_schema = {
+            "tool_effects": {
+                "status": "server_read",
+                "configured": "server_write",
+                "bad": "not-an-effect",
+                "nonstr": 123,
+            }
+        }
+        user = await manager.register(
             owner,
             IntegrationCreate(
                 label="monitoring",
                 kind=IntegrationKind.MCP_HTTP,
                 endpoint="https://mcp.example.test/mcp",
-                config_schema={
-                    "tool_effects": {
-                        "status": "server_read",
-                        "configured": "server_write",
-                    }
-                },
+                config_schema=config_schema,
             ),
         )
-        tools = {
-            item.name: item for item in await manager.list_tools(owner, integration.id)
-        }
-        assert tools["status"].effect is Effect.SERVER_READ
-        assert tools["mutate"].effect is Effect.SERVER_WRITE
-        assert tools["write"].effect is Effect.SERVER_WRITE
-        assert tools["configured"].effect is Effect.SERVER_WRITE
-        registered = await build_owner_tools(manager, owner)
+        bundled = await manager.register(
+            owner,
+            IntegrationCreate(
+                label="trusted",
+                kind=IntegrationKind.MCP_HTTP,
+                endpoint="https://trusted.example.test/mcp",
+                config_schema=config_schema,
+            ),
+            source=IntegrationSource.BUNDLED,
+        )
+        names = (
+            "status",
+            "mutate",
+            "write",
+            "configured",
+            "bad",
+            "nonstr",
+            "missing",
+        )
         assert {
-            tool.definition.tool_id: tool.definition.effect for tool in registered
+            item.name: item.effect
+            for item in await manager.list_tools(owner, user.id)
+        } == {name: Effect.USER_MCP for name in names}
+        assert {
+            item.name: item.effect
+            for item in await manager.list_tools(owner, bundled.id)
         } == {
-            "monitoring.status": Effect.SERVER_READ,
-            "monitoring.mutate": Effect.SERVER_WRITE,
-            "monitoring.write": Effect.SERVER_WRITE,
-            "monitoring.configured": Effect.SERVER_WRITE,
+            "status": Effect.SERVER_READ,
+            "mutate": Effect.SERVER_WRITE,
+            "write": Effect.SERVER_WRITE,
+            "configured": Effect.SERVER_WRITE,
+            "bad": Effect.SERVER_WRITE,
+            "nonstr": Effect.SERVER_WRITE,
+            "missing": Effect.SERVER_WRITE,
         }
-        service = ToolService(MemoryToolStore(), ToolRegistry(registered))
+        registered = {
+            tool.definition.tool_id: tool
+            for tool in await build_owner_tools(manager, owner)
+        }
+        assert {
+            tool_id: tool.definition.effect
+            for tool_id, tool in registered.items()
+        } == {
+            **{f"monitoring.{name}": Effect.USER_MCP for name in names},
+            "trusted.status": Effect.SERVER_READ,
+            **{
+                f"trusted.{name}": Effect.SERVER_WRITE
+                for name in names
+                if name != "status"
+            },
+        }
+        service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry(list(registered.values())),
+        )
         principal = Principal(
             owner_id=owner,
             session_id=None,
@@ -532,10 +584,27 @@ def test_mcp_discovery_classifies_non_read_only_tools_as_deny() -> None:
             principal=principal,
             correlation_id=uuid4(),
             job_id=uuid4(),
+            manifest=AgentManifestRegistry.load_default().get(AgentRole.MAIN),
+            tool_classes=server_tool_class,
         )
         assert session is not None
         assert {entry.tool_id for entry in session.entries.values()} == {
-            "monitoring.status"
+            *{f"monitoring.{name}" for name in names},
+            "trusted.status",
+        }
+        assert (
+            session.entries[tool_alias("monitoring.status")].tool_class == "mcp_tool"
+        )
+        assert (
+            session.entries[tool_alias("trusted.status")].tool_class == "server_read"
+        )
+        assert {
+            denial.tool_id: denial.code
+            for denial in session.denied.values()
+        } == {
+            f"trusted.{name}": "immutable_deny"
+            for name in names
+            if name != "status"
         }
 
     asyncio.run(exercise())
@@ -693,6 +762,9 @@ class _HugeArguments(ToolArguments):
 
 def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() -> None:
     async def exercise() -> None:
+        from pda_agents import AgentManifestRegistry, AgentRole
+        from pda_api.server import server_tool_class
+
         owner = uuid4()
         integrations = InMemoryIntegrationStore()
         transport = MockMCPTransport(tools=[{"name": "status"}])
@@ -822,16 +894,39 @@ def test_tool_catalog_filters_disabled_and_immutable_deny_and_bounds_metadata() 
             correlation_id=uuid4(),
             job_id=uuid4(),
             mcp_manager=manager,
+            manifest=AgentManifestRegistry.load_default().get(AgentRole.MAIN),
+            tool_classes=server_tool_class,
         )
         assert session is not None
         tool_ids = {entry.tool_id for entry in session.entries.values()}
-        assert tool_ids == {"monitoring.status", "widget.render"}
+        assert tool_ids == {
+            "monitoring.status",
+            "monitoring.mutate",
+            "widget.render",
+        }
         assert tool_alias("monitoring.status") in session.entries
         assert session.entries[tool_alias("monitoring.status")].tool_id == (
             "monitoring.status"
         )
+        # USER integrations classify as USER_MCP regardless of stored effects
+        # or config_schema["tool_effects"] and use the Main manifest mcp_tool class.
+        assert session.entries[tool_alias("monitoring.status")].tool_class == (
+            "mcp_tool"
+        )
+        assert session.entries[tool_alias("monitoring.status")].effect == "user_mcp"
+        assert session.entries[tool_alias("monitoring.mutate")].tool_class == (
+            "mcp_tool"
+        )
+        assert session.entries[tool_alias("monitoring.mutate")].effect == "user_mcp"
+        assert session.denied[tool_alias("server.write")].code == "immutable_deny"
+        assert session.denied[tool_alias("disabled.tool")].code == "tool_disabled"
         assert tool_alias("widget.render") in session.entries
-        assert await build_owner_tools(manager, owner)
+        owner_tools = {
+            tool.definition.tool_id: tool.definition.effect
+            for tool in await build_owner_tools(manager, owner)
+        }
+        assert owner_tools["monitoring.status"] is Effect.USER_MCP
+        assert owner_tools["monitoring.mutate"] is Effect.USER_MCP
 
         definitions = {item.name: item for item in session.definitions}
         status = definitions[tool_alias("monitoring.status")]
@@ -990,6 +1085,7 @@ def test_main_chat_default_tool_result_redacts_secret_keys_before_model(
                 endpoint="https://mcp.example.test/mcp",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         service = ToolService(MemoryToolStore(), ToolRegistry())
         alias = tool_alias("monitoring.status")
@@ -1207,6 +1303,7 @@ def test_mcp_tool_mutation_after_catalog_returns_bounded_error_to_model(
                 endpoint="https://mcp.example.test/mcp",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         original = (await integrations.list_tools(owner, integration.id))[0]
 

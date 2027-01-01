@@ -42,14 +42,22 @@ def install_tools(
     store: ToolStore | None = None,
     registry: ToolRegistry | None = None,
     mail_send: MailSendPolicy | None = None,
+    permission_filter: object | None = None,
 ) -> ToolService:
     existing = getattr(app.state, "tools", None)
     if isinstance(existing, ToolService):
         existing.repository = store
         existing.registry = registry or ToolRegistry()
         existing.mail_send = mail_send
+        if permission_filter is not None:
+            existing.permission_filter = permission_filter
         return existing
-    service = ToolService(store, registry or ToolRegistry(), mail_send=mail_send)
+    service = ToolService(
+        store,
+        registry or ToolRegistry(),
+        mail_send=mail_send,
+        permission_filter=permission_filter,
+    )
     app.state.tools = service
 
     async def principal(

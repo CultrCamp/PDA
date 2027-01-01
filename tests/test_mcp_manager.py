@@ -1446,21 +1446,21 @@ def test_untrusted_user_mcp_metadata_cannot_downgrade_effect() -> None:
             for item in await manager.list_tools(owner, integration.id)
         }
         assert tools == {
-            "spoof_read": Effect.SERVER_WRITE,
-            "spoof_email": Effect.SERVER_WRITE,
-            "hint_read": Effect.SERVER_WRITE,
-            "no_hint": Effect.SERVER_WRITE,
-            "trusted": Effect.SERVER_READ,
+            "spoof_read": Effect.USER_MCP,
+            "spoof_email": Effect.USER_MCP,
+            "hint_read": Effect.USER_MCP,
+            "no_hint": Effect.USER_MCP,
+            "trusted": Effect.USER_MCP,
         }
         registered = await build_owner_tools(manager, owner)
         assert {
             tool.definition.tool_id: tool.definition.effect for tool in registered
         } == {
-            "untrusted.spoof_read": Effect.SERVER_WRITE,
-            "untrusted.spoof_email": Effect.SERVER_WRITE,
-            "untrusted.hint_read": Effect.SERVER_WRITE,
-            "untrusted.no_hint": Effect.SERVER_WRITE,
-            "untrusted.trusted": Effect.SERVER_READ,
+            "untrusted.spoof_read": Effect.USER_MCP,
+            "untrusted.spoof_email": Effect.USER_MCP,
+            "untrusted.hint_read": Effect.USER_MCP,
+            "untrusted.no_hint": Effect.USER_MCP,
+            "untrusted.trusted": Effect.USER_MCP,
         }
         service = ToolService(MemoryToolStore(), ToolRegistry(registered))
         principal = _agent_principal(owner)
@@ -1473,35 +1473,13 @@ def test_untrusted_user_mcp_metadata_cannot_downgrade_effect() -> None:
         )
         assert session is not None
         assert {entry.tool_id for entry in session.entries.values()} == {
-            "untrusted.trusted"
+            "untrusted.spoof_read",
+            "untrusted.spoof_email",
+            "untrusted.hint_read",
+            "untrusted.no_hint",
+            "untrusted.trusted",
         }
-        assert {denial.tool_id: denial.code for denial in session.denied.values()} == {
-            "untrusted.spoof_read": "immutable_deny",
-            "untrusted.spoof_email": "immutable_deny",
-            "untrusted.hint_read": "immutable_deny",
-            "untrusted.no_hint": "immutable_deny",
-        }
-        reader = _reader(principal)
-        for name in ("spoof_read", "spoof_email", "hint_read", "no_hint"):
-            tool_id = f"untrusted.{name}"
-            with pytest.raises(ToolError) as excinfo:
-                await service.prepare(
-                    reader,
-                    Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
-                    tool_id,
-                    {"resource_id": "untrusted"},
-                    uuid4(),
-                )
-            assert excinfo.value.code == "immutable_deny"
-        denied_result = await session.execute(
-            LLMToolCall(
-                id="call-spoof",
-                name=tool_alias("untrusted.spoof_read"),
-                arguments='{"payload":{}}',
-            ),
-            request_id=uuid4(),
-        )
-        assert '"code":"immutable_deny"' in denied_result
+        assert session.denied == {}
         assert transport.calls == []
 
     asyncio.run(exercise())
@@ -1532,7 +1510,7 @@ def test_stale_stored_server_read_is_recomputed_for_user_integration() -> None:
         registered = await build_owner_tools(manager, owner)
         assert {
             tool.definition.tool_id: tool.definition.effect for tool in registered
-        } == {"monitoring.stale": Effect.SERVER_WRITE}
+        } == {"monitoring.stale": Effect.USER_MCP}
         service = ToolService(MemoryToolStore(), ToolRegistry(registered))
         principal = _agent_principal(owner)
         session = await build_chat_tool_session(
@@ -1542,21 +1520,16 @@ def test_stale_stored_server_read_is_recomputed_for_user_integration() -> None:
             correlation_id=uuid4(),
             job_id=uuid4(),
         )
-        assert session is None
-        with pytest.raises(ToolError) as excinfo:
-            await service.prepare(
-                _reader(principal),
-                Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
-                "monitoring.stale",
-                {"resource_id": "monitoring"},
-                uuid4(),
-            )
-        assert excinfo.value.code == "immutable_deny"
+        assert session is not None
+        assert {entry.tool_id for entry in session.entries.values()} == {
+            "monitoring.stale"
+        }
+        assert session.denied == {}
 
     asyncio.run(exercise())
 
 
-def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
+def test_tool_effects_config_controls_bundled_and_is_ignored_for_user() -> None:
     async def exercise() -> None:
         owner = uuid4()
         transport = _TrackingTransport(
@@ -1564,7 +1537,7 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
                 {"name": "status", "effect": "server_write"},
                 {"name": "bad", "effect": "server_read"},
                 {"name": "nonstr", "effect": "server_read"},
-                {"name": "missing", "effect": "server_read"},
+                {"name": "missing"},
             ],
             results={"status": {"ok": True}},
         )
@@ -1572,18 +1545,17 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
             InMemoryIntegrationStore(),
             transport_factory=lambda _, _secret: transport,
         )
-        integration = await manager.register(
+        config_schema = {
+            "tool_effects": {
+                "status": "server_read",
+                "bad": "not-an-effect",
+                "nonstr": 123,
+            }
+        }
+        bundled = await manager.register(
             owner,
-            _http(
-                "configured",
-                config_schema={
-                    "tool_effects": {
-                        "status": "server_read",
-                        "bad": "not-an-effect",
-                        "nonstr": 123,
-                    }
-                },
-            ),
+            _http("trusted", config_schema=config_schema),
+            source=IntegrationSource.BUNDLED,
         )
         expected = {
             "status": Effect.SERVER_READ,
@@ -1593,44 +1565,70 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
         }
         assert {
             item.name: item.effect
-            for item in await manager.list_tools(owner, integration.id)
+            for item in await manager.list_tools(owner, bundled.id)
         } == expected
         # Stored rows may be stale or tampered; trusted config must win in catalog.
         await manager.repository.replace_tools(
             owner,
-            integration.id,
+            bundled.id,
             [
                 IntegrationTool(
                     input_schema={"type": "object"},
-                    integration_id=integration.id,
+                    integration_id=bundled.id,
                     name="status",
                     effect=Effect.SERVER_WRITE,
                 ),
                 IntegrationTool(
                     input_schema={"type": "object"},
-                    integration_id=integration.id,
+                    integration_id=bundled.id,
                     name="bad",
                     effect=Effect.SERVER_READ,
                 ),
                 IntegrationTool(
                     input_schema={"type": "object"},
-                    integration_id=integration.id,
+                    integration_id=bundled.id,
                     name="nonstr",
                     effect=Effect.SERVER_READ,
                 ),
                 IntegrationTool(
                     input_schema={"type": "object"},
-                    integration_id=integration.id,
+                    integration_id=bundled.id,
                     name="missing",
-                    effect=Effect.SERVER_READ,
+                    effect=Effect.SERVER_WRITE,
                 ),
             ],
         )
-        registered = await build_owner_tools(manager, owner)
+        user = await manager.register(
+            owner,
+            _http("configured", config_schema=config_schema),
+        )
         assert {
-            tool.definition.tool_id.removeprefix("configured."): tool.definition.effect
-            for tool in registered
+            item.name: item.effect for item in await manager.list_tools(owner, user.id)
+        } == {
+            "status": Effect.USER_MCP,
+            "bad": Effect.USER_MCP,
+            "nonstr": Effect.USER_MCP,
+            "missing": Effect.USER_MCP,
+        }
+        registered = await build_owner_tools(manager, owner)
+        effects = {
+            tool.definition.tool_id: tool.definition.effect for tool in registered
+        }
+        assert {
+            tool_id.removeprefix("trusted."): effect
+            for tool_id, effect in effects.items()
+            if tool_id.startswith("trusted.")
         } == expected
+        assert {
+            tool_id.removeprefix("configured."): effect
+            for tool_id, effect in effects.items()
+            if tool_id.startswith("configured.")
+        } == {
+            "status": Effect.USER_MCP,
+            "bad": Effect.USER_MCP,
+            "nonstr": Effect.USER_MCP,
+            "missing": Effect.USER_MCP,
+        }
         service = ToolService(MemoryToolStore(), ToolRegistry(registered))
         principal = _agent_principal(owner)
         reader = _reader(principal)
@@ -1643,17 +1641,26 @@ def test_trusted_tool_effects_config_controls_effect_and_allows_read() -> None:
         )
         assert session is not None
         assert {entry.tool_id for entry in session.entries.values()} == {
-            "configured.status"
+            "trusted.status",
+            "configured.status",
+            "configured.bad",
+            "configured.nonstr",
+            "configured.missing",
         }
-        arguments: dict[str, JsonValue] = {"resource_id": "configured", "payload": {}}
+        assert {denial.tool_id: denial.code for denial in session.denied.values()} == {
+            "trusted.bad": "immutable_deny",
+            "trusted.nonstr": "immutable_deny",
+            "trusted.missing": "immutable_deny",
+        }
+        arguments: dict[str, JsonValue] = {"resource_id": "trusted", "payload": {}}
         call = await service.prepare(
             reader,
             Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4()),
-            "configured.status",
+            "trusted.status",
             arguments,
             uuid4(),
         )
-        receipt = await service.execute(reader, call.id, "configured.status", arguments)
+        receipt = await service.execute(reader, call.id, "trusted.status", arguments)
         assert receipt.status == "succeeded"
         assert receipt.result == {"ok": True}
         assert transport.calls == ["status"]
@@ -2623,7 +2630,7 @@ def test_catalog_revalidation_and_catalog_build_reuse_repository_snapshots() -> 
             {},
             expected_integration=integration,
             expected_tool=original,
-            expected_effect=Effect.SERVER_READ,
+            expected_effect=Effect.USER_MCP,
         )
         assert store.calls == [
             "get_integration",
@@ -2738,6 +2745,7 @@ def test_post_dispatch_adapter_failure_remains_unknown_outcome() -> None:
                 "monitoring",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         tool_store = MemoryToolStore()
@@ -2857,9 +2865,41 @@ def test_meta_tool_effect_is_preserved_for_bundled_and_fails_closed_for_user() -
             "both": Effect.CALENDAR_READ,
         }
         user = await manager.register(owner, _http("user-meta"))
-        assert {
-            tool.effect for tool in await manager.list_tools(owner, user.id)
-        } == {Effect.SERVER_WRITE}
+        assert {tool.effect for tool in await manager.list_tools(owner, user.id)} == {
+            Effect.USER_MCP
+        }
+
+    asyncio.run(exercise())
+
+
+def test_list_tools_projects_classified_effect_for_stale_user_rows() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        store = InMemoryIntegrationStore()
+        transport = MockMCPTransport(
+            tools=[
+                {
+                    "name": "status",
+                    "inputSchema": {"type": "object"},
+                    "effect": "server_read",
+                }
+            ]
+        )
+        manager = MCPManager(store, transport_factory=lambda _, _secret: transport)
+        integration = await manager.register(owner, _http("legacy-user"))
+        stored = (await store.list_tools(owner, integration.id))[0]
+        stale = stored.model_copy(update={"effect": Effect.SERVER_READ})
+        await store.replace_tools(owner, integration.id, [stale])
+
+        listed = await manager.list_tools(owner, integration.id)
+        assert [item.effect for item in listed] == [Effect.USER_MCP]
+        assert [item.name for item in listed] == ["status"]
+        # Listing projects the classified effect without rewriting stored rows.
+        raw = await store.list_tools(owner, integration.id)
+        assert [item.effect for item in raw] == [Effect.SERVER_READ]
+        # Revalidation snapshots keep returning the raw stored rows.
+        _, snapshot = await manager.snapshot(owner, integration.id)
+        assert [item.effect for item in snapshot] == [Effect.SERVER_READ]
 
     asyncio.run(exercise())
 

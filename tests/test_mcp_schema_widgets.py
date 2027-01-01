@@ -588,6 +588,7 @@ def test_catalog_skips_schemaless_tools_and_owner_widgets_require_offered_tool()
                 endpoint=f"https://{HTTP_HOST}/mcp",
                 config_schema={"tool_effects": {"status": "server_read"}},
             ),
+            source=IntegrationSource.BUNDLED,
         )
         registered = await build_owner_tools(manager, owner)
         assert [tool.definition.tool_id for tool in registered] == ["monitoring.status"]
@@ -729,6 +730,7 @@ async def _chat_manager(
             endpoint=f"https://{HTTP_HOST}/mcp",
             config_schema={"tool_effects": {"status": "server_read"}},
         ),
+        source=IntegrationSource.BUNDLED,
     )
     return manager, integrations, transport
 

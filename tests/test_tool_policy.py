@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import JsonValue
 
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.tools import install_tools
@@ -15,16 +16,21 @@ from pda_mail.service import MailAccountService
 from pda_mcp.registry import MCPToolArguments
 from pda_persistence.mail_memory import InMemoryMailStore
 from pda_persistence.tools import MemoryToolStore
+from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
     Policy,
+    Principal,
     RegisteredTool,
     ToolArguments,
     ToolAudit,
     ToolCall,
     ToolDefinition,
+    ToolError,
     ToolRegistry,
     ToolUnavailable,
+    Trace,
+    content_hash,
 )
 from test_auth import (
     ORIGIN,
@@ -879,3 +885,166 @@ def test_legacy_v1_audit_events_are_accepted_for_reads():
     assert legacy_approved.schema_version == 1
     with pytest.raises(ValueError):
         ToolAudit.model_validate({**base, "schema_version": 2, "event": "approved"})
+
+
+def user_mcp_tool_fixture(
+    *, effect=Effect.USER_MCP, enabled=True, roles=frozenset({"owner"})
+):
+    calls = []
+
+    async def invoke(arguments, context):
+        calls.append((arguments.model_dump(), context))
+        return {"accepted": True}
+
+    tool = RegisteredTool(
+        ToolDefinition(
+            tool_id="fixture",
+            effect=effect,
+            argument_type=Arguments,
+            roles=roles,
+            resources=frozenset({"doc-1"}),
+            enabled=enabled,
+            transport="mcp",
+        ),
+        invoke,
+    )
+    return tool, calls
+
+
+def principal_for(*, source="agent"):
+    return Principal(
+        owner_id=uuid4(),
+        session_id=uuid4(),
+        mode="enforce",
+        authenticated=True,
+        source=source,
+    )
+
+
+def reader_for(principal):
+    async def read(*, revalidate: bool = False):
+        del revalidate
+        return principal
+
+    return read
+
+
+def trace_for():
+    return Trace(correlation_id=uuid4(), request_id=uuid4(), job_id=uuid4())
+
+
+def test_agent_user_mcp_call_fails_closed_without_permission_filter():
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture()
+        store = MemoryToolStore()
+        service = ToolService(store, ToolRegistry([tool]))
+        assert service.permission_filter is None
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        with pytest.raises(ToolError) as prepare_error:
+            await service.prepare(reader, trace_for(), "fixture", arguments, uuid4())
+        assert prepare_error.value.code == "permission_filter_unavailable"
+        assert prepare_error.value.status == 403
+        assert calls == []
+
+        # A call bound to the agent still fails closed at check and execute.
+        now = time.time()
+        trace = trace_for()
+        call = ToolCall(
+            id=uuid4(),
+            principal=principal,
+            trace=trace,
+            tool_id="fixture",
+            resource_id="doc-1",
+            arguments_hash=content_hash(arguments),
+            definition_hash=tool.definition.fingerprint(),
+            policy_version=service.policy.version,
+            idempotency_key=uuid4(),
+            request_hash="a" * 64,
+            decision="allow",
+            status="ready",
+            created_at=now,
+            expires_at=now + 300,
+        )
+        await store.create(
+            call,
+            service.audit(principal, trace, "fixture", "proposed", "allow", call=call),
+        )
+        with pytest.raises(ToolError) as check_error:
+            service.check(call, principal, "fixture", arguments)
+        assert check_error.value.code == "permission_filter_unavailable"
+        with pytest.raises(ToolError) as check_async_error:
+            await service.check_async(call, principal, "fixture", arguments)
+        assert check_async_error.value.code == "permission_filter_unavailable"
+        with pytest.raises(ToolError) as execute_error:
+            await service.execute(reader, call.id, "fixture", arguments)
+        assert execute_error.value.code == "permission_filter_unavailable"
+        assert execute_error.value.status == 403
+        assert calls == []
+        assert store.calls[call.id].status == "ready"
+
+    asyncio.run(exercise())
+
+
+def test_user_direct_user_mcp_call_succeeds_without_permission_filter():
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture()
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        assert service.permission_filter is None
+        principal = principal_for(source="user")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        call = await service.prepare(reader, trace_for(), "fixture", arguments, uuid4())
+        receipt = await service.execute(reader, call.id, "fixture", arguments)
+        assert receipt.status == "succeeded"
+        assert receipt.result == {"accepted": True}
+        assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("effect", "update", "expected_code"),
+    [
+        (Effect.SERVER_WRITE, {}, "immutable_deny"),
+        (Effect.USER_MCP, {"enabled": False}, "tool_disabled"),
+        (Effect.USER_MCP, {"roles": frozenset()}, "tool_scope_denied"),
+        (Effect.USER_MCP, {"resources": frozenset()}, "resource_scope_denied"),
+    ],
+)
+def test_policy_denials_take_precedence_over_permission_filter_guard(
+    effect, update, expected_code
+):
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture(effect=effect)
+        tool = replace(tool, definition=tool.definition.model_copy(update=update))
+        service = ToolService(MemoryToolStore(), ToolRegistry([tool]))
+        assert service.permission_filter is None
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(
+                reader,
+                trace_for(),
+                "fixture",
+                arguments,
+                uuid4(),
+            )
+        assert excinfo.value.code == expected_code
+        assert calls == []
+
+    asyncio.run(exercise())

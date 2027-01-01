@@ -97,6 +97,7 @@ test("transportSummary distinguishes HTTP, STDIO and native adapters", () => {
 test("effectLabel maps known effects and preserves unknown values", () => {
   assert.equal(effectLabel("server_read"), "서버 읽기");
   assert.equal(effectLabel("calendar_write"), "일정 쓰기");
+  assert.equal(effectLabel("user_mcp"), "사용자 MCP");
   assert.equal(effectLabel("future_effect"), "future_effect");
 });
 
@@ -109,6 +110,14 @@ test("summarizeToolEffects lists unique permission labels", () => {
   assert.equal(
     summarizeToolEffects([tool("status", "server_read"), tool("restart", "server_write")]),
     "2개 도구 · 서버 읽기, 서버 쓰기",
+  );
+  assert.equal(
+    summarizeToolEffects([
+      tool("custom_a", "user_mcp"),
+      tool("custom_b", "user_mcp"),
+      tool("status", "server_read"),
+    ]),
+    "3개 도구 · 사용자 MCP, 서버 읽기",
   );
 });
 

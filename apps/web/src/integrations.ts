@@ -209,6 +209,7 @@ export const EFFECT_LABELS: Record<string, string> = {
   smart_home_read: "스마트홈 읽기",
   smart_home_write: "스마트홈 쓰기",
   message_send: "메시지 발송",
+  user_mcp: "사용자 MCP",
 };
 
 export const INTEGRATION_ERROR_LABELS: Record<string, string> = {

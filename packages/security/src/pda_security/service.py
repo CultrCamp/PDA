@@ -9,6 +9,7 @@ from pydantic import JsonValue, ValidationError
 from pda_security.audit_bridge import emit_audit_write_failed
 from pda_security.schema import validate_instance
 from pda_security.tools import (
+    Effect,
     ExecutionReceipt,
     MailSendPolicy,
     Policy,
@@ -40,6 +41,7 @@ class ToolService:
         timeout: float = 10,
         policy: Policy | None = None,
         mail_send: MailSendPolicy | None = None,
+        permission_filter: object | None = None,
     ) -> None:
         if ttl <= 0 or timeout <= 0 or not math.isfinite(timeout):
             raise ValueError("Invalid tool call TTL")
@@ -47,6 +49,7 @@ class ToolService:
         self.ttl, self.policy = ttl, policy or Policy()
         self.timeout = timeout
         self.mail_send = mail_send
+        self.permission_filter = permission_filter
 
     @property
     def store(self) -> ToolStore:
@@ -103,6 +106,12 @@ class ToolService:
         decision = await self.policy.evaluate_async(
             tool.definition, validated, principal, mail_send=self.mail_send
         )
+        if (
+            tool.definition.effect is Effect.USER_MCP
+            and principal.source == "agent"
+            and self.permission_filter is None
+        ):
+            raise ToolError("permission_filter_unavailable", 403)
         return tool, validated, decision
 
     def resolve(
@@ -110,6 +119,12 @@ class ToolService:
     ) -> tuple[RegisteredTool, ToolArguments, Literal["allow"]]:
         tool, validated = self._validate(tool_id, arguments)
         decision = self.policy.evaluate(tool.definition, validated, principal)
+        if (
+            tool.definition.effect is Effect.USER_MCP
+            and principal.source == "agent"
+            and self.permission_filter is None
+        ):
+            raise ToolError("permission_filter_unavailable", 403)
         return tool, validated, decision
 
     def _namespace_of(self, tool_id: str) -> Literal["tool", "widget"]:
