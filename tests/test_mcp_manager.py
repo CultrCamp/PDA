@@ -211,7 +211,19 @@ def test_refresh_validates_input_schema_ignores_mcp_schema_hash_and_bounds_warni
         stored = {
             tool.name: tool for tool in await manager.list_tools(owner, created.id)
         }
-        assert set(stored) == {"ok", "missing_output_ok"}
+        assert set(stored) == {
+            "ok",
+            "missing_output_ok",
+            "no_schema",
+            "remote_ref",
+        }
+        # A missing schema defaults to an open object schema; a schema with
+        # constructs we do not implement is stored as sent (ADR-017).
+        assert stored["no_schema"].input_schema == {"type": "object"}
+        assert stored["remote_ref"].input_schema == {
+            "type": "object",
+            "$ref": "https://evil.example/schema.json",
+        }
         assert len(stored["ok"].description) == MAX_TOOL_DESCRIPTION_CHARS
         assert stored["ok"].schema_hash == canonical_hash(
             {
@@ -237,7 +249,7 @@ def test_refresh_validates_input_schema_ignores_mcp_schema_hash_and_bounds_warni
             for record in caplog.records
             if record.levelno == logging.WARNING
         ]
-        assert len(warnings) == 5
+        assert len(warnings) == 3
         assert all(len(message) < 256 for message in warnings)
         assert all("\n" not in message for message in warnings)
         assert all("forged-hash" not in message for message in warnings)

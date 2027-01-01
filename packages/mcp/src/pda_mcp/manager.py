@@ -94,7 +94,7 @@ from pda_mcp.transports import (
     validate_cwd_runtime,
 )
 from pda_security.safe_destination import SafeDestinationValidator
-from pda_security.schema import SchemaError, validate_instance, validate_tool_schema
+from pda_security.schema import accept_tool_schema, validate_instance
 from pda_security.tools import (
     Effect,
     ToolAudit,
@@ -1786,24 +1786,21 @@ class MCPManager:
                     _safe_log_text(raw_name),
                 )
                 continue
-            try:
-                input_schema = validate_tool_schema(item.get("inputSchema"))
-                properties = input_schema.get("properties")
-                if isinstance(properties, Mapping) and "resource_id" in properties:
-                    raise SchemaError("schema_invalid")
-                raw_output = item.get("outputSchema")
-                output_schema = (
-                    validate_tool_schema(raw_output) if raw_output is not None else None
-                )
-            except SchemaError as exc:
+            # The MCP schema is an external spec consumed as-is (ADR-017): it is
+            # never validated or rejected as a condition for using the tool.
+            input_schema = accept_tool_schema(item.get("inputSchema"))
+            if input_schema is None:
+                input_schema = {"type": "object"}
+            properties = input_schema.get("properties")
+            if isinstance(properties, Mapping) and "resource_id" in properties:
                 rejected_schemas.add(name)
                 logger.warning(
-                    "mcp_tool_schema_rejected integration_id=%s tool=%r code=%s",
+                    "mcp_tool_rejected integration_id=%s tool=%r code=reserved_property",
                     integration.id,
                     _safe_log_text(name),
-                    exc.code,
                 )
                 continue
+            output_schema = accept_tool_schema(item.get("outputSchema"))
             raw_description = item.get("description", "")
             description = (
                 raw_description[:MAX_TOOL_DESCRIPTION_CHARS]

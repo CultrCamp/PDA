@@ -118,8 +118,8 @@ def _retry_index_from_trace() -> int | None:
 MAX_TOOL_DESCRIPTION_CHARS = 1024
 # Native Pydantic tool schemas keep the smaller model-facing bound.
 MAX_TOOL_SCHEMA_BYTES = 8192
-# MCP input schemas are already bounded by discovery/storage (MAX_SCHEMA_BYTES);
-# the model-facing cap matches that bound so stored schemas are not re-rejected.
+# MCP input schemas are stored as sent (ADR-017); this is only the model-facing
+# payload bound shared with MAX_SCHEMA_BYTES.
 MAX_MCP_TOOL_SCHEMA_BYTES = MAX_SCHEMA_BYTES
 MAX_TOOL_ARGUMENT_BYTES = 16384
 MAX_TOOL_RESULT_BYTES = 16384

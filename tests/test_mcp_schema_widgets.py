@@ -434,11 +434,13 @@ def test_manager_records_sanitized_widget_generation_audit() -> None:
     asyncio.run(exercise())
 
 
-def test_schema_invalid_tool_is_rejected_with_tool_schema_invalid_code() -> None:
+def test_tool_with_unvalidated_schema_stays_usable() -> None:
     async def exercise() -> None:
         manager = MCPManager(
             InMemoryIntegrationStore(),
-            transport_factory=lambda _, _secret: MockMCPTransport(),
+            transport_factory=lambda _, _secret: MockMCPTransport(
+                results={"bad": {"ok": True}}
+            ),
         )
 
         async def discover(integration, config):
@@ -469,9 +471,14 @@ def test_schema_invalid_tool_is_rejected_with_tool_schema_invalid_code() -> None
                 endpoint=f"https://{HTTP_HOST}/mcp",
             ),
         )
-        with pytest.raises(ToolError) as excinfo:
-            await manager.call_tool(owner, created.id, "bad", {})
-        assert excinfo.value.code == "tool_schema_invalid"
+        # The schema document is stored as sent and never rejects the tool (ADR-017).
+        tools = await manager.list_tools(owner, created.id)
+        assert [tool.name for tool in tools] == ["ok", "bad"]
+        assert tools[1].input_schema == {
+            "type": "object",
+            "$ref": "https://evil.example/schema.json",
+        }
+        assert await manager.call_tool(owner, created.id, "bad", {}) == {"ok": True}
 
         # Legacy stored tools without input_schema are rejected before dispatch too.
         await manager.repository.replace_tools(
@@ -492,7 +499,7 @@ def test_schema_invalid_tool_is_rejected_with_tool_schema_invalid_code() -> None
     asyncio.run(exercise())
 
 
-def test_manager_skips_invalid_output_schema_and_resource_id_property(
+def test_manager_keeps_output_schema_and_skips_reserved_resource_id_property(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def exercise() -> None:
@@ -508,7 +515,7 @@ def test_manager_skips_invalid_output_schema_and_resource_id_property(
                     "inputSchema": {"type": "object"},
                 },
                 {
-                    "name": "bad_output",
+                    "name": "ref_output",
                     "inputSchema": {"type": "object"},
                     "outputSchema": {
                         "type": "object",
@@ -540,13 +547,16 @@ def test_manager_skips_invalid_output_schema_and_resource_id_property(
                     endpoint=f"https://{HTTP_HOST}/mcp",
                 ),
             )
-        assert [t.name for t in await manager.list_tools(owner, created.id)] == ["ok"]
+        assert [t.name for t in await manager.list_tools(owner, created.id)] == [
+            "ok",
+            "ref_output",
+        ]
         warnings = [
             record.getMessage()
             for record in caplog.records
             if record.levelno == logging.WARNING
         ]
-        assert len(warnings) == 2
+        assert len(warnings) == 1
         assert all("evil.example" not in message for message in warnings)
 
     asyncio.run(exercise())
