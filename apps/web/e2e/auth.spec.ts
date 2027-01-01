@@ -111,14 +111,14 @@ test("owner registers, logs in, recovers and revokes with a browser Passkey", as
     await page.getByLabel("복구 코드", { exact: true }).fill(code);
     await page.getByLabel("Passkey 이름 (선택)", { exact: true }).fill("복구 Passkey");
     await page.getByRole("button", { name: "접근 복구 후 Passkey 등록" }).click();
-    await expect(page.getByText("노트북 Passkey", { exact: true })).toBeVisible();
     await expect(page.getByText("복구 Passkey", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Passkey 삭제" })).toHaveCount(2);
+    await expect(page.getByText("노트북 Passkey", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Passkey 삭제" })).toHaveCount(1);
     const rowOffsets = await page.locator(".auth-list li").evaluateAll((rows) => rows.map((row) => {
-      const label = row.querySelector("span")?.getBoundingClientRect();
+      const content = row.firstElementChild?.getBoundingClientRect();
       const button = row.querySelector("button")?.getBoundingClientRect();
-      if (!label || !button) return Infinity;
-      return Math.abs((label.top + label.height / 2) - (button.top + button.height / 2));
+      if (!content || !button) return Infinity;
+      return Math.abs((content.top + content.height / 2) - (button.top + button.height / 2));
     }));
     expect(rowOffsets.length).toBeGreaterThan(0);
     expect(Math.max(...rowOffsets)).toBeLessThan(2);

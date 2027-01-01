@@ -411,7 +411,7 @@ def _wait_ready(
             )
         try:
             with urllib.request.urlopen(
-                origin + "/api/v1/auth/status", context=context, timeout=2
+                origin + "/api/v1/auth/status", context=context, timeout=5
             ) as response:
                 if response.status == 200:
                     return

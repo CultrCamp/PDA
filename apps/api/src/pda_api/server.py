@@ -1469,8 +1469,11 @@ LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
 
 def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int]:
     parsed = urlsplit(origin)
+    port = parsed.port or 443
+    if bind_host is not None:
+        return bind_host, port
     host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
-    return host, 9444
+    return host, port
 
 
 def create_server_app_from_config() -> FastAPI:
