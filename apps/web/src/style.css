@@ -222,6 +222,11 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   overflow: hidden;
 }
 .pda-settings-layout { grid-template-columns: 220px minmax(0, 1fr); }
+/* Collapsed sidebar rail: 1.5x the 18px icon size (27px). */
+.pda-layout[data-sidebar-collapsed="true"],
+.pda-settings-layout[data-sidebar-collapsed="true"] {
+  grid-template-columns: 27px minmax(0, 1fr);
+}
 .app-shell { height: 100dvh; display: flex; flex-direction: column; }
 .app-shell > .pda-layout { flex: 1; min-height: 0; height: auto; }
 
@@ -261,13 +266,25 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .nav-item-main svg { flex: none; }
 .nav-item-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-item-side { font-size: 11px; color: var(--color-text-muted); }
-.app-sidebar[data-collapsed="true"] { padding-inline: 8px; }
+/* Collapsed rail internals: 27px column minus 1px border leaves 26px inner width. */
+.app-sidebar[data-collapsed="true"] { padding-inline: 0; align-items: center; }
 .app-sidebar[data-collapsed="true"] .nav-item-label { display: none; }
-.app-sidebar[data-collapsed="true"] .nav-item { justify-content: center; padding-inline: 6px; }
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-row { justify-content: center; width: 100%; }
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-button { width: 24px; height: 24px; padding: 0; }
+.app-sidebar[data-collapsed="true"] .sidebar-nav,
+.app-sidebar[data-collapsed="true"] .sidebar-footer { width: 100%; align-items: center; }
+.app-sidebar[data-collapsed="true"] .nav-item { width: 24px; padding-inline: 0; justify-content: center; }
 .app-sidebar[data-collapsed="true"] .nav-item-side { display: none; }
-.app-sidebar[data-collapsed="true"] .sidebar-telemetry { justify-content: center; }
+.app-sidebar[data-collapsed="true"] .sidebar-divider { width: 100%; }
+.app-sidebar[data-collapsed="true"] .sidebar-telemetry { width: 100%; justify-content: center; }
 .app-sidebar[data-collapsed="true"] .sidebar-telemetry .ui-status-chip { display: none; }
-.app-sidebar[data-collapsed="true"] .sidebar-pwa-button { margin-left: 0; }
+.app-sidebar[data-collapsed="true"] .sidebar-pwa-button {
+  width: 24px; height: 24px; padding: 0; margin-left: 0;
+}
+/* Keep focus rings inside the 27px rail so they stay fully visible. */
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-button:focus-visible,
+.app-sidebar[data-collapsed="true"] .nav-item:focus-visible,
+.app-sidebar[data-collapsed="true"] .sidebar-pwa-button:focus-visible { outline-offset: -2px; }
 .connection { font-size: 11px; color: var(--color-text-muted); }
 
 .companion {
@@ -1507,6 +1524,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 /* ---------- Responsive: Fold (768–1199px) ---------- */
 @media (min-width: 768px) and (max-width: 1199.98px) {
   .pda-layout, .pda-settings-layout { grid-template-columns: 200px minmax(0, 1fr); }
+  .pda-layout[data-sidebar-collapsed="true"],
+  .pda-settings-layout[data-sidebar-collapsed="true"] {
+    grid-template-columns: 27px minmax(0, 1fr);
+  }
   .chat-workspace {
     grid-template-columns: minmax(0, 280px) 32px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
@@ -1539,7 +1560,9 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 
 /* ---------- Responsive: Mobile (<768px) ---------- */
 @media (max-width: 767.98px) {
-  .pda-layout, .pda-settings-layout {
+  .pda-layout, .pda-settings-layout,
+  .pda-layout[data-sidebar-collapsed="true"],
+  .pda-settings-layout[data-sidebar-collapsed="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
