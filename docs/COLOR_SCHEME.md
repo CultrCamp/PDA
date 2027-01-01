@@ -1,23 +1,23 @@
 # 컬러 스킴과 의미론적 디자인 토큰
 
-기준일: 2026-12-25 (KST). 이 문서는 [ADR-027](adrs/ADR-027.md)의 기술 설계를 설명한다. 현재 구현 조사 결과, 토큰 인벤토리, 목표 계약, 마이그레이션, 내장 컬러 스킴, 접근성, UI, 테스트 전략을 담는다. 이번 작업에서는 문서만 변경하며 애플리케이션 코드·DB 스키마·런타임 설정·저장 데이터를 변경하지 않는다.
+기준일: 2026-12-25 (KST), 구현 동기화: 2027-01-01 (KST). 이 문서는 [ADR-027](adrs/ADR-027.md)의 기술 설계와 `#125`–`#139` 구현 결과를 설명한다. 현재 구현 조사 결과, 토큰 인벤토리, 목표 계약, 마이그레이션, 내장 컬러 스킴, 접근성, UI, 테스트 전략을 담는다. §1은 v1 기준선과 구현 동기화된 현행 차이를 설명한다.
 
 ## 1. 현행 구현 분석
 
 ### 1.1 컬러 스킴 데이터 모델과 저장
 
 - 타입과 상수는 `apps/web/src/appearance.ts`에 있다. `PALETTE_COLOR_KEYS`는 Catppuccin 26색 키(`rosewater`부터 `crust`까지)를 정의하고, `ColorSkin`은 `id`, `scheme`, `palette`, `brightness`, `colors`, `builtin`을 가진다.
-- 내장 컬러 스킴은 `BUILTIN_SKINS`의 Catppuccin 4종(`Latte`, `Frappé`, `Macchiato`, `Mocha`)과 Penpot `PDA` 디자인 토큰을 옮긴 `Affection/Dark`(26색 팔레트, 프로젝트 자체 정의)다. 각 컬러 스킴은 26색을 모두 가진다. 기본 컬러 스킴은 `Catppuccin/Latte`다(2026-12-26 사용자 결정).
-- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. `Catppuccin`과 `Affection` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
+- 내장 컬러 스킴은 5개 스킴 16개 외부 프리셋(`Catppuccin` 4종: `Latte`, `Frappé`, `Macchiato`, `Mocha`; `Rosé Pine` 3종: `Dawn`, `Main`, `Moon`; `Flexoki` 2종: `Light`, `Dark`; `Tokyo Night` 4종: `Day`, `Night`, `Storm`, `Moon`; `Kanagawa` 3종: `Lotus`, `Wave`, `Dragon`)과 Penpot `PDA` 디자인 토큰을 옮긴 프로젝트 자체 정의 `Affection/Dark`다. 내장 목록은 `ALL_BUILTIN_SKINS`(v2 프리셋 16개 + `Affection/Dark`)로 제공한다. v1 `BUILTIN_SKINS`(Catppuccin 4종 + `Affection/Dark`, 26색 팔레트)는 레거시 호환을 위해 그대로 export한다. 기본 컬러 스킴은 `Catppuccin/Latte`다(2026-12-26 사용자 결정).
+- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 6개(`Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
 - 색 값은 `normalizeHexColor`가 `#rrggbb` 또는 `rrggbb`를 소문자 `#rrggbb`로 정규화한다. 6자리 16진수만 허용하며 알파 채널은 저장할 수 없다.
-- `validateCustomSkin`은 스킴·팔레트 이름, 밝기(`light`/`dark`), 26색 값, 중복 ID를 검증한다. `withCustomSkin`, `withoutCustomSkin`이 추가·수정·삭제를 처리하고, 활성 컬러 스킴을 삭제하면 기본 컬러 스킴으로 돌아간다.
-- 저장 레코드는 `localStorage`의 `pda:appearance` 키에 `version: 1`, `layout`, `skin`, `customSkins`로 보관한다. `parseAppearanceRecord`는 손상된 레코드, 알 수 없는 레이아웃·컬러 스킴을 기본값으로 폴백하고 유효한 사용자 컬러 스킴은 보존한다. 저장소 접근이 실패하면 메모리 상태로 동작한다.
-- 같은 기기의 다른 탭에는 `pda:appearance` 사용자 정의 이벤트와 `storage` 이벤트로 변경을 전파한다. 서버 API, DB, 기기 간 동기화, 파일 가져오기·내보내기 UI는 없다. 목표 계약에서는 레이아웃 팩과 컬러 스킴을 서버 전역으로 저장·동기화한다(ADR-018, FR-13.15).
-- 컬러 스킴 적용은 `useAppearance.ts`의 `applyAppearanceToRoot`가 `document.documentElement`에 `data-layout`, `style.colorScheme`, `deriveColorTokens` 결과를 CSS 사용자 속성으로 설정한다. `colorSchemeFor`는 `brightness`를 `light`/`dark`로 변환한다.
+- v2 사용자 정의 컬러 스킴은 `parseThemeDefinition`과 `validateThemeEditorInput`이 스킴·팔레트 이름, 밝기(`light`/`dark`), 필수 15토큰, 파생 25개 오버라이드, 중복 ID를 검증한다. `withCustomTheme`, `withoutCustomTheme`이 추가·수정·삭제를 처리하고, 활성 컬러 스킴을 삭제하면 기본 컬러 스킴으로 돌아간다. v1 `validateCustomSkin`, `withCustomSkin`, `withoutCustomSkin`은 레거시 호환용으로 유지한다.
+- 저장 레코드는 `localStorage`의 `pda:appearance` 키에 `version: 2`, `layout`, `skin`, `customSkins`로 보관한다. 시작 시 `migrateStoredAppearanceToV2`가 v1 레코드를 v2로 변환하고 원본 v1 JSON을 `pda:appearance:v1-backup`에 보관한다. `parseAppearanceRecordV2`는 손상된 레코드, 알 수 없는 레이아웃·컬러 스킴을 기본값으로 폴백하고 유효한 사용자 컬러 스킴은 보존한다. 저장소 접근이 실패하면 메모리 상태로 동작한다.
+- 같은 기기의 다른 탭에는 `pda:appearance` 사용자 정의 이벤트와 `storage` 이벤트로 변경을 전파한다. 현재 구현은 기기 로컬 `localStorage` 저장이며 서버 API, DB, 기기 간 동기화, 파일 가져오기·내보내기 UI는 없다. 목표 계약에서는 레이아웃 팩과 컬러 스킴을 서버 전역으로 저장·동기화한다(ADR-018, FR-13.15). 서버 전역 동기화는 백엔드 API 구현 전까지 미구현 상태다.
+- 컬러 스킴 적용은 `useAppearance.ts`의 `applyAppearanceToRoot`가 `document.documentElement`에 `data-layout`, `style.colorScheme`, `resolvedThemeCssVariables` 결과(41개 토큰)를 CSS 사용자 속성으로 설정하고 `meta[name="theme-color"]`를 해석된 `bg` 값으로 갱신한다. `colorSchemeFor`는 `brightness`를 `light`/`dark`로 변환한다.
 
-### 1.2 현재 토큰 인벤토리
+### 1.2 토큰 인벤토리 (v1 기준선)
 
-현행 `deriveColorTokens`는 Catppuccin 26색에서 32개 `--color-*` 사용자 속성을 계산한다. `style.css`의 `:root`에는 같은 32개의 기본값(현재 `Catppuccin/Latte` 값)과 4개 별칭이 선언되어 있다.
+v1 `deriveColorTokens`는 Catppuccin 26색에서 32개 `--color-*` 사용자 속성을 계산했다. 현행 v2 구현은 `resolveThemeTokens`가 필수 15개 + 파생 26개(파생 색상 25개 + 합성 `stage-bg` 1개) = 41개 `--color-*` 사용자 속성을 계산하고, `style.css`의 `:root`에는 같은 41개의 기본값(`Catppuccin/Latte` 값)이 선언되어 있다. v1 별칭(`--green`, `--muted`, `--line`, `--stage-bg`, `--panel`)은 제거되었다.
 
 | Token | Role | Definition | Consumers | Dependencies | Derivation | Migration |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -54,7 +54,7 @@
 | `--color-scrim` | 스크림 시작 | 같음 | 캐릭터 썸네일 오버레이 | `crust` | `rgba(crust, 0.72)` | 유지, 파생 `scrim` |
 | `--color-scrim-end` | 스크림 그라디언트 끝 | 같음 | 캐릭터 썸네일 오버레이 | `crust` | `rgba(crust, 0)` | 유지, 파생 `scrim-end` |
 
-현행 별칭과 미선언 사용자 속성은 다음과 같다.
+v1 별칭과 미선언 사용자 속성은 다음과 같다.
 
 | Token | Role | Definition | Consumers | Dependencies | Derivation | Migration |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,12 +66,12 @@
 
 ### 1.3 하드코딩과 구조적 결함
 
-- `style.css`의 `:root` 기본값은 `Catppuccin/Latte` 값이다. 토큰 적용 전 초기 표시를 위한 값이지만 스킴 키를 직접 포함한다.
-- `AppearanceSettings.tsx`의 `SkinOptionContent`는 스와치에 `skin.colors.base`, `skin.colors.text`, `skin.colors.mauve`를 직접 사용한다. 컴포넌트가 특정 스킴 색상 키에 의존한다.
-- `appearance.ts`의 `contrastWarnings`는 `text`/`base`, `subtext1`/`base`, `text`/`mantle`, `text`/`surface0`, `mauve`/`base`, `base`/`mauve`, `blue`/`base` 7개 조합을 검사한다. 검사 대상이 Catppuccin 키이고, `danger-bg`, `warning-bg`, `success-bg`, `info-bg`, hover/active, 입력 테두리, 알파 합성 결과를 검사하지 않는다.
-- `index.html`의 `<meta name="theme-color" content="#255443">`, `public/manifest.webmanifest`의 `background_color` `#eef1ed`·`theme_color` `#255443`, `public/icons/icon.svg`의 색은 컬러 스킴과 연동되지 않는다. PWA 아이콘은 정적 자산으로 남길 수 있지만 `theme-color`는 구현 시 해석된 토큰으로 갱신할 필요가 있다.
+- `style.css`의 `:root` 기본값은 `Catppuccin/Latte`의 해석된 41개 토큰 값이다. 토큰 적용 전 초기 표시용이며, 스킴 팔레트 키를 직접 포함하지 않는다.
+- `AppearanceSettings.tsx`의 `SkinOptionContent`는 `skinSwatchColors(skin)`로 해석된 `base`, `text`, `primary` 토큰을 스와치에 사용한다. 컴포넌트가 특정 스킴 색상 키에 의존하지 않는다.
+- v1 `appearance.ts`의 `contrastWarnings`는 `text`/`base`, `subtext1`/`base`, `text`/`mantle`, `text`/`surface0`, `mauve`/`base`, `base`/`mauve`, `blue`/`base` 7개 조합만 검사했다. 현행 `themeContrastChecks`는 `CONTRAST_CHECK_DEFINITIONS` 41개 검사(필수 40 + 참고 1)를 sRGB 알파 합성(`compositeColorOver`) 결과로 계산하고, `themeContrastWarnings`는 필수 검사 실패만 경고로 노출한다.
+- `index.html`의 `<meta name="theme-color" content="#dce0e8">`는 기본 `Catppuccin/Latte` 해석 `bg` 값과 일치하며 `applyAppearanceToRoot`가 활성 스킴의 해석된 `bg` 값으로 런타임 갱신한다. `public/manifest.webmanifest`의 `background_color` `#0e0d18`·`theme_color` `#161425`와 `public/icons/icon.svg`의 색은 컬러 스킴과 연동되지 않는 정적 값이다.
 - `public/models/*/pack.json`의 `accent` 값은 캐릭터 모델 자산 메타데이터이며 UI 컬러 스킴과 별개다. 이번 전환 범위에서 제외한다.
-- 선언만 있고 소비처가 없는 토큰은 `--color-primary-soft`, `--color-info`다. `--color-success-border`, `--color-on-*` 상태 전경은 없다. `--color-text-subtle`, `--color-text-disabled`, `--color-primary-hover`, `--color-primary-active`, `--color-secondary`도 없다.
+- v1에서는 선언만 있고 소비처가 없는 토큰이 `--color-primary-soft`, `--color-info`였고 `--color-success-border`, `--color-on-*` 상태 전경, `--color-text-subtle`, `--color-text-disabled`, `--color-primary-hover`, `--color-primary-active`, `--color-secondary`가 없었다. 현행 v2 토큰 인벤토리(§3.1)에는 `secondary`를 제외한 41개 토큰이 모두 포함된다.
 
 ## 2. 목표 아키텍처
 
@@ -216,13 +216,13 @@ flowchart LR
 
 ### 4.2 검증과 오류 처리
 
-- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 내장 `Catppuccin`·`Affection` 스킴 이름은 사용자 정의 컬러 스킴에서 예약어다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
+- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 6개(`Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)이며 사용자 정의 컬러 스킴에서 사용할 수 없다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
 - 색: `#RRGGBB` 또는 `#RRGGBBAA`만 허용한다. 입력 시 `#` 생략과 대소문자를 정규화한다. 6자리·8자리 외 길이, 색 이름, 함수 표기, CSS 식별자, 공백이 섞인 값은 거부한다.
 - 알 수 없는 토큰 키와 지원하지 않는 스키마 버전은 오류다. 알 수 없는 최상위 메타데이터 필드는 읽을 때 무시하고 다시 직렬화하지 않는다. `__proto__`, `constructor`, `prototype` 키는 처리하지 않는다.
 - 스키마 오류가 있으면 저장·적용을 거부한다. 접근성 기준 미충족은 경고만 표시하고 저장·선택을 허용한다.
 - 저장 레코드는 `version: 2`, `layout`, `skin`, `customSkins`를 가진다. 레이아웃 선택은 `LayoutId`(`affection` 단일, 기본값 `affection`)을 사용하며 알 수 없는 값은 `affection`으로 폴백한다.
 - 컬러 스킴 직렬화·역직렬화는 같은 검증기를 사용한다. 왕복 결과는 정규화된 값과 같은 토큰 집합을 유지해야 한다. 파일 가져오기·내보내기 UI는 이번 범위 밖이지만 향후 기능도 같은 검증 계약을 사용한다.
-- 적용 실패, 손상된 레코드, 삭제된 활성 컬러 스킴은 기존 정상 컬러 스킴 또는 기본 컬러 스킴(`Catppuccin/Latte`)으로 복구한다.
+- 적용 실패, 손상된 레코드, 삭제된 활성 컬러 스킴은 기존 정상 컬러 스킴 또는 기본 컬러 스킴(`Catppuccin/Latte`)으로 복구한다. v1→v2 마이그레이션이 실패하면 원본 v1 레코드를 덮어쓰지 않고 기본 컬러 스킴으로 동작한다.
 
 ## 5. 기존 컬러 스킴 마이그레이션
 
@@ -275,10 +275,10 @@ flowchart LR
 | Catppuccin | Latte, Frappé, Macchiato, Mocha | 4 | <https://catppuccin.com/palette/>, <https://github.com/catppuccin/catppuccin> | MIT, Copyright (c) 2021 Catppuccin |
 | Rosé Pine | Dawn, Main, Moon | 3 | <https://rosepinetheme.com/palette/>, <https://github.com/rose-pine/rose-pine-theme> | MIT, Copyright (c) 2023 Rosé Pine |
 | Flexoki | Light, Dark | 2 | <https://stephango.com/flexoki>, <https://github.com/kepano/flexoki> | MIT, Copyright (c) 2023 Steph Ango |
-| Tokyo Night | Day, Night, Storm, Moon | 4 | <https://github.com/folke/tokyonight.nvim> | Apache-2.0 |
+| Tokyo Night | Day, Night, Storm, Moon | 4 | <https://github.com/folke/tokyonight.nvim> | Apache-2.0, Copyright (c) Folke Lemaitre (ported from enkia/tokyo-night-vscode-theme); 라이선스 전문은 `themeLicenses.ts`·`BUILTIN_THEME_LICENSE_NOTICES` |
 | Kanagawa | Lotus, Wave, Dragon | 3 | <https://github.com/rebelot/kanagawa.nvim> | MIT, Copyright (c) 2021 Tommaso Laurenzi |
 
-총 5개 스킴 16개 프리셋이다. 출처와 라이선스는 2026-12-24 확인 기준이다. 2026-12-26 사용자 결정으로 프로젝트 자체 디자인 토큰 기반의 `Affection/Dark`(26색, 외부 라이선스 없음)를 내장 컬러 스킴으로 추가했다.
+총 5개 스킴 16개 외부 프리셋과 프로젝트 자체 정의 `Affection/Dark`다. 출처와 라이선스는 2027-01-01 확인 기준이며, 확인한 업스트림 커밋은 `folke/tokyonight.nvim @ 5909510`, `rebelot/kanagawa.nvim @ bb85e4b`, `rose-pine/palette`, `kepano/flexoki`다. 2026-12-26 사용자 결정으로 프로젝트 자체 디자인 토큰 기반의 `Affection/Dark`(26색, 외부 라이선스 없음)를 내장 컬러 스킴으로 추가했다. 5개 외부 스킴의 출처·라이선스 고지는 `BUILTIN_THEME_LICENSE_NOTICES`로 설정 화면(`/settings/appearance`)에 표시하며, Tokyo Night는 귀속 고지와 Apache-2.0 전문을 `themeLicenses.ts`의 `APACHE_2_0_LICENSE_TEXT`로 포함한다. `/licenses` 페이지의 전체 고지 표시(ADR-028)는 아직 준비 중이다.
 
 ### 6.2 매핑 원칙
 
@@ -299,7 +299,19 @@ flowchart LR
 | Tokyo Night | `bg`, `bg_dark`, `bg_highlight`, `bg_sidebar` | `fg`, `fg_dark`, `comment` | `blue`, `cyan`, `red`, `yellow`, `green`, `magenta`, `purple` |
 | Kanagawa | `sumiInk*`/`dragonBlack*`/`lotusWhite*` | `fujiWhite`/`dragonWhite`/`lotusInk*` | `oniViolet`, `crystalBlue`/`waveAqua*`, `waveRed`/`dragonRed`, `carpYellow`/`dragonYellow`, `springGreen`/`dragonGreen*` |
 
-위 표는 매핑 방향을 정하기 위한 참고이며, 실제 값은 구현 이슈에서 공식 팔레트 파일을 다시 확인해 확정한다. 라이트·다크 변형 모두에서 모든 필수 토큰이 채워지고 대비 검사를 통과해야 한다.
+위 표는 매핑 방향을 정하기 위한 참고이며, 실제 값은 2027-01-01 공식 팔레트 파일로 다시 확인해 확정했다. 라이트·다크 변형 모두에서 모든 필수 토큰이 채워지고 대비 검사를 통과해야 한다.
+
+### 6.4 WCAG 2.2 AA 조정 기록
+
+내장 외부 프리셋은 §7.1의 텍스트·상태·포커스 검사 쌍을 통과하도록 실패한 토큰만 원래 색상 계열 안에서 최소로 조정했다. 조정 근거와 조정 전후 대비는 `appearance.ts`의 프리셋 주석과 `appearance.test.ts`의 §7.1 검사 행렬에 기록되어 있다.
+
+| 스킴 | 조정 토큰 수 | 조정 요약 |
+| --- | --- | --- |
+| Rosé Pine | 11 | Dawn 7개(`text-muted`, `primary`, `focus`, `info`, `danger`, `warning`, `success`), Main 1개(`success`), Moon 3개(`text-muted`, `danger`, `success`) |
+| Flexoki | 10 | Light 5개(`text-muted`, `primary`, `danger`, `warning`, `success`), Dark 5개(`text-muted`, `danger`, `warning`, `success`, `info`)를 같은 계열의 공식 shade로 이동 |
+| Tokyo Night | 9 | Night는 공식 팔레트 그대로(0개), Day 7개(`text`, `text-muted`, `primary`, `danger`, `warning`, `success`, `info`), Storm 1개(`danger`), Moon 1개(`text-muted`) |
+| Kanagawa | 6 | Lotus 4개(`danger`, `warning`, `success`, `info`), Wave 1개(`danger`), Dragon 1개(`danger`) |
+| Catppuccin | 0 | 공식 팔레트를 그대로 사용한다. 기존 v1 대비 결과를 보존하며 `border`, `border-strong`, `text-subtle`, `*-border` 미달은 §7.2 예외 기준선으로 추적한다 |
 
 ## 7. 접근성과 대비 검증
 
@@ -321,6 +333,9 @@ flowchart LR
 | `border` / `base`, `surface`; `border-strong` / `base`; `input-border` / `input-bg`를 `base` 위에 합성한 배경 | 3:1 | 입력·컴포넌트 경계 |
 | `danger-border` / `base`, `danger-bg`; `warning-border` / `base`, `warning-bg`; `success-border` / `base`, `success-bg`; `info-border` / `base`, `info-bg` | 3:1 | 상태 경계 |
 
+- 현행 구현의 `CONTRAST_CHECK_DEFINITIONS`는 이 표의 39개 검사에 v1 동등성 검사 `primary`/`base` 4.5:1을 더해 필수 40개 검사와 참고 검사 1개(`text-disabled`/`base`)를 고정한 41개 검사 행렬을 사용한다. 모든 검사는 전경·배경 토큰의 투명도를 불투명 배경(`effectiveBaseToken`) 위에 sRGB 알파 합성(`compositeColorOver`)한 결과로 WCAG 2.2 대비를 계산한다.
+- `themeContrastWarnings`는 필수 검사 실패만 경고로 노출하고 참고 검사(`text-disabled`/`base`)는 경고에서 제외한다.
+- 내장 프리셋과 `Affection/Dark`의 기존 대비 미달 항목(주로 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border`)은 `appearance.test.ts`의 동결된 기준선 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 정확한 검사 ID 목록으로 기록되어 있다. 이 기준선은 기존 동작을 회귀 방지용으로 고정한 것이며, §7.2의 내장 프리셋 예외 승인은 아직 완료되지 않아 승인 전까지 새 미달이나 기준선 변경을 허용하지 않는다.
 - `text-disabled`는 비활성 컴포넌트의 전경이므로 WCAG 1.4.3·1.4.11의 필수 검사에서 제외한다. 필요하면 경고만 표시한다.
 - 큰 텍스트 3:1 예외는 글자 크기와 굵기가 WCAG의 큰 텍스트 조건을 충족할 때만 적용한다. 이 앱의 일반 본문은 4.5:1을 기준으로 한다.
 - 투명한 전경·배경은 실제 배경에 합성한 결과로 계산한다. 예를 들어 `overlay-bg`는 `base` 위에, `input-border`는 `input-bg`와 `base` 위에 합성한다.
@@ -419,8 +434,8 @@ ADR-027은 2026-12-24 사용자 승인됐다. 구현 이슈는 승인된 결정�
 ## 11. 미해결 사항과 위험
 
 - 스크림 그라디언트 끝의 알파가 0인 현재 구조에서는 임의 이미지 위 텍스트 대비를 보장할 수 없다. 구현 시 텍스트 영역의 스크림 불투명도나 단색 배경을 조정해야 한다.
-- 16개 프리셋 중 일부 공식 색상은 AA 기준을 충족하지 않을 수 있다. 프리셋별 조정 값과 근거를 기록해야 한다.
-- `index.html`의 `theme-color`와 PWA manifest 색상은 정적 값이다. `theme-color` 런타임 갱신과 manifest 처리 방식을 구현 이슈에서 확정한다.
+- 외부 프리셋의 WCAG 2.2 AA 조정 값과 근거는 §6.4에 기록했다. 기존 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border` 미달은 `BUILTIN_REQUIRED_CONTRAST_GAPS` 기준선으로 동결되어 §7.2 예외 승인 대기 중이다.
+- `index.html`의 `theme-color`는 런타임 갱신을 구현했으며 `public/manifest.webmanifest`의 색상은 정적 값이다. manifest 색상의 런타임 연동 방식은 별도 결정이 필요하다.
 - `secondary` 토큰이 정말 불필요한지는 UI 확장(위젯, 새 컴포넌트)에서 다시 검토할 수 있다.
 - 기기 간 동기화는 서버 전역 저장으로 포함한다(FR-13.15, ADR-018). 백업은 이번 범위 밖이다.
 - Legacy Adapter 지원 종료 시점은 별도 릴리스 결정이 필요하다.
