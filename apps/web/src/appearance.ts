@@ -884,7 +884,9 @@ export type ThemeValidationErrorCode =
   | "unknown_override_key"
   | "required_token_override"
   | "composite_token_override"
-  | "invalid_source_field";
+  | "invalid_source_field"
+  | "circular_dependency"
+  | "unknown_dependency";
 
 export interface ThemeValidationError {
   readonly field: string;
@@ -1474,4 +1476,453 @@ export function serializeAppearanceRecordV2(
     skin,
     customSkins: accepted.map((theme) => canonicalThemeRecord(theme)),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: deterministic Token Resolver (#128). Purely additive on top
+// of the #126 declarations and #127 validation/serialization; the v1 palette
+// skin contract above stays unchanged.
+// ---------------------------------------------------------------------------
+
+export interface ThemeTokenInput {
+  readonly schemaVersion?: ThemeSchemaVersion;
+  readonly tokens: RequiredThemeTokens;
+  readonly overrides?: ThemeTokenOverrides;
+}
+
+export type ThemeTokenResolution =
+  | { readonly ok: true; readonly theme: ResolvedTheme }
+  | { readonly ok: false; readonly errors: readonly ThemeValidationError[] };
+
+const DERIVED_TOKEN_DEPENDENCY_SOURCE: Readonly<
+  Record<DerivedTokenKey, readonly SemanticTokenKey[]>
+> = {
+  "text-subtle": ["text-muted", "base"],
+  "text-disabled": ["text-muted", "base"],
+  "primary-hover": ["primary", "text"],
+  "primary-active": ["primary", "text"],
+  "primary-soft": ["primary", "base"],
+  "danger-bg": ["danger", "base"],
+  "danger-border": ["danger", "base"],
+  "on-danger": ["danger", "base", "text", "bg"],
+  "warning-bg": ["warning", "base"],
+  "warning-border": ["warning", "base"],
+  "on-warning": ["warning", "base", "text", "bg"],
+  "success-bg": ["success", "base"],
+  "success-border": ["success", "base"],
+  "on-success": ["success", "base", "text", "bg"],
+  "info-bg": ["info", "base"],
+  "info-border": ["info", "base"],
+  "on-info": ["info", "base", "text", "bg"],
+  "input-bg": ["base"],
+  "input-border": ["border-strong", "text-muted"],
+  "overlay-bg": ["base"],
+  backdrop: ["bg"],
+  scrim: ["bg"],
+  "scrim-end": ["scrim"],
+  shadow: ["bg"],
+  "text-shadow": ["base"],
+  "stage-bg": ["base", "surface-2", "surface"],
+};
+
+// Deep-frozen dependency graph in canonical DERIVED_TOKEN_KEYS order.
+export const DERIVED_TOKEN_DEPENDENCIES: Readonly<
+  Record<DerivedTokenKey, readonly SemanticTokenKey[]>
+> = Object.freeze(
+  Object.fromEntries(
+    DERIVED_TOKEN_KEYS.map((token) => [
+      token,
+      Object.freeze([...DERIVED_TOKEN_DEPENDENCY_SOURCE[token]]),
+    ]),
+  ) as Record<DerivedTokenKey, readonly SemanticTokenKey[]>,
+);
+
+function orderTokenGraph(dependencies: Readonly<Record<string, readonly string[]>>): string[] {
+  const keys = Object.keys(dependencies);
+  const keySet = new Set(keys);
+  const order: string[] = [];
+  const state = new Map<string, "visiting" | "visited">();
+  const stack: string[] = [];
+
+  const visit = (key: string): void => {
+    const current = state.get(key);
+    if (current === "visited") return;
+    if (current === "visiting") {
+      const start = stack.indexOf(key);
+      const cyclePath = [...stack.slice(start), key].join(" -> ");
+      throw new Error(`토큰 의존 그래프에 순환 참조가 있습니다: ${cyclePath}`);
+    }
+    state.set(key, "visiting");
+    stack.push(key);
+    for (const dependency of dependencies[key]) {
+      if (keySet.has(dependency)) {
+        visit(dependency);
+      } else if (!REQUIRED_TOKEN_KEY_SET.has(dependency)) {
+        throw new Error(`의존 그래프에 없는 토큰을 참조했습니다: ${dependency}`);
+      }
+    }
+    stack.pop();
+    state.set(key, "visited");
+    order.push(key);
+  };
+
+  for (const key of keys) visit(key);
+  return order;
+}
+
+export function resolveDerivedTokenOrder(
+  dependencies: Readonly<Record<string, readonly string[]>> = DERIVED_TOKEN_DEPENDENCIES,
+): string[] {
+  return orderTokenGraph(dependencies);
+}
+
+export function pickContrast(background: string, candidates: readonly string[]): string {
+  if (candidates.length === 0) {
+    throw new Error("대비 후보 색상이 비어 있습니다.");
+  }
+  let best = candidates[0];
+  let bestRatio = contrastRatio(best, background);
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    const ratio = contrastRatio(candidate, background);
+    if (ratio > bestRatio) {
+      best = candidate;
+      bestRatio = ratio;
+    }
+  }
+  return best;
+}
+
+const RGBA_COLOR_PATTERN = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*[0-9]*\.?[0-9]+\s*\)$/i;
+const HEX_RGB_COLOR_PATTERN = /^#?([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/;
+
+function alphaColor(color: string, alpha: number): string {
+  const trimmed = color.trim();
+  let r: number;
+  let g: number;
+  let b: number;
+  const rgbaMatch = RGBA_COLOR_PATTERN.exec(trimmed);
+  if (rgbaMatch) {
+    r = Number.parseInt(rgbaMatch[1], 10);
+    g = Number.parseInt(rgbaMatch[2], 10);
+    b = Number.parseInt(rgbaMatch[3], 10);
+  } else {
+    const hexMatch = HEX_RGB_COLOR_PATTERN.exec(trimmed);
+    if (!hexMatch) {
+      throw new Error(`알파 색상을 계산할 수 없는 색 값입니다: ${color}`);
+    }
+    const hex = hexMatch[1];
+    r = Number.parseInt(hex.slice(0, 2), 16);
+    g = Number.parseInt(hex.slice(2, 4), 16);
+    b = Number.parseInt(hex.slice(4, 6), 16);
+  }
+  if (r > 255 || g > 255 || b > 255) {
+    throw new Error(`알파 색상의 RGB 채널이 범위를 벗어났습니다: ${color}`);
+  }
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+function computeDerivedToken(
+  token: DerivedTokenKey,
+  readToken: (key: SemanticTokenKey) => string,
+): string {
+  switch (token) {
+    case "text-subtle":
+      return mixColors(readToken("text-muted"), readToken("base"), 0.72);
+    case "text-disabled":
+      return mixColors(readToken("text-muted"), readToken("base"), 0.45);
+    case "primary-hover":
+      return mixColors(readToken("primary"), readToken("text"), 0.12);
+    case "primary-active":
+      return mixColors(readToken("primary"), readToken("text"), 0.24);
+    case "primary-soft":
+      return mixColors(readToken("primary"), readToken("base"), 0.18);
+    case "danger-bg":
+      return mixColors(readToken("danger"), readToken("base"), 0.16);
+    case "danger-border":
+      return mixColors(readToken("danger"), readToken("base"), 0.45);
+    case "on-danger":
+      return pickContrast(readToken("danger"), [
+        readToken("base"),
+        readToken("text"),
+        readToken("bg"),
+      ]);
+    case "warning-bg":
+      return mixColors(readToken("warning"), readToken("base"), 0.22);
+    case "warning-border":
+      return mixColors(readToken("warning"), readToken("base"), 0.5);
+    case "on-warning":
+      return pickContrast(readToken("warning"), [
+        readToken("base"),
+        readToken("text"),
+        readToken("bg"),
+      ]);
+    case "success-bg":
+      return mixColors(readToken("success"), readToken("base"), 0.18);
+    case "success-border":
+      return mixColors(readToken("success"), readToken("base"), 0.45);
+    case "on-success":
+      return pickContrast(readToken("success"), [
+        readToken("base"),
+        readToken("text"),
+        readToken("bg"),
+      ]);
+    case "info-bg":
+      return mixColors(readToken("info"), readToken("base"), 0.16);
+    case "info-border":
+      return mixColors(readToken("info"), readToken("base"), 0.45);
+    case "on-info":
+      return pickContrast(readToken("info"), [
+        readToken("base"),
+        readToken("text"),
+        readToken("bg"),
+      ]);
+    case "input-bg":
+      return alphaColor(readToken("base"), 0.55);
+    case "input-border":
+      return alphaColor(mixColors(readToken("border-strong"), readToken("text-muted"), 0.5), 0.6);
+    case "overlay-bg":
+      return alphaColor(readToken("base"), 0.92);
+    case "backdrop":
+      return alphaColor(readToken("bg"), 0.5);
+    case "scrim":
+      return alphaColor(readToken("bg"), 0.72);
+    case "scrim-end":
+      return alphaColor(readToken("scrim"), 0);
+    case "shadow":
+      return alphaColor(readToken("bg"), 0.35);
+    case "text-shadow":
+      return alphaColor(readToken("base"), 0.85);
+    case "stage-bg":
+      return `radial-gradient(circle at 50% 24%, ${mixColors(
+        readToken("base"),
+        readToken("surface-2"),
+        0.85,
+      )} 0%, ${readToken("surface")} 100%)`;
+    default:
+      throw new Error(`알 수 없는 파생 토큰입니다: ${String(token)}`);
+  }
+}
+
+export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [themeError("form", "invalid_input", "테마 토큰 입력은 JSON 객체여야 합니다.")],
+    };
+  }
+  const record: Record<string, unknown> = input;
+  const rootPrototypeErrors = prototypeKeyErrors(record, "");
+  if (rootPrototypeErrors.length > 0) return { ok: false, errors: rootPrototypeErrors };
+
+  const errors: ThemeValidationError[] = [];
+
+  const rawSchemaVersion = record.schemaVersion;
+  if (rawSchemaVersion !== undefined) {
+    const schemaKind = classifyThemeSchemaVersion(rawSchemaVersion);
+    if (schemaKind === "legacy") {
+      errors.push(
+        themeError(
+          "schemaVersion",
+          "legacy_schema_version",
+          "레거시 스키마 버전입니다. v2 테마 정의로 변환해야 합니다.",
+        ),
+      );
+    } else if (schemaKind === "unsupported") {
+      errors.push(
+        themeError(
+          "schemaVersion",
+          "unsupported_schema_version",
+          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+        ),
+      );
+    }
+  }
+
+  let requiredTokens: RequiredThemeTokens | undefined;
+  const rawTokens = record.tokens;
+  if (!isPlainObject(rawTokens)) {
+    errors.push(themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다."));
+  } else {
+    const tokenPrototypeErrors = prototypeKeyErrors(rawTokens, "tokens");
+    if (tokenPrototypeErrors.length > 0) {
+      errors.push(...tokenPrototypeErrors);
+      return { ok: false, errors };
+    }
+
+    const unknownTokenKeys = Object.keys(rawTokens)
+      .filter((key) => !REQUIRED_TOKEN_KEY_SET.has(key))
+      .sort();
+    for (const key of unknownTokenKeys) {
+      const label = truncateFieldKey(key);
+      errors.push(
+        themeError(`tokens.${label}`, "unknown_token", `알 수 없는 토큰 키입니다: ${label}`),
+      );
+    }
+
+    const normalizedTokens: Partial<Record<RequiredTokenKey, string>> = {};
+    for (const key of REQUIRED_TOKEN_KEYS) {
+      if (!Object.hasOwn(rawTokens, key)) {
+        errors.push(
+          themeError(`tokens.${key}`, "missing_token", `필수 토큰이 누락되었습니다: ${key}`),
+        );
+        continue;
+      }
+      const value = rawTokens[key];
+      const opaque = OPAQUE_TOKEN_KEY_SET.has(key);
+      const normalized = normalizeThemeColor(value, !opaque);
+      if (normalized === null) {
+        if (opaque && normalizeThemeColor(value, true) !== null) {
+          errors.push(
+            themeError(
+              `tokens.${key}`,
+              "opaque_token_alpha",
+              `${key} 토큰은 알파 채널을 사용할 수 없습니다 (#rrggbb만 허용).`,
+            ),
+          );
+        } else {
+          errors.push(
+            themeError(
+              `tokens.${key}`,
+              "invalid_color",
+              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+            ),
+          );
+        }
+        continue;
+      }
+      normalizedTokens[key] = normalized;
+    }
+    if (Object.keys(normalizedTokens).length === REQUIRED_TOKEN_KEYS.length) {
+      requiredTokens = normalizedTokens as RequiredThemeTokens;
+    }
+  }
+
+  let overrides: Partial<Record<DerivedTokenKey, string>> | undefined;
+  const rawOverrides = record.overrides;
+  if (rawOverrides !== undefined) {
+    if (!isPlainObject(rawOverrides)) {
+      errors.push(themeError("overrides", "invalid_input", "오버라이드는 객체여야 합니다."));
+    } else {
+      const overridePrototypeErrors = prototypeKeyErrors(rawOverrides, "overrides");
+      if (overridePrototypeErrors.length > 0) {
+        errors.push(...overridePrototypeErrors);
+        return { ok: false, errors };
+      }
+
+      const ownOverrideKeys = Object.keys(rawOverrides);
+      const ownOverrideKeySet = new Set(ownOverrideKeys);
+      for (const key of [...ownOverrideKeys].sort()) {
+        const label = truncateFieldKey(key);
+        if (REQUIRED_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "required_token_override",
+              `필수 토큰은 오버라이드할 수 없습니다: ${key}`,
+            ),
+          );
+        } else if (COMPOSITE_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "composite_token_override",
+              `합성 토큰은 오버라이드할 수 없습니다: ${key}`,
+            ),
+          );
+        } else if (!SEMANTIC_TOKEN_KEY_SET.has(key)) {
+          errors.push(
+            themeError(
+              `overrides.${label}`,
+              "unknown_override_key",
+              `알 수 없는 오버라이드 토큰입니다: ${label}`,
+            ),
+          );
+        }
+      }
+
+      const normalizedOverrides: Partial<Record<DerivedTokenKey, string>> = {};
+      for (const key of OVERRIDABLE_TOKEN_KEYS) {
+        if (!ownOverrideKeySet.has(key)) continue;
+        const normalized = normalizeThemeColor(rawOverrides[key], true);
+        if (normalized === null) {
+          errors.push(
+            themeError(
+              `overrides.${key}`,
+              "invalid_color",
+              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+            ),
+          );
+          continue;
+        }
+        normalizedOverrides[key] = normalized;
+      }
+      if (Object.keys(normalizedOverrides).length > 0) overrides = normalizedOverrides;
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  if (!requiredTokens) {
+    return {
+      ok: false,
+      errors: [themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다.")],
+    };
+  }
+
+  try {
+    orderTokenGraph(DERIVED_TOKEN_DEPENDENCIES);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "토큰 의존 그래프를 검증할 수 없습니다.";
+    const code: ThemeValidationErrorCode = message.startsWith("의존 그래프에 없는 토큰")
+      ? "unknown_dependency"
+      : "circular_dependency";
+    return { ok: false, errors: [themeError("tokens", code, message)] };
+  }
+
+  const resolvedTokens: Partial<Record<SemanticTokenKey, string>> = {};
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    resolvedTokens[key] = requiredTokens[key];
+  }
+  const readToken = (key: SemanticTokenKey): string => {
+    const value = resolvedTokens[key];
+    if (value === undefined) {
+      throw new Error(`토큰을 해석할 수 없습니다: ${key}`);
+    }
+    return value;
+  };
+
+  for (const token of DERIVED_TOKEN_KEYS) {
+    if (overrides && Object.hasOwn(overrides, token)) {
+      const overrideValue = overrides[token];
+      if (typeof overrideValue === "string") {
+        resolvedTokens[token] = overrideValue;
+        continue;
+      }
+    }
+    resolvedTokens[token] = computeDerivedToken(token, readToken);
+  }
+
+  const themeRecord = {} as Record<SemanticTokenKey, string>;
+  for (const key of SEMANTIC_TOKEN_KEYS) {
+    const value = resolvedTokens[key];
+    if (value === undefined) {
+      throw new Error(`토큰을 해석할 수 없습니다: ${key}`);
+    }
+    themeRecord[key] = value;
+  }
+  const theme: ResolvedTheme = Object.freeze(themeRecord);
+  return { ok: true, theme };
+}
+
+export function resolvedThemeCssVariables(theme: ResolvedTheme): Readonly<Record<string, string>> {
+  const variables: Record<string, string> = {};
+  for (const token of SEMANTIC_TOKEN_KEYS) {
+    const value = Object.hasOwn(theme, token) ? theme[token] : undefined;
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(`해석된 테마에 토큰이 없습니다: ${token}`);
+    }
+    variables[TOKEN_CSS_VAR_NAMES[token]] = value;
+  }
+  return Object.freeze(variables);
 }

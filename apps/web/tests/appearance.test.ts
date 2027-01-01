@@ -11,6 +11,7 @@ import {
   DEFAULT_LAYOUT_ID,
   DEFAULT_SKIN_ID,
   DERIVED_COLOR_TOKEN_KEYS,
+  DERIVED_TOKEN_DEPENDENCIES,
   DERIVED_TOKEN_KEYS,
   LAYOUT_IDS,
   LEGACY_THEME_SCHEMA_VERSIONS,
@@ -45,9 +46,13 @@ import {
   parseAppearanceRecordV2,
   parseCustomSkins,
   parseThemeDefinition,
+  pickContrast,
   readStoredAppearance,
+  resolveDerivedTokenOrder,
   resolveLayoutId,
   resolveSkinId,
+  resolveThemeTokens,
+  resolvedThemeCssVariables,
   serializeAppearanceRecord,
   serializeAppearanceRecordV2,
   serializeThemeDefinition,
@@ -61,11 +66,13 @@ import type {
   AppearanceState,
   AppearanceStateV2,
   CustomSkinInput,
+  ResolvedTheme,
   SemanticTokenKey,
   ThemeDefinition,
   ThemeDefinitionValidationOptions,
   ThemeSchemaVersionKind,
   ThemeSourceMetadata,
+  ThemeTokenInput,
   ThemeTokenOverrides,
 } from "../src/appearance.ts";
 
@@ -1721,4 +1728,414 @@ test("serializeAppearanceRecordV2 resolves layout and skin and emits canonical t
   assert.deepEqual(theme.overrides, { "input-border": "#4a4a6399" });
   assert.deepEqual(theme.source, { scheme: "Mine", license: "MIT" });
   assert.equal(Object.hasOwn(theme, "extraRuntimeKey"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Theme schema v2 deterministic Token Resolver (#128)
+// ---------------------------------------------------------------------------
+
+const GOLDEN_RESOLVED_THEME = {
+  bg: "#101014",
+  base: "#16161d",
+  surface: "#1e1e28",
+  "surface-2": "#282836",
+  text: "#e6e6f0",
+  "text-muted": "#b0b0c4",
+  "on-primary": "#16161d",
+  primary: "#a78bfa",
+  focus: "#7aa2f7",
+  danger: "#f7768e",
+  warning: "#e0af68",
+  success: "#9ece6a",
+  info: "#7dcfff",
+  border: "#3a3a4d",
+  "border-strong": "#4a4a63",
+  "text-subtle": "#858595",
+  "text-disabled": "#5b5b68",
+  "primary-hover": "#dedbf1",
+  "primary-active": "#d7d0f2",
+  "primary-soft": "#302b45",
+  "danger-bg": "#3a252f",
+  "danger-border": "#7b4150",
+  "on-danger": "#101014",
+  "warning-bg": "#42382e",
+  "warning-border": "#7b6343",
+  "on-warning": "#101014",
+  "success-bg": "#2e372b",
+  "success-border": "#536940",
+  "on-success": "#101014",
+  "info-bg": "#263441",
+  "info-border": "#446983",
+  "on-info": "#101014",
+  "input-bg": "rgba(22, 22, 29, 0.55)",
+  "input-border": "rgba(125, 125, 148, 0.6)",
+  "overlay-bg": "rgba(22, 22, 29, 0.92)",
+  backdrop: "rgba(16, 16, 20, 0.5)",
+  scrim: "rgba(16, 16, 20, 0.72)",
+  "scrim-end": "rgba(16, 16, 20, 0)",
+  shadow: "rgba(16, 16, 20, 0.35)",
+  "text-shadow": "rgba(22, 22, 29, 0.85)",
+  "stage-bg": "radial-gradient(circle at 50% 24%, #191921 0%, #1e1e28 100%)",
+} as const;
+
+function resolvedTokensFor(input: unknown): ResolvedTheme {
+  const result = resolveThemeTokens(input as ThemeTokenInput);
+  if (!result.ok) {
+    assert.fail(`expected a valid token resolution, got: ${JSON.stringify(result.errors)}`);
+  }
+  return result.theme;
+}
+
+function resolutionErrorPairs(input: unknown): Array<[string, string]> {
+  const result = resolveThemeTokens(input as ThemeTokenInput);
+  if (result.ok) {
+    assert.fail("expected token resolution errors");
+  }
+  return result.errors.map((error) => [error.field, error.code]);
+}
+
+test("resolveThemeTokens computes all 41 tokens from the 15 required tokens", () => {
+  const result = resolveThemeTokens({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(Object.keys(result.theme).length, 41);
+  assert.deepEqual(Object.keys(result.theme), [...SEMANTIC_TOKEN_KEYS]);
+  assert.deepEqual(result.theme, GOLDEN_RESOLVED_THEME);
+  assert.equal(Object.isFrozen(result.theme), true);
+});
+
+test("resolveThemeTokens is deterministic, key-order independent, and does not mutate input", () => {
+  const input: ThemeTokenInput = {
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { scrim: "#FF000080", "input-border": "#4A4A6399" },
+  };
+  const snapshot = JSON.stringify(input);
+  const first = resolveThemeTokens(input);
+  const second = resolveThemeTokens(input);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  if (!first.ok || !second.ok) return;
+  assert.deepEqual(first.theme, second.theme);
+  assert.deepEqual(Object.keys(first.theme), Object.keys(second.theme));
+  assert.notEqual(first.theme, second.theme);
+  assert.equal(JSON.stringify(input), snapshot);
+
+  // Token and override key insertion order does not change the result.
+  const reversedTokens = Object.fromEntries(Object.entries(VALID_THEME_TOKENS).reverse());
+  const reordered = resolveThemeTokens({
+    schemaVersion: 2,
+    tokens: reversedTokens as unknown as ThemeTokenInput["tokens"],
+    overrides: { "input-border": "#4A4A6399", scrim: "#FF000080" },
+  });
+  assert.equal(reordered.ok, true);
+  if (!reordered.ok) return;
+  assert.deepEqual(reordered.theme, first.theme);
+  assert.deepEqual(Object.keys(reordered.theme), [...SEMANTIC_TOKEN_KEYS]);
+
+  // Frozen inputs resolve without attempting any writes.
+  const frozenInput: ThemeTokenInput = Object.freeze({
+    schemaVersion: 2,
+    tokens: Object.freeze({ ...VALID_THEME_TOKENS }),
+    overrides: Object.freeze({ scrim: "#FF000080", "input-border": "#4A4A6399" }),
+  });
+  const frozenResult = resolveThemeTokens(frozenInput);
+  assert.equal(frozenResult.ok, true);
+  if (frozenResult.ok) assert.deepEqual(frozenResult.theme, first.theme);
+});
+
+test("resolveThemeTokens applies overrides and propagates them to dependent tokens", () => {
+  const baseTheme = resolvedTokensFor({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+  });
+
+  const scrimOverride = resolvedTokensFor({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { scrim: "#FF000080" },
+  });
+  assert.equal(scrimOverride.scrim, "#ff000080");
+  assert.equal(scrimOverride["scrim-end"], "rgba(255, 0, 0, 0)");
+  assert.notEqual(scrimOverride.scrim, baseTheme.scrim);
+
+  const scrimEndOverride = resolvedTokensFor({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { "scrim-end": "#00FF0080" },
+  });
+  assert.equal(scrimEndOverride.scrim, baseTheme.scrim);
+  assert.equal(scrimEndOverride["scrim-end"], "#00ff0080");
+
+  const inputBorderOverride = resolvedTokensFor({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+    overrides: { "input-border": "#4A4A6399" },
+  });
+  assert.equal(inputBorderOverride["input-border"], "#4a4a6399");
+  assert.notEqual(inputBorderOverride["input-border"], baseTheme["input-border"]);
+});
+
+test("resolveThemeTokens matches v1 deriveColorTokens across all builtin skins", () => {
+  for (const skin of BUILTIN_SKINS) {
+    const colors = skin.colors;
+    const tokens: ThemeTokenInput["tokens"] = {
+      bg: colors.crust,
+      base: colors.base,
+      surface: colors.mantle,
+      "surface-2": colors.surface0,
+      text: colors.text,
+      "text-muted": colors.subtext1,
+      "on-primary": colors.base,
+      primary: colors.mauve,
+      focus: colors.blue,
+      danger: colors.red,
+      warning: colors.yellow,
+      success: colors.green,
+      info: colors.blue,
+      border: colors.surface1,
+      "border-strong": colors.surface2,
+    };
+    const theme = resolvedTokensFor({ schemaVersion: 2, tokens });
+    const v2Vars = resolvedThemeCssVariables(theme);
+    const v1Vars = deriveColorTokens(colors);
+    const v1Keys = Object.keys(v1Vars).filter((key) => key !== "--color-input-border");
+    assert.equal(v1Keys.length, 31, skin.id);
+    for (const key of v1Keys) {
+      assert.equal(v2Vars[key], v1Vars[key], `${skin.id} ${key}`);
+    }
+    assert.equal(Object.keys(v2Vars).length, 41, skin.id);
+
+    // Alpha tokens use the same rgba(r, g, b, a) formatting as the v1 helper.
+    assert.match(v2Vars["--color-input-bg"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.55\)$/);
+    assert.match(v2Vars["--color-input-border"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.6\)$/);
+    assert.match(v2Vars["--color-overlay-bg"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.92\)$/);
+    assert.match(v2Vars["--color-backdrop"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.5\)$/);
+    assert.match(v2Vars["--color-scrim"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.72\)$/);
+    assert.match(v2Vars["--color-scrim-end"] ?? "", /^rgba\(\d+, \d+, \d+, 0\)$/);
+    assert.match(v2Vars["--color-shadow"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.35\)$/);
+    assert.match(v2Vars["--color-text-shadow"] ?? "", /^rgba\(\d+, \d+, \d+, 0\.85\)$/);
+  }
+});
+
+test("pickContrast chooses the highest contrast candidate and breaks ties in order", () => {
+  assert.equal(pickContrast("#000000", ["#111111", "#ffffff"]), "#ffffff");
+  assert.equal(pickContrast("#ffffff", ["#ffffff", "#000000"]), "#000000");
+  // Strictly greater comparison keeps the earlier candidate on exact ties.
+  assert.equal(pickContrast("#000000", ["#ffffff", "#FFFFFF", "#808080"]), "#ffffff");
+  assert.equal(pickContrast("#000000", ["#808080", "#FFFFFF", "#ffffff"]), "#FFFFFF");
+  assert.throws(() => pickContrast("#000000", []), /대비 후보 색상이 비어 있습니다/);
+});
+
+test("resolveThemeTokens breaks on-* contrast ties in base, text, bg order", () => {
+  // Highest contrast wins.
+  const highest = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, danger: "#000000", base: "#ffffff", text: "#808080", bg: "#101014" },
+  });
+  assert.equal(highest["on-danger"], "#ffffff");
+
+  // base and text have equal luminance; base is earlier, so base wins.
+  const baseWinsTie = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, danger: "#000000", base: "#ffffff", text: "#ffffffff", bg: "#808080" },
+  });
+  assert.equal(baseWinsTie["on-danger"], "#ffffff");
+
+  // text and bg have equal luminance; text is earlier, so text wins.
+  const textWinsTie = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, danger: "#000000", base: "#808080", text: "#ffffffff", bg: "#ffffff" },
+  });
+  assert.equal(textWinsTie["on-danger"], "#ffffffff");
+});
+
+test("resolveThemeTokens rejects invalid overrides", () => {
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS }, overrides: { primary: "#ffffff" } }),
+    [["overrides.primary", "required_token_override"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS }, overrides: { "stage-bg": "#000000" } }),
+    [["overrides.stage-bg", "composite_token_override"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS }, overrides: { secondary: "#000000" } }),
+    [["overrides.secondary", "unknown_override_key"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({
+      tokens: { ...VALID_THEME_TOKENS },
+      overrides: { scrim: "rgba(0, 0, 0, 0.5)" },
+    }),
+    [["overrides.scrim", "invalid_color"]],
+  );
+  for (const overrides of [null, [], "scrim", 42]) {
+    assert.deepEqual(
+      resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS }, overrides }),
+      [["overrides", "invalid_input"]],
+      String(overrides),
+    );
+  }
+});
+
+test("resolveThemeTokens rejects malformed required tokens, prototype keys, and unsupported schema versions", () => {
+  const missing = { ...VALID_THEME_TOKENS } as Record<string, string>;
+  delete missing.text;
+  assert.deepEqual(resolutionErrorPairs({ tokens: missing }), [["tokens.text", "missing_token"]]);
+
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS, secondary: "#000000" } }),
+    [["tokens.secondary", "unknown_token"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS, primary: "red" } }),
+    [["tokens.primary", "invalid_color"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS, bg: "#10101480" } }),
+    [["tokens.bg", "opaque_token_alpha"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS, base: "#16161d80" } }),
+    [["tokens.base", "opaque_token_alpha"]],
+  );
+
+  // 8-digit alpha is allowed on non-opaque required tokens.
+  const withAlpha = resolvedTokensFor({
+    tokens: { ...VALID_THEME_TOKENS, primary: "#A78BFA80" },
+  });
+  assert.equal(withAlpha.primary, "#a78bfa80");
+
+  for (const tokens of [null, [], "tokens", 42]) {
+    assert.deepEqual(
+      resolutionErrorPairs({ tokens }),
+      [["tokens", "invalid_input"]],
+      String(tokens),
+    );
+  }
+
+  for (const input of [null, undefined, "tokens", 42, true, [], [{ tokens: VALID_THEME_TOKENS }]]) {
+    assert.deepEqual(resolutionErrorPairs(input), [["form", "invalid_input"]], String(input));
+  }
+
+  // Prototype pollution keys are rejected at every level.
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS }, ["__proto__"]: { polluted: true } }),
+    [["__proto__", "prototype_key"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({ tokens: { ...VALID_THEME_TOKENS, constructor: "#000000" } }),
+    [["tokens.constructor", "prototype_key"]],
+  );
+  assert.deepEqual(
+    resolutionErrorPairs({
+      tokens: { ...VALID_THEME_TOKENS },
+      overrides: { prototype: "#000000" },
+    }),
+    [["overrides.prototype", "prototype_key"]],
+  );
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+
+  // Legacy and unsupported schema versions are rejected when present.
+  for (const [schemaVersion, expectedCode] of [
+    [1, "legacy_schema_version"],
+    [3, "unsupported_schema_version"],
+    ["2", "unsupported_schema_version"],
+    [null, "unsupported_schema_version"],
+  ] as const) {
+    assert.deepEqual(
+      resolutionErrorPairs({ schemaVersion, tokens: { ...VALID_THEME_TOKENS } }),
+      [["schemaVersion", expectedCode]],
+      String(schemaVersion),
+    );
+  }
+
+  // Direct calls normalize tokens and overrides like the schema validator.
+  const normalized = resolvedTokensFor({
+    tokens: {
+      ...VALID_THEME_TOKENS,
+      bg: "101014",
+      base: "#16161D",
+      surface: "1E1E28",
+    },
+    overrides: { "input-border": "#4A4A6399" },
+  });
+  assert.equal(normalized.bg, "#101014");
+  assert.equal(normalized.base, "#16161d");
+  assert.equal(normalized.surface, "#1e1e28");
+  assert.equal(normalized["input-border"], "#4a4a6399");
+
+  // An explicit undefined schemaVersion behaves like an omitted one.
+  const omitted = resolvedTokensFor({
+    schemaVersion: undefined,
+    tokens: { ...VALID_THEME_TOKENS },
+  });
+  assert.deepEqual(omitted, GOLDEN_RESOLVED_THEME);
+});
+
+test("resolveDerivedTokenOrder validates dependency graphs deterministically", () => {
+  assert.deepEqual(resolveDerivedTokenOrder(), [...DERIVED_TOKEN_KEYS]);
+  assert.equal(Object.isFrozen(DERIVED_TOKEN_DEPENDENCIES), true);
+  assert.deepEqual(Object.keys(DERIVED_TOKEN_DEPENDENCIES), [...DERIVED_TOKEN_KEYS]);
+  for (const token of DERIVED_TOKEN_KEYS) {
+    assert.equal(Object.isFrozen(DERIVED_TOKEN_DEPENDENCIES[token]), true, token);
+  }
+  assert.deepEqual(DERIVED_TOKEN_DEPENDENCIES["scrim-end"], ["scrim"]);
+  assert.deepEqual(DERIVED_TOKEN_DEPENDENCIES["on-danger"], ["danger", "base", "text", "bg"]);
+  assert.deepEqual(DERIVED_TOKEN_DEPENDENCIES["input-border"], ["border-strong", "text-muted"]);
+  assert.deepEqual(DERIVED_TOKEN_DEPENDENCIES["stage-bg"], ["base", "surface-2", "surface"]);
+
+  // Deterministic DFS post-order over graph keys; required tokens are leaves.
+  assert.deepEqual(resolveDerivedTokenOrder({ b: ["a"], a: [] }), ["a", "b"]);
+  assert.deepEqual(resolveDerivedTokenOrder({ a: ["base"] }), ["a"]);
+
+  assert.throws(
+    () => resolveDerivedTokenOrder({ a: ["b"], b: ["a"] }),
+    /토큰 의존 그래프에 순환 참조가 있습니다: a -> b -> a/,
+  );
+  assert.throws(
+    () => resolveDerivedTokenOrder({ a: ["a"] }),
+    /토큰 의존 그래프에 순환 참조가 있습니다: a -> a/,
+  );
+  assert.throws(
+    () => resolveDerivedTokenOrder({ a: ["missing"] }),
+    /의존 그래프에 없는 토큰을 참조했습니다: missing/,
+  );
+  assert.throws(
+    () => resolveDerivedTokenOrder({ a: ["b"], b: ["ghost"] }),
+    /의존 그래프에 없는 토큰을 참조했습니다: ghost/,
+  );
+});
+
+test("resolvedThemeCssVariables maps all 41 tokens to CSS custom properties", () => {
+  const theme = resolvedTokensFor({
+    schemaVersion: 2,
+    tokens: { ...VALID_THEME_TOKENS },
+  });
+  const vars = resolvedThemeCssVariables(theme);
+  assert.equal(Object.isFrozen(vars), true);
+  assert.equal(Object.keys(vars).length, 41);
+  assert.deepEqual(
+    Object.keys(vars),
+    SEMANTIC_TOKEN_KEYS.map((token) => TOKEN_CSS_VAR_NAMES[token]),
+  );
+  for (const token of SEMANTIC_TOKEN_KEYS) {
+    assert.equal(vars[TOKEN_CSS_VAR_NAMES[token]], theme[token], token);
+    assert.equal(TOKEN_CSS_VAR_NAMES[token], tokenCssVarName(token));
+  }
+  assert.equal(vars["--color-bg"], "#101014");
+  assert.equal(vars["--color-scrim-end"], "rgba(16, 16, 20, 0)");
+  assert.equal(vars["--color-stage-bg"], GOLDEN_RESOLVED_THEME["stage-bg"]);
+
+  const missing = { ...theme } as Record<string, string>;
+  delete missing["stage-bg"];
+  assert.throws(
+    () => resolvedThemeCssVariables(missing as unknown as ResolvedTheme),
+    /해석된 테마에 토큰이 없습니다: stage-bg/,
+  );
+  assert.throws(
+    () => resolvedThemeCssVariables({ ...theme, "scrim-end": "" }),
+    /해석된 테마에 토큰이 없습니다: scrim-end/,
+  );
 });
