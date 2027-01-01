@@ -69,6 +69,7 @@ class Effect(StrEnum):
     SMART_HOME_READ = "smart_home_read"
     SMART_HOME_WRITE = "smart_home_write"
     MESSAGE_SEND = "message_send"
+    USER_MCP = "user_mcp"
 
 
 class ToolDefinition(Model):
@@ -141,9 +142,18 @@ class ToolRegistry:
 
 
 class ToolError(RuntimeError):
-    def __init__(self, code: str, status: int = 403) -> None:
+    def __init__(
+        self,
+        code: str,
+        status: int = 403,
+        *,
+        reason: str | None = None,
+        filter_metadata: dict[str, JsonValue] | None = None,
+    ) -> None:
         super().__init__(code)
         self.code, self.status = code, status
+        self.reason = reason
+        self.filter_metadata = filter_metadata
 
 
 class ToolUnavailable(ToolError):
@@ -213,6 +223,9 @@ TOOL_ERROR_MESSAGES: dict[str, str] = {
     "tool_call_state_conflict": "도구 호출 상태가 실행 완료 처리와 충돌합니다.",
     "tool_timeout": "도구 실행 시간이 초과되었습니다. 결과가 불명확하므로 자동으로 다시 실행하지 않습니다.",
     "tool_adapter_failed": "도구 연동에서 오류가 발생했습니다. 결과가 불명확하므로 자동으로 다시 실행하지 않습니다.",
+    "permission_filter_denied": "권한 필터가 이 사용자 등록 MCP 도구 호출을 허용하지 않았습니다. 요청 내용과 권한 범위를 확인해 주세요.",
+    "permission_filter_invalid": "권한 필터의 판정 형식이 올바르지 않아 사용자 등록 MCP 도구 호출을 진행하지 않았습니다. 잠시 후 다시 시도해 주세요.",
+    "permission_filter_unavailable": "권한 필터를 실행할 수 없어 사용자 등록 MCP 도구 호출을 진행하지 않았습니다. 잠시 후 다시 시도해 주세요.",
     "tool_outcome_unknown": "이전 도구 실행 결과가 불명확합니다. 자동으로 다시 실행하지 않습니다.",
     "malformed_tool_call": "모델이 형식이 잘못되거나 잘린 도구 호출을 반환했습니다.",
     "model_step_limit_exceeded": "도구 호출 단계가 허용 한도를 초과했습니다.",
@@ -252,6 +265,7 @@ ALLOW = frozenset(
         Effect.SMART_HOME_READ,
         Effect.SMART_HOME_WRITE,
         Effect.MESSAGE_SEND,
+        Effect.USER_MCP,
     }
 )
 
@@ -330,6 +344,14 @@ def content_hash(value: object) -> str:
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+class PermissionFilterRecord(Model):
+    """Persisted permission filter decision; no reason or usage is stored."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    decision: Literal["approved", "denied"]
+    filter_version: str
+
+
 class ToolCall(Model):
     """Tool call state. New calls are schema v2; v1 records remain readable."""
 
@@ -350,6 +372,7 @@ class ToolCall(Model):
     ] = "ready"
     created_at: float
     expires_at: float
+    permission_filter: PermissionFilterRecord | None = None
 
     @property
     def legacy_obsolete(self) -> bool:

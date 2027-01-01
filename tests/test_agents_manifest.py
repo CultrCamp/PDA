@@ -227,6 +227,15 @@ def test_canonical_and_mirror_assets_are_byte_identical() -> None:
     assert (AGENTS_DIR / "main" / "prompt.md").read_bytes() == MAIN_PROMPT.read_bytes()
 
 
+def test_main_manifest_allows_mcp_tool_class_only() -> None:
+    registry = AgentManifestRegistry.load_default()
+
+    assert "mcp_tool" in KNOWN_TOOL_CLASSES
+    assert "mcp_tool" in registry.get(AgentRole.MAIN).allowed_tool_classes
+    for role in SPECIALIST_ROLES:
+        assert "mcp_tool" not in registry.get(role).allowed_tool_classes, role
+
+
 def test_priority_contracts() -> None:
     registry = AgentManifestRegistry.load_default()
     for role, (priority, overrides) in EXPECTED_PRIORITIES.items():

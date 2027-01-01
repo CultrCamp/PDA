@@ -165,7 +165,7 @@ def test_postgres_integration_store_round_trips_and_isolates_owner(
             ]
             assert [
                 t.effect for t in await manager.list_tools(owner_a, created.id)
-            ] == [Effect.SERVER_WRITE]
+            ] == [Effect.USER_MCP]
             cached = await manager.list_widgets(owner_a, created.id)
             assert [w.widget_id for w in cached] == ["card"]
             assert cached[0].template_hash == template_hash("<p>{{ state }}</p>")

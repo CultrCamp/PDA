@@ -17,7 +17,7 @@ from pda_agent_runtime.llm_gateway import LLMGateway
 from pda_agent_runtime.llm_slot import LLMSlotStore
 from pda_agent_runtime.main_agent import MainAgent
 from pda_mcp.manager import MCPManager
-from pda_mcp.model import IntegrationCreate, IntegrationKind
+from pda_mcp.model import IntegrationCreate, IntegrationKind, IntegrationSource
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.transports import MockMCPTransport
 from pda_mcp.widgets import WidgetEngine
@@ -271,6 +271,7 @@ async def _widget_turn_manager(owner: UUID):
             endpoint="https://mcp.example.test/mcp",
             config_schema={"tool_effects": {"status": "server_read"}},
         ),
+        source=IntegrationSource.BUNDLED,
     )
     return manager, WidgetEngine(integrations)
 

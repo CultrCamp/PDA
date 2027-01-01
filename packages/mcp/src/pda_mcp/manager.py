@@ -232,20 +232,26 @@ def classify_tool_effect(
     """Resolve a tool's effective effect without trusting MCP metadata.
 
     Priority:
-    1. Server-owned ``config_schema["tool_effects"]`` entry; invalid denies.
-    2. Bundled (server-owned) integration's reported effect; invalid denies.
-    3. Everything else fails closed to ``Effect.SERVER_WRITE``.
+    1. User-registered integrations always classify as ``Effect.USER_MCP``;
+       MCP-reported effects, annotations, stored rows and
+       ``config_schema["tool_effects"]`` are ignored.
+    2. Bundled (server-owned) ``config_schema["tool_effects"]`` entry;
+       invalid values fail closed to ``Effect.SERVER_WRITE``.
+    3. Bundled (server-owned) integration's reported effect; invalid denies.
+    4. Everything else fails closed to ``Effect.SERVER_WRITE``.
     """
-    configured = integration.config_schema.get("tool_effects")
-    if isinstance(configured, dict) and name in configured:
-        value = configured.get(name)
-        if isinstance(value, str):
-            try:
-                return Effect(value)
-            except ValueError:
-                return Effect.SERVER_WRITE
-        return Effect.SERVER_WRITE
+    if integration.source is IntegrationSource.USER:
+        return Effect.USER_MCP
     if integration.source is IntegrationSource.BUNDLED:
+        configured = integration.config_schema.get("tool_effects")
+        if isinstance(configured, dict) and name in configured:
+            value = configured.get(name)
+            if isinstance(value, str):
+                try:
+                    return Effect(value)
+                except ValueError:
+                    return Effect.SERVER_WRITE
+            return Effect.SERVER_WRITE
         if isinstance(reported_effect, str):
             try:
                 return Effect(reported_effect)
@@ -1422,8 +1428,23 @@ class MCPManager:
     async def list_tools(
         self, owner_id: UUID, integration_id: UUID
     ) -> list[IntegrationTool]:
-        _, tools = await self.snapshot(owner_id, integration_id)
-        return tools
+        """List an integration's tools with their classified effect.
+
+        Stored ``integration_tool.effect`` rows may predate ``USER_MCP``
+        classification (for example legacy ``server_read`` rows), so the
+        listed tools project ``classify_tool_effect`` without rewriting the
+        stored rows. Raw stored rows stay available through ``snapshot`` and
+        ``repository.list_tools`` for revalidation comparisons.
+        """
+        integration, tools = await self.snapshot(owner_id, integration_id)
+        projected: list[IntegrationTool] = []
+        for tool in tools:
+            effect = classify_tool_effect(integration, tool.name, tool.effect)
+            if effect == tool.effect:
+                projected.append(tool)
+            else:
+                projected.append(tool.model_copy(update={"effect": effect}))
+        return projected
 
     async def list_widgets(
         self, owner_id: UUID, integration_id: UUID

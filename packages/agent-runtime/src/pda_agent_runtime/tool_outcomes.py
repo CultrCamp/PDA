@@ -81,6 +81,8 @@ TOOL_CALL_FINISHED_EVENT = "tool.call.finished"
 TOOL_CALL_SUMMARY_EVENT = "tool.call.summary"
 
 _SAFE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Permission filter versions use forms like ``v1:<16hex>``, so ``:`` is allowed.
+_SAFE_FILTER_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _MAX_IDENTIFIER_LENGTH = 512
 
 _READ_EFFECTS = frozenset(
@@ -283,6 +285,38 @@ def _safe_duration_ms(value: object) -> int:
     return max(0, value)
 
 
+def _permission_filter_fields(
+    *,
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
+) -> dict[str, object]:
+    """Return safe permission filter metadata fields for lifecycle events.
+
+    Only the bounded verdict, validated filter version and non-negative latency
+    are emitted. Raw filter reasons, arguments, descriptions, conversation text
+    and model output are never part of these fields.
+    """
+
+    fields: dict[str, object] = {}
+    if isinstance(permission_filter_verdict, str) and permission_filter_verdict in {
+        "approved",
+        "denied",
+    }:
+        fields["permission_filter_verdict"] = permission_filter_verdict
+    if isinstance(filter_version, str) and _SAFE_FILTER_VERSION_RE.fullmatch(
+        filter_version
+    ):
+        fields["filter_version"] = filter_version
+    if (
+        isinstance(filter_latency_ms, int)
+        and not isinstance(filter_latency_ms, bool)
+        and filter_latency_ms >= 0
+    ):
+        fields["filter_latency_ms"] = _safe_duration_ms(filter_latency_ms)
+    return fields
+
+
 def _identity_fields(
     *,
     tool_call_id: str | None,
@@ -385,19 +419,30 @@ def _emit_state_event(
     request_id: str | None,
     trace_id: str | None,
     attempt: int | None,
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
+    fields = _identity_fields(
+        tool_call_id=tool_call_id,
+        tool_id=tool_id,
+        request_id=request_id,
+        trace_id=trace_id,
+        attempt=attempt,
+    )
+    fields.update(
+        _permission_filter_fields(
+            permission_filter_verdict=permission_filter_verdict,
+            filter_version=filter_version,
+            filter_latency_ms=filter_latency_ms,
+        )
+    )
     _emit(
         event,
         message=message,
         outcome=outcome,
         reason=_safe_reason(reason),
-        fields=_identity_fields(
-            tool_call_id=tool_call_id,
-            tool_id=tool_id,
-            request_id=request_id,
-            trace_id=trace_id,
-            attempt=attempt,
-        ),
+        fields=fields,
     )
 
 
@@ -409,6 +454,9 @@ def emit_tool_call_denied(
     trace_id: str | None,
     attempt: int | None = None,
     reason: str,
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record a pre-execution denial (policy/scope/DENY/argument validation)."""
 
@@ -422,6 +470,9 @@ def emit_tool_call_denied(
         request_id=request_id,
         trace_id=trace_id,
         attempt=attempt,
+        permission_filter_verdict=permission_filter_verdict,
+        filter_version=filter_version,
+        filter_latency_ms=filter_latency_ms,
     )
 
 
@@ -433,6 +484,9 @@ def emit_tool_call_expired(
     trace_id: str | None,
     attempt: int | None = None,
     reason: str = "tool_call_expired",
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record a pre-dispatch expiration (claim/approval/TTL)."""
 
@@ -446,6 +500,9 @@ def emit_tool_call_expired(
         request_id=request_id,
         trace_id=trace_id,
         attempt=attempt,
+        permission_filter_verdict=permission_filter_verdict,
+        filter_version=filter_version,
+        filter_latency_ms=filter_latency_ms,
     )
 
 
@@ -457,6 +514,9 @@ def emit_tool_call_claimed(
     trace_id: str | None,
     attempt: int | None = None,
     reason: str = "execution_claimed",
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record that pre-execution checks passed and ownership was claimed."""
 
@@ -470,6 +530,9 @@ def emit_tool_call_claimed(
         request_id=request_id,
         trace_id=trace_id,
         attempt=attempt,
+        permission_filter_verdict=permission_filter_verdict,
+        filter_version=filter_version,
+        filter_latency_ms=filter_latency_ms,
     )
 
 
@@ -481,6 +544,9 @@ def emit_tool_call_cancelled(
     trace_id: str | None,
     attempt: int | None = None,
     reason: str = "cancelled",
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record a pre-dispatch cancellation (guaranteed no side effect)."""
 
@@ -494,6 +560,9 @@ def emit_tool_call_cancelled(
         request_id=request_id,
         trace_id=trace_id,
         attempt=attempt,
+        permission_filter_verdict=permission_filter_verdict,
+        filter_version=filter_version,
+        filter_latency_ms=filter_latency_ms,
     )
 
 
@@ -505,6 +574,9 @@ def emit_tool_call_skipped(
     trace_id: str | None,
     attempt: int | None = None,
     reason: str = "skipped",
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record a skipped tool call (loop limit or duplicate suppression)."""
 
@@ -518,6 +590,9 @@ def emit_tool_call_skipped(
         request_id=request_id,
         trace_id=trace_id,
         attempt=attempt,
+        permission_filter_verdict=permission_filter_verdict,
+        filter_version=filter_version,
+        filter_latency_ms=filter_latency_ms,
     )
 
 
@@ -534,6 +609,9 @@ def emit_tool_call_finished(
     unknown_reason: ToolUnknownReason | None = None,
     validation_duration_ms: int | None = None,
     execution_duration_ms: int | None = None,
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Record the terminal result of a dispatched tool call.
 
@@ -569,6 +647,13 @@ def emit_tool_call_finished(
         else:
             resolved_reason = ToolUnknownReason.INTERNAL_ERROR
         fields["unknown_reason"] = resolved_reason.value
+    fields.update(
+        _permission_filter_fields(
+            permission_filter_verdict=permission_filter_verdict,
+            filter_version=filter_version,
+            filter_latency_ms=filter_latency_ms,
+        )
+    )
     _emit(
         TOOL_CALL_FINISHED_EVENT,
         message="tool call finished",
@@ -596,6 +681,9 @@ def emit_tool_call_summary(
     is_error: bool = False,
     validation_duration_ms: int | None = None,
     execution_duration_ms: int | None = None,
+    permission_filter_verdict: str | None = None,
+    filter_version: str | None = None,
+    filter_latency_ms: int | None = None,
 ) -> None:
     """Emit the terminal ``tool.call.summary`` event exactly once.
 
@@ -635,6 +723,13 @@ def emit_tool_call_summary(
     safe_retry_index = _safe_attempt(retry_index)
     if safe_retry_index is not None:
         fields["retry_index"] = safe_retry_index
+    fields.update(
+        _permission_filter_fields(
+            permission_filter_verdict=permission_filter_verdict,
+            filter_version=filter_version,
+            filter_latency_ms=filter_latency_ms,
+        )
+    )
     dedup_key: str | None = None
     if trace_id is not None and tool_call_id is not None:
         safe_trace = _safe_identifier(trace_id)

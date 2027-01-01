@@ -253,6 +253,7 @@ _SERVER_EFFECT_TOOL_CLASSES: dict[Effect, str] = {
     Effect.DOCUMENT_WRITE: "secretary_write",
     Effect.SMART_HOME_WRITE: "secretary_write",
     Effect.MESSAGE_SEND: "secretary_write",
+    Effect.USER_MCP: "mcp_tool",
 }
 _SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
     {

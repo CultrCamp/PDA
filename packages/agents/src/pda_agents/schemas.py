@@ -19,6 +19,7 @@ PriorityName = Literal["P0", "P1", "P2", "P3", "P4", "P5", "P6"]
 KNOWN_TOOL_CLASSES: frozenset[str] = frozenset(
     {
         "server_read",
+        "mcp_tool",
         "widget_render",
         "specialist_dispatch",
         "user_action_proposal",
