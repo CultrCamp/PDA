@@ -1,5 +1,5 @@
 import type { MessagePart, TextPart } from "./chat";
-import { MathText } from "./MathRenderer";
+import { MarkdownText } from "./MarkdownText";
 import { WidgetFrame } from "./WidgetFrame";
 import { widgetParts } from "./widgets";
 
@@ -32,7 +32,7 @@ export function MessageContent({
     <>
       {rendered.map((part, index) =>
         part.text ? (
-          <MathText
+          <MarkdownText
             key={`text-${index}`}
             text={part.text}
             className={className}
