@@ -15,17 +15,19 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from pda_api.main import create_app
 from pda_api.setup import (
     ServerConnectionInput,
     ServerValidationResponse,
     SetupError,
+    SetupFieldError,
     validate_server_connection,
 )
 from pda_api.setup_token import (
@@ -35,7 +37,16 @@ from pda_api.setup_token import (
     verify_setup_token,
 )
 from pda_api.static_routes import install_pwa_static_routes
-from pda_persistence.env_config import DEFAULT_ORIGIN, DEFAULT_TIMEZONE
+from pda_persistence.env_config import (
+    DEFAULT_LOCALE,
+    DEFAULT_ORIGIN,
+    DEFAULT_TIMEZONE,
+    validate_locale,
+)
+from pda_persistence.i18n import (
+    resolve_accept_language,
+    translate_server_message,
+)
 from pda_persistence.install_config import (
     INSTALL_SCHEMA_VERSION,
     InstallConfig,
@@ -45,10 +56,53 @@ from pda_persistence.install_config import (
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
-_SETUP_TOKEN_INVALID_MESSAGE = "Setup Token을 확인해 주세요."
-_SETUP_TOKEN_EXPIRED_MESSAGE = (
-    "Setup Token이 만료되었습니다. 서버를 다시 시작해 새 Setup Token을 발급받아 주세요."
-)
+
+
+class BootstrapServerInput(ServerConnectionInput):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    locale: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_server_alias(cls, value: object) -> object:
+        if not isinstance(value, dict) or "server" not in value:
+            return value
+        nested = value.get("server")
+        if not isinstance(nested, dict):
+            return value
+        data = dict(value)
+        data.pop("server")
+        merged = dict(nested)
+        if "locale" in data:
+            merged["locale"] = data.pop("locale")
+        merged.update(data)
+        return merged
+
+
+def _request_locale(request: Request) -> str:
+    return resolve_accept_language(request.headers.get("accept-language"))
+
+
+def _invalid_locale_error(locale: str) -> SetupError:
+    message = translate_server_message("invalid_locale", locale)
+    return SetupError(
+        422,
+        "invalid_locale",
+        message,
+        [SetupFieldError(field="locale", code="invalid_locale", message=message)],
+    )
+
+
+def _bootstrap_locale(body_locale: object, request_locale: str) -> str:
+    if body_locale is None:
+        return DEFAULT_LOCALE
+    if not isinstance(body_locale, str):
+        raise _invalid_locale_error(request_locale)
+    try:
+        return validate_locale(body_locale)
+    except ValueError:
+        raise _invalid_locale_error(request_locale) from None
 
 
 class BootstrapDefaults(BaseModel):
@@ -115,6 +169,20 @@ def create_bootstrap_setup_app(
 
     app = create_app(origin=DEFAULT_ORIGIN)
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(
+        request: Request, _exc: RequestValidationError
+    ) -> JSONResponse:
+        locale = _request_locale(request)
+        return JSONResponse(
+            {
+                "code": "invalid_request",
+                "message": translate_server_message("invalid_request", locale),
+                "trace_id": str(getattr(request.state, "trace_id", "")),
+            },
+            status_code=422,
+        )
+
     @app.exception_handler(SetupError)
     async def handle_setup_error(request: Request, exc: SetupError) -> JSONResponse:
         payload: dict[str, object] = {
@@ -127,23 +195,20 @@ def create_bootstrap_setup_app(
         return JSONResponse(payload, status_code=exc.status_code)
 
     def require_setup_token(request: Request) -> None:
+        locale = _request_locale(request)
         provided = request.headers.get("x-setup-token", "")
         now = time.monotonic()
+        invalid_message = translate_server_message("setup_token_invalid", locale)
+        expired_message = translate_server_message("setup_token_expired", locale)
         with token_lock:
             if consumed or token_hash is None:
-                raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
-                )
+                raise SetupError(401, "setup_token_invalid", invalid_message)
             if now >= expires_at:
-                raise SetupError(
-                    401, "setup_token_expired", _SETUP_TOKEN_EXPIRED_MESSAGE
-                )
+                raise SetupError(401, "setup_token_expired", expired_message)
             if not verify_setup_token(provided, token_hash):
-                raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
-                )
+                raise SetupError(401, "setup_token_invalid", invalid_message)
 
-    def claim_completion() -> None:
+    def claim_completion(locale: str) -> None:
         nonlocal in_flight
         with token_lock:
             if consumed:
@@ -151,21 +216,24 @@ def create_bootstrap_setup_app(
                     raise SetupError(
                         409,
                         "setup_already_configured",
-                        "서버 설정이 이미 저장되어 있습니다.",
+                        translate_server_message("setup_already_configured", locale),
                     )
                 raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
+                    401,
+                    "setup_token_invalid",
+                    translate_server_message("setup_token_invalid", locale),
                 )
             if in_flight:
                 raise SetupError(
                     409,
                     "setup_in_progress",
-                    "서버 설정을 저장하는 중입니다.",
+                    translate_server_message("setup_in_progress", locale),
                 )
             in_flight = True
 
     @app.get("/api/v1/setup/bootstrap/status")
     async def bootstrap_status(request: Request) -> BootstrapStatusResponse:
+        locale = _request_locale(request)
         required = not config_path.exists()
         with token_lock:
             token_expired = (
@@ -184,39 +252,48 @@ def create_bootstrap_setup_app(
                 auth_mode="enforce",
             ),
             token_expired=token_expired,
-            token_guidance=_SETUP_TOKEN_EXPIRED_MESSAGE if token_expired else None,
+            token_guidance=(
+                translate_server_message("bootstrap_token_guidance", locale)
+                if token_expired
+                else None
+            ),
         )
 
     @app.post("/api/v1/setup/bootstrap/validate")
     async def validate_bootstrap(
-        request: Request, body: ServerConnectionInput
+        request: Request, body: BootstrapServerInput
     ) -> ServerValidationResponse:
+        locale = _request_locale(request)
         require_setup_token(request)
-        _, errors = await validate_server_connection(None, body)
+        _bootstrap_locale(body.locale, locale)
+        _, errors = await validate_server_connection(None, body, locale)
         return ServerValidationResponse(valid=not errors, errors=errors)
 
     @app.post("/api/v1/setup/bootstrap/complete")
     async def complete_bootstrap(
-        request: Request, body: ServerConnectionInput
+        request: Request, body: BootstrapServerInput
     ) -> BootstrapCompleteResponse:
         nonlocal consumed, in_flight, token_hash
+        locale = _request_locale(request)
         if config_path.exists():
             raise SetupError(
                 409,
                 "setup_already_configured",
-                "서버 설정이 이미 저장되어 있습니다.",
+                translate_server_message("setup_already_configured", locale),
             )
         require_setup_token(request)
-        claim_completion()
+        claim_completion(locale)
         try:
-            server, errors = await validate_server_connection(None, body)
+            server_locale = _bootstrap_locale(body.locale, locale)
+            server, errors = await validate_server_connection(None, body, locale)
             if server is None or errors:
                 raise SetupError(
                     422,
                     "invalid_server_config",
-                    "서버 연결 정보를 확인해 주세요.",
+                    translate_server_message("invalid_server_config", locale),
                     errors,
                 )
+            server = server.model_copy(update={"locale": server_locale})
             install = InstallConfig(
                 schema_version=INSTALL_SCHEMA_VERSION,
                 server=server,
@@ -229,14 +306,14 @@ def create_bootstrap_setup_app(
                 raise SetupError(
                     500,
                     "install_config_invalid",
-                    "설치용 설정을 검증하지 못했습니다.",
+                    translate_server_message("install_config_invalid", locale),
                 ) from None
             except OSError:
                 logger.error("bootstrap_config_write_failed")
                 raise SetupError(
                     500,
                     "install_config_write_failed",
-                    "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+                    translate_server_message("install_config_write_failed", locale),
                 ) from None
         except BaseException:
             with token_lock:

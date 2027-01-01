@@ -1,4 +1,6 @@
 import { authenticatedFetch, csrfToken, withDeviceProofHeaders } from "./authApi.ts";
+import { getLocale, t } from "./i18n/store.ts";
+import type { SupportedLocale } from "./i18n/types.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type SetupFieldError = { field: string; code: string; message: string };
@@ -96,7 +98,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     let code = "setup_request_failed";
-    let message = "설정 요청을 처리할 수 없습니다.";
+    let message = t("setup.requestFailed");
     let fields: SetupFieldError[] = [];
     try {
       const payload = (await response.json()) as {
@@ -117,6 +119,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 
 async function setupFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  headers.set("Accept-Language", getLocale());
   if (init.method && init.method !== "GET" && init.method !== "HEAD") {
     headers.set("X-CSRF-Token", csrfToken());
   }
@@ -133,6 +136,7 @@ async function bootstrapFetch<T>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("X-Setup-Token", token);
+  headers.set("Accept-Language", getLocale());
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -142,9 +146,10 @@ async function bootstrapFetch<T>(
 export async function readBootstrapStatus(): Promise<BootstrapStatus | null> {
   const url = "/api/v1/setup/bootstrap/status";
   const headers = await withDeviceProofHeaders("GET", url);
+  headers.set("Accept-Language", getLocale());
   const response = await fetch(url, { cache: "no-store", headers });
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error("초기 설정 상태를 확인할 수 없습니다.");
+  if (!response.ok) throw new Error(t("setup.statusError"));
   return (await response.json()) as BootstrapStatus;
 }
 
@@ -161,10 +166,11 @@ export function validateBootstrapConnection(
 export function completeBootstrapConnection(
   token: string,
   input: ServerConnectionInput,
+  locale: SupportedLocale = getLocale(),
 ): Promise<BootstrapComplete> {
   return bootstrapFetch<BootstrapComplete>("/complete", token, {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, locale }),
   });
 }
 

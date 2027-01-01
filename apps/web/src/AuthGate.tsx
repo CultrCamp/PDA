@@ -28,6 +28,7 @@ import {
 } from "./authApi";
 import type { DeviceTrustErrorKind } from "./authApi";
 import { getDeviceKeyState, setActiveDeviceBinding } from "./deviceKey.ts";
+import { useI18n } from "./i18n/store.ts";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
 import {
@@ -95,6 +96,7 @@ export function syncDeviceBindingFromStatus(
 
 export function AuthGate({ children }: { children: ReactNode }) {
   useAppearance();
+  const { t } = useI18n();
   const [status, setStatus] = useState<Status>();
   const [unavailable, setUnavailable] = useState(false);
   const [legacy, setLegacy] = useState(false);
@@ -129,7 +131,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const response = await authenticatedFetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); setActiveDeviceBinding(null); return; }
-      if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
+      if (!response.ok) throw new Error(t("auth.gate.serviceError"));
       let next = await response.json() as Status;
       if (
         !next.authenticated &&
@@ -189,13 +191,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const isNetworkFailure = !navigator.onLine || failure instanceof TypeError;
       setError(
         isNetworkFailure
-          ? "오프라인 상태이거나 인증 서비스에 연결할 수 없습니다. 정적 앱 화면만 표시되며 연결 복구 후 다시 시도해 주세요."
+          ? t("auth.gate.offlineError")
           : failure instanceof Error
             ? failure.message
-            : "인증 상태를 확인할 수 없습니다.",
+            : t("auth.gate.statusError"),
       );
     }
-  }, [setError]);
+  }, [setError, t]);
   refreshRef.current = refresh;
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -312,8 +314,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const connection = { label: online ? "온라인" : "오프라인", connected: online };
-  const authMode = status?.mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중";
+  const connection = {
+    label: online ? t("auth.status.online") : t("auth.status.offline"),
+    connected: online,
+  };
+  const authMode =
+    status?.mode === "disabled" ? t("auth.mode.disabled") : t("auth.mode.enabled");
 
   if (loggedIn && settingsPath) {
     const title = settingsPageTitle(page);
@@ -386,7 +392,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           ) : (
             <ReadySoonView title={title} />
           )}
-          {busy && <p role="status">인증 요청 처리 중</p>}
+          {busy && <p role="status">{t("auth.gate.processing")}</p>}
         </SettingsFrame>
       </ServerTimezoneProvider>
     );
@@ -412,9 +418,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (setup && loggedIn) {
     return (
-      <AuthLayout label="초기 설정" wide>
+      <AuthLayout label={t("setup.title")} wide>
         <AuthSteps current={2} />
-        <h1>초기 설정</h1>
+        <h1>{t("setup.title")}</h1>
         <SetupWizard status={setupStatus} onRefresh={refresh} />
       </AuthLayout>
     );
@@ -423,11 +429,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const returnPath = safeReturnPath(page, location.search, location.hash);
 
   return (
-    <AuthLayout label={loggedIn ? settingsPageTitle(page) : "소유자 인증"}>
+    <AuthLayout label={loggedIn ? settingsPageTitle(page) : t("auth.gate.ownerAuth")}>
       {unavailable ? (
         <ConnectionErrorCard error={error} busy={busy} onRetry={() => void run(refresh)} />
       ) : !status ? (
-        <p role="status">인증 상태 확인 중</p>
+        <p role="status">{t("auth.gate.checking")}</p>
       ) : page === "/recover" ? (
         <RecoverCard
           busy={busy}
@@ -494,7 +500,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onNavigate={navigate}
         />
       )}
-      {busy && <p role="status">인증 요청 처리 중</p>}
+      {busy && <p role="status">{t("auth.gate.processing")}</p>}
     </AuthLayout>
   );
 }

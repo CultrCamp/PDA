@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { filterTimezones, listTimezones } from "./timezoneOptions";
 import { Button } from "./ui/primitives";
 
@@ -22,6 +23,7 @@ export function TimezoneSelect({
   invalid = false,
   describedBy,
 }: Props) {
+  const { t } = useI18n();
   const listId = `${id}-listbox`;
   const [inputValue, setInputValue] = useState(value);
   const [open, setOpen] = useState(false);
@@ -130,7 +132,7 @@ export function TimezoneSelect({
         size="sm"
         variant="ghost"
         className="timezone-toggle"
-        aria-label="시간대 목록 열기"
+        aria-label={t("timezone.openList")}
         aria-haspopup="listbox"
         aria-expanded={open}
         tabIndex={-1}
@@ -152,11 +154,11 @@ export function TimezoneSelect({
           id={listId}
           role="listbox"
           className="timezone-options"
-          aria-label="시간대 목록"
+          aria-label={t("timezone.list")}
         >
           {options.length === 0 && (
             <li role="presentation" className="timezone-empty">
-              일치하는 시간대가 없습니다.
+              {t("timezone.empty")}
             </li>
           )}
           {options.map((zone, index) => (

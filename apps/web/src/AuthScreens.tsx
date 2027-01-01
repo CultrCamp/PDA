@@ -1,31 +1,34 @@
+import { useI18n } from "./i18n/store.ts";
 import { linkClickHandler } from "./navigation";
 import { Badge, Button } from "./ui/primitives";
 
 export function AuthSteps({ current }: { readonly current: 1 | 2 }) {
+  const { t } = useI18n();
   return (
-    <ol className="auth-steps" aria-label="초기 설정 단계">
+    <ol className="auth-steps" aria-label={t("auth.steps.setup")}>
       <li data-current={current === 1 ? "true" : "false"} data-done={current > 1 ? "true" : "false"}>
         <span className="auth-step-index">1</span>
-        <span>서버 연결</span>
+        <span>{t("auth.steps.server")}</span>
       </li>
       <li data-current={current === 2 ? "true" : "false"}>
         <span className="auth-step-index">2</span>
-        <span>소유자 · Provider</span>
+        <span>{t("auth.steps.ownerProvider")}</span>
       </li>
     </ol>
   );
 }
 
 export function RecoverSteps() {
+  const { t } = useI18n();
   return (
-    <ol className="auth-steps" aria-label="접근 복구 단계">
+    <ol className="auth-steps" aria-label={t("auth.steps.recovery")}>
       <li data-current="true">
         <span className="auth-step-index">1</span>
-        <span>복구 코드 검증</span>
+        <span>{t("auth.steps.recoveryCode")}</span>
       </li>
       <li>
         <span className="auth-step-index">2</span>
-        <span>새 Passkey 등록</span>
+        <span>{t("auth.steps.newPasskey")}</span>
       </li>
     </ol>
   );
@@ -40,12 +43,13 @@ export function ConnectionErrorCard({
   readonly busy: boolean;
   readonly onRetry: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
-      <h1>연결할 수 없습니다</h1>
+      <h1>{t("auth.connectionError.title")}</h1>
       <p role="alert">{error}</p>
       <Button onClick={onRetry} disabled={busy}>
-        다시 연결
+        {t("auth.connectionError.retry")}
       </Button>
     </>
   );
@@ -72,30 +76,33 @@ export function LoginCard({
   onRecover,
   onNavigate,
 }: LoginCardProps) {
+  const { t } = useI18n();
   return (
     <>
       <div className="auth-title-row">
-        <h1>로그인</h1>
+        <h1>{t("auth.login.title")}</h1>
         <Badge tone={mode === "disabled" ? "warning" : "success"}>
-          {mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중"}
+          {mode === "disabled" ? t("auth.mode.disabled") : t("auth.mode.enabled")}
         </Badge>
       </div>
       {warning && <p className="auth-warning" role="alert">{warning}</p>}
       {error && <p role="alert">{error}</p>}
       <Button variant="primary" disabled={busy} onClick={onLogin}>
-        Passkey로 로그인
+        {t("auth.login.passkey")}
       </Button>
-      <p className="auth-note">등록된 기기·보안 키의 터치 확인으로 로그인합니다.</p>
+      <p className="auth-note">{t("auth.login.note")}</p>
       <Button variant="ghost" disabled={busy} onClick={onRecover}>
-        복구 코드 사용
+        {t("auth.login.recover")}
       </Button>
       <p className="auth-note">
-        사전에 연결된 계정만 로그인할 수 있으며 공개 회원가입은 제공하지 않습니다.
+        {t("auth.login.accountsNote")}
       </p>
-      {returnPath !== "/app" && <p className="auth-note">복귀: {returnPath}</p>}
+      {returnPath !== "/app" && (
+        <p className="auth-note">{t("auth.login.returnPath", { path: returnPath })}</p>
+      )}
       <p className="auth-note">
         <a href="/licenses" onClick={linkClickHandler("/licenses", onNavigate)}>
-          라이선스 · 출처 고지
+          {t("auth.login.licenses")}
         </a>
       </p>
     </>
@@ -121,12 +128,13 @@ export function RecoverCard({
   onSubmit,
   onBack,
 }: RecoverCardProps) {
+  const { t } = useI18n();
   return (
     <>
       <RecoverSteps />
       <div className="auth-title-row">
-        <h1>접근 복구</h1>
-        <Badge tone="warning">1회 사용 후 폐기</Badge>
+        <h1>{t("auth.recover.title")}</h1>
+        <Badge tone="warning">{t("auth.recover.oneTime")}</Badge>
       </div>
       <form
         onSubmit={(event) => {
@@ -134,7 +142,7 @@ export function RecoverCard({
           onSubmit();
         }}
       >
-        <label htmlFor="recovery-code">복구 코드</label>
+        <label htmlFor="recovery-code">{t("auth.recover.codeLabel")}</label>
         <input
           id="recovery-code"
           className="code-input"
@@ -145,28 +153,27 @@ export function RecoverCard({
           maxLength={128}
           required
         />
-        <p className="auth-note">코드는 한 번만 사용할 수 있으며 반복 실패 시 시도가 제한됩니다.</p>
-        <label htmlFor="recover-passkey-name">Passkey 이름 (선택)</label>
+        <p className="auth-note">{t("auth.recover.codeNote")}</p>
+        <label htmlFor="recover-passkey-name">{t("auth.passkeyNameLabel")}</label>
         <input
           id="recover-passkey-name"
           value={passkeyName}
           onChange={(event) => onPasskeyNameChange(event.target.value)}
           maxLength={80}
-          placeholder="예: iPhone, 노트북"
+          placeholder={t("auth.passkeyNamePlaceholder")}
         />
         <label className="auth-check">
           <input type="checkbox" checked disabled readOnly />
-          복구 완료 시 기존 다른 기기 세션 모두 종료
+          {t("auth.recover.sessionsEnded")}
         </label>
         <p className="auth-note">
-          복구 코드는 즉시 무효화됩니다. 로그인 후 보안 · 인증에서 분실 Passkey 철회와 새 복구 코드
-          재발급을 진행하세요.
+          {t("auth.recover.invalidateNote")}
         </p>
         <Button type="submit" variant="primary" disabled={busy}>
-          접근 복구 후 Passkey 등록
+          {t("auth.recover.submit")}
         </Button>
         <Button type="button" variant="ghost" onClick={onBack}>
-          로그인으로 돌아가기
+          {t("auth.recover.back")}
         </Button>
       </form>
     </>
@@ -190,17 +197,18 @@ export function OwnerSetupCard({
   onPasskeyNameChange,
   onSubmit,
 }: OwnerSetupCardProps) {
+  const { t } = useI18n();
   return (
     <>
-      <h1>최초 소유자 등록</h1>
+      <h1>{t("auth.owner.title")}</h1>
       <form
         onSubmit={(event) => {
           event.preventDefault();
           onSubmit();
         }}
       >
-        <p>운영자가 안전하게 전달한 일회용 Setup Token을 입력하세요.</p>
-        <label htmlFor="setup-token">Setup Token</label>
+        <p>{t("auth.owner.note")}</p>
+        <label htmlFor="setup-token">{t("auth.setupTokenLabel")}</label>
         <input
           id="setup-token"
           type="password"
@@ -210,16 +218,16 @@ export function OwnerSetupCard({
           required
           maxLength={128}
         />
-        <label htmlFor="setup-passkey-name">Passkey 이름 (선택)</label>
+        <label htmlFor="setup-passkey-name">{t("auth.passkeyNameLabel")}</label>
         <input
           id="setup-passkey-name"
           value={passkeyName}
           onChange={(event) => onPasskeyNameChange(event.target.value)}
           maxLength={80}
-          placeholder="예: iPhone, 노트북"
+          placeholder={t("auth.passkeyNamePlaceholder")}
         />
         <Button type="submit" variant="primary" disabled={busy}>
-          소유자 Passkey 등록
+          {t("auth.owner.submit")}
         </Button>
       </form>
     </>
@@ -237,21 +245,22 @@ export function RecoveryPasskeyCard({
   readonly onPasskeyNameChange: (value: string) => void;
   readonly onSubmit: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
-      <h1>접근 복구</h1>
-      <p>복구 코드는 사용되었습니다. 새 Passkey 등록을 완료해 주세요.</p>
-      <label htmlFor="recovery-passkey-name">Passkey 이름 (선택)</label>
+      <h1>{t("auth.recover.title")}</h1>
+      <p>{t("auth.recoveryPasskey.note")}</p>
+      <label htmlFor="recovery-passkey-name">{t("auth.passkeyNameLabel")}</label>
       <input
         id="recovery-passkey-name"
         value={passkeyName}
         onChange={(event) => onPasskeyNameChange(event.target.value)}
         maxLength={80}
-        placeholder="예: iPhone, 노트북"
+        placeholder={t("auth.passkeyNamePlaceholder")}
       />
-      <p className="auth-note">기존 Passkey가 모두 폐기됨</p>
+      <p className="auth-note">{t("auth.recoveryPasskey.revokedNote")}</p>
       <Button variant="primary" disabled={busy} onClick={onSubmit}>
-        복구 Passkey 등록 계속
+        {t("auth.recoveryPasskey.submit")}
       </Button>
     </>
   );

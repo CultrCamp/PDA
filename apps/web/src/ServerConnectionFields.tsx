@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n/store.ts";
 import type { SetupFieldError, ServerConnectionInput, SetupStatus } from "./setupApi";
 import { TimezoneSelect } from "./TimezoneSelect";
 
@@ -104,6 +105,8 @@ export function ServerConnectionFields({
   onChange,
   showServerBasics = true,
 }: Props) {
+  const { t } = useI18n();
+
   function update<K extends keyof ServerConnectionDraft>(
     key: K,
     value: ServerConnectionDraft[K],
@@ -125,7 +128,7 @@ export function ServerConnectionFields({
       {showServerBasics && (
         <div className="setup-grid setup-grid-2">
           <div className="provider-form-row">
-            <label htmlFor="connection-origin">서버 주소 (HTTPS Origin)</label>
+            <label htmlFor="connection-origin">{t("setup.connection.origin")}</label>
             <input
               id="connection-origin"
               value={draft.origin}
@@ -135,7 +138,7 @@ export function ServerConnectionFields({
             {fieldError("origin")}
           </div>
           <div className="provider-form-row">
-            <label htmlFor="connection-timezone">시간대</label>
+            <label htmlFor="connection-timezone">{t("setup.connection.timezone")}</label>
             <TimezoneSelect
               id="connection-timezone"
               value={draft.timezone}
@@ -151,7 +154,7 @@ export function ServerConnectionFields({
         {fieldError("postgres")}
         <div className="setup-grid setup-grid-2">
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-host">PostgreSQL 호스트</label>
+          <label htmlFor="connection-postgres-host">{t("setup.connection.postgresHost")}</label>
           <input
             id="connection-postgres-host"
             value={draft.postgresHost}
@@ -161,7 +164,7 @@ export function ServerConnectionFields({
           {fieldError("postgres.host")}
         </div>
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-port">PostgreSQL 포트</label>
+          <label htmlFor="connection-postgres-port">{t("setup.connection.postgresPort")}</label>
           <input
             id="connection-postgres-port"
             type="number"
@@ -176,7 +179,7 @@ export function ServerConnectionFields({
         </div>
         <div className="setup-grid setup-grid-3">
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-database">PostgreSQL 데이터베이스</label>
+          <label htmlFor="connection-postgres-database">{t("setup.connection.postgresDatabase")}</label>
           <input
             id="connection-postgres-database"
             value={draft.postgresDatabase}
@@ -186,7 +189,7 @@ export function ServerConnectionFields({
           {fieldError("postgres.database")}
         </div>
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-username">PostgreSQL 사용자</label>
+          <label htmlFor="connection-postgres-username">{t("setup.connection.postgresUsername")}</label>
           <input
             id="connection-postgres-username"
             value={draft.postgresUsername}
@@ -196,26 +199,26 @@ export function ServerConnectionFields({
           {fieldError("postgres.username")}
         </div>
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-password">PostgreSQL 비밀번호</label>
+          <label htmlFor="connection-postgres-password">{t("setup.connection.postgresPassword")}</label>
           <input
             id="connection-postgres-password"
             type="password"
             autoComplete="off"
             value={draft.postgresPassword}
-            placeholder="비밀번호 (없거나 유지하려면 비워 두세요)"
+            placeholder={t("setup.connection.passwordPlaceholder")}
             onChange={(event) => update("postgresPassword", event.target.value)}
           />
           {fieldError("postgres.password")}
         </div>
         </div>
         <div className="provider-form-row">
-          <label htmlFor="connection-postgres-sslmode">PostgreSQL SSL 모드</label>
+          <label htmlFor="connection-postgres-sslmode">{t("setup.connection.postgresSslmode")}</label>
           <select
             id="connection-postgres-sslmode"
             value={draft.postgresSslmode}
             onChange={(event) => update("postgresSslmode", event.target.value)}
           >
-            <option value="">기본값</option>
+            <option value="">{t("setup.connection.defaultOption")}</option>
             {SSL_MODES.map((mode) => (
               <option key={mode} value={mode}>
                 {mode}
@@ -235,13 +238,13 @@ export function ServerConnectionFields({
             checked={draft.redisEnabled}
             onChange={(event) => update("redisEnabled", event.target.checked)}
           />
-          <span>Redis 사용</span>
+          <span>{t("setup.connection.redisEnabled")}</span>
         </label>
         {draft.redisEnabled && (
           <>
             <div className="setup-grid setup-grid-3">
             <div className="provider-form-row">
-              <label htmlFor="connection-redis-host">Redis 호스트</label>
+              <label htmlFor="connection-redis-host">{t("setup.connection.redisHost")}</label>
               <input
                 id="connection-redis-host"
                 value={draft.redisHost}
@@ -251,7 +254,7 @@ export function ServerConnectionFields({
               {fieldError("redis.host")}
             </div>
             <div className="provider-form-row">
-              <label htmlFor="connection-redis-port">Redis 포트</label>
+              <label htmlFor="connection-redis-port">{t("setup.connection.redisPort")}</label>
               <input
                 id="connection-redis-port"
                 type="number"
@@ -264,7 +267,7 @@ export function ServerConnectionFields({
               {fieldError("redis.port")}
             </div>
             <div className="provider-form-row">
-              <label htmlFor="connection-redis-database">Redis DB 번호</label>
+              <label htmlFor="connection-redis-database">{t("setup.connection.redisDatabase")}</label>
               <input
                 id="connection-redis-database"
                 type="number"
@@ -278,7 +281,7 @@ export function ServerConnectionFields({
             </div>
             <div className="setup-grid setup-grid-2">
             <div className="provider-form-row">
-              <label htmlFor="connection-redis-username">Redis 사용자</label>
+              <label htmlFor="connection-redis-username">{t("setup.connection.redisUsername")}</label>
               <input
                 id="connection-redis-username"
                 value={draft.redisUsername}
@@ -287,13 +290,13 @@ export function ServerConnectionFields({
               {fieldError("redis.username")}
             </div>
             <div className="provider-form-row">
-              <label htmlFor="connection-redis-password">Redis 비밀번호</label>
+              <label htmlFor="connection-redis-password">{t("setup.connection.redisPassword")}</label>
               <input
                 id="connection-redis-password"
                 type="password"
                 autoComplete="off"
                 value={draft.redisPassword}
-                placeholder="비밀번호 (없거나 유지하려면 비워 두세요)"
+                placeholder={t("setup.connection.passwordPlaceholder")}
                 onChange={(event) => update("redisPassword", event.target.value)}
               />
               {fieldError("redis.password")}
@@ -305,7 +308,7 @@ export function ServerConnectionFields({
                 checked={draft.redisTls}
                 onChange={(event) => update("redisTls", event.target.checked)}
               />
-              <span>Redis TLS 사용</span>
+              <span>{t("setup.connection.redisTls")}</span>
             </label>
             {fieldError("redis.tls")}
           </>

@@ -18,7 +18,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from pda_api.integrations import seed_bundled_integrations
-from pda_api.server_locale import ServerLocaleError, ServerLocaleService
+from pda_api.server_locale import (
+    ServerLocaleError,
+    ServerLocaleService,
+    current_locale,
+)
 from pda_api.server_timezone import (
     ServerTimezoneError,
     ServerTimezoneService,
@@ -26,7 +30,11 @@ from pda_api.server_timezone import (
 )
 from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
-from pda_persistence.env_config import ServerEnvConfig, build_redis_client
+from pda_persistence.env_config import (
+    DEFAULT_LOCALE,
+    ServerEnvConfig,
+    build_redis_client,
+)
 from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import (
     INSTALL_SCHEMA_VERSION,
@@ -234,7 +242,9 @@ _FIELD_ALIASES = {
 }
 
 
-def _field_errors(exc: ValidationError) -> list[SetupFieldError]:
+def _field_errors(
+    exc: ValidationError, locale: str = DEFAULT_LOCALE
+) -> list[SetupFieldError]:
     errors: list[SetupFieldError] = []
     seen: set[str] = set()
     for item in exc.errors():
@@ -244,9 +254,12 @@ def _field_errors(exc: ValidationError) -> list[SetupFieldError]:
         if field in seen:
             continue
         seen.add(field)
-        code, message = _FIELD_MESSAGES.get(
+        code, default_message = _FIELD_MESSAGES.get(
             field, ("invalid_server_config", "서버 연결 정보를 확인해 주세요.")
         )
+        message = translate_server_message(code, locale)
+        if message == code:
+            message = default_message
         errors.append(SetupFieldError(field=field, code=code, message=message))
     return errors
 
@@ -330,19 +343,21 @@ async def _redis_reachable(server: ServerEnvConfig) -> bool:
 
 
 async def validate_server_connection(
-    server: ServerEnvConfig | None, body: ServerConnectionInput
+    server: ServerEnvConfig | None,
+    body: ServerConnectionInput,
+    locale: str = DEFAULT_LOCALE,
 ) -> tuple[ServerEnvConfig | None, list[SetupFieldError]]:
     try:
         candidate = _build_server_config(server, body)
     except ValidationError as exc:
-        return None, _field_errors(exc)
+        return None, _field_errors(exc, locale)
     errors: list[SetupFieldError] = []
     if not await _postgres_reachable(candidate.postgres_dsn):
         errors.append(
             SetupFieldError(
                 field="postgres",
                 code="postgres_unreachable",
-                message="PostgreSQL에 연결할 수 없습니다.",
+                message=translate_server_message("postgres_unreachable", locale),
             )
         )
     if candidate.redis_host and not await _redis_reachable(candidate):
@@ -350,7 +365,7 @@ async def validate_server_connection(
             SetupFieldError(
                 field="redis",
                 code="redis_unreachable",
-                message="Redis에 연결할 수 없습니다.",
+                message=translate_server_message("redis_unreachable", locale),
             )
         )
     return candidate, errors
@@ -619,7 +634,17 @@ def _effective_locale(request: Request, fallback: str) -> str:
     resolver = getattr(request.app.state, "server_locale_resolver", None)
     if isinstance(resolver, ServerLocaleResolver) and resolver.initialized:
         return resolver.locale
+    settings = getattr(request.app.state, "setup_settings", None)
+    if isinstance(settings, SetupSettings) and settings.config_path.is_file():
+        try:
+            return load_install_config(settings.config_path).server.locale
+        except InstallConfigError:
+            pass
     return fallback
+
+
+def _request_locale(request: Request) -> str:
+    return current_locale(request.app)
 
 
 def _server_with_effective_locale(
@@ -680,7 +705,9 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                translate_server_message(
+                    "setup_state_storage_unavailable", _request_locale(request)
+                ),
             )
         return value
 
@@ -700,7 +727,9 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "Provider 저장소에 연결할 수 없습니다.",
+                translate_server_message(
+                    "provider_storage_unavailable", _request_locale(request)
+                ),
             )
         return repo
 
@@ -734,7 +763,9 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                translate_server_message(
+                    "setup_state_storage_unavailable", _request_locale(request)
+                ),
             ) from None
         try:
             ready = await _provider_ready(repository(request), owner_id)
@@ -759,13 +790,16 @@ def install_setup(
     ) -> ServerValidationResponse:
         del owner_id
         cfg = current_settings(request)
-        _, errors = await validate_server_connection(cfg.server, body)
+        _, errors = await validate_server_connection(
+            cfg.server, body, _request_locale(request)
+        )
         return ServerValidationResponse(valid=not errors, errors=errors)
 
     @app.post("/api/v1/setup/complete")
     async def complete_setup(
         request: Request, owner_id: Owner, body: ServerConnectionInput | None = None
     ) -> SetupCompleteResponse:
+        locale = _request_locale(request)
         cfg = current_settings(request)
         state = current_state(request)
         try:
@@ -776,23 +810,23 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태 저장소에 연결할 수 없습니다.",
+                translate_server_message("setup_state_storage_unavailable", locale),
             ) from None
         if already_completed:
             raise SetupError(
                 409,
                 "setup_already_completed",
-                "초기 설정이 이미 완료되었습니다.",
+                translate_server_message("setup_already_completed", locale),
             )
         if body is None:
             server = _server_with_effective_timezone(request, cfg.server)
         else:
-            server, errors = await validate_server_connection(cfg.server, body)
+            server, errors = await validate_server_connection(cfg.server, body, locale)
             if server is None or errors:
                 raise SetupError(
                     422,
                     "invalid_server_config",
-                    "서버 연결 정보를 확인해 주세요.",
+                    translate_server_message("invalid_server_config", locale),
                     errors,
                 )
         server = _server_with_effective_locale(request, server)
@@ -802,21 +836,21 @@ def install_setup(
                 raise SetupError(
                     422,
                     "provider_test_required",
-                    "활성 Provider 중 하나 이상이 마지막 연결·모델 검사를 통과해야 합니다.",
+                    translate_server_message("provider_test_required", locale),
                 )
             install_config = await _build_install_config(repo, owner_id, server)
         except ProviderUnavailable:
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "Provider 저장소에 연결할 수 없습니다.",
+                translate_server_message("provider_storage_unavailable", locale),
             ) from None
         except ValidationError:
             logger.error("install_config_invalid code=provider_validation")
             raise SetupError(
                 500,
                 "install_config_invalid",
-                "설치용 설정을 검증하지 못했습니다.",
+                translate_server_message("install_config_invalid", locale),
             ) from None
         preserved = _read_notifications_block(cfg.config_path)
         if preserved is None:
@@ -919,7 +953,7 @@ def install_setup(
             raise SetupError(
                 500,
                 "install_config_invalid",
-                "설치용 설정을 검증하지 못했습니다.",
+                translate_server_message("install_config_invalid", locale),
             ) from None
         except OSError:
             record_config_audit("failed", reason="io_error")
@@ -927,7 +961,7 @@ def install_setup(
             raise SetupError(
                 500,
                 "install_config_write_failed",
-                "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+                translate_server_message("install_config_write_failed", locale),
             ) from None
         synced_timezone: ServerTimezoneView | None = None
         timezone_service = getattr(request.app.state, "server_timezone_service", None)
@@ -946,7 +980,7 @@ def install_setup(
                 raise SetupError(
                     503,
                     "storage_unavailable",
-                    "서버 시간대 저장소에 연결할 수 없습니다.",
+                    translate_server_message("timezone_storage_unavailable", locale),
                 ) from None
         locale_service = getattr(request.app.state, "server_locale_service", None)
         if locale_service is not None:
@@ -962,9 +996,7 @@ def install_setup(
                 raise SetupError(
                     503,
                     "storage_unavailable",
-                    translate_server_message(
-                        "server_locale_unavailable", server.locale
-                    ),
+                    translate_server_message("server_locale_unavailable", locale),
                 ) from None
         try:
             await state.mark_completed()
@@ -974,7 +1006,7 @@ def install_setup(
             raise SetupError(
                 503,
                 "storage_unavailable",
-                "초기 설정 상태를 저장할 수 없습니다.",
+                translate_server_message("setup_state_write_failed", locale),
             ) from None
         record_config_audit("ok")
         manager = getattr(request.app.state, "mcp_manager", None)

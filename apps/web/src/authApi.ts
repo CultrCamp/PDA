@@ -19,6 +19,7 @@ import type {
 
 export { DEVICE_PROOF_HEADER } from "./deviceKey.ts";
 
+import { t } from "./i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 const SESSION_ACTIONS: ReadonlySet<string> = new Set([
@@ -75,18 +76,6 @@ export type DeviceTrustErrorKind =
   | "revoked"
   | "unsupported"
   | "missing";
-
-const DEVICE_TRUST_MESSAGES: Record<DeviceTrustErrorKind, string> = {
-  device_proof:
-    "이 기기의 인증 정보를 확인할 수 없습니다. 이 기기를 다시 신뢰 등록해 주세요.",
-  step_up: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
-  trust_expired:
-    "기기 신뢰가 만료되었습니다. 다시 로그인한 뒤 이 기기를 신뢰 등록해 주세요.",
-  revoked: "이 기기의 신뢰가 해제되었습니다. 다시 로그인해 주세요.",
-  unsupported:
-    "이 브라우저에서는 기기 신뢰 등록을 사용할 수 없습니다. 임시 세션으로 계속 사용할 수 있습니다.",
-  missing: "기기 키를 찾을 수 없습니다. 다시 로그인해 주세요.",
-};
 
 export type DeviceAuthIssueKind =
   | "missing"
@@ -263,7 +252,22 @@ function clearBindingForRevocation(): void {
 export function deviceTrustKindMessage(
   kind: DeviceTrustErrorKind | null | undefined,
 ): string | null {
-  return kind ? DEVICE_TRUST_MESSAGES[kind] : null;
+  switch (kind) {
+    case "device_proof":
+      return t("auth.device.proof");
+    case "step_up":
+      return t("auth.device.stepUp");
+    case "trust_expired":
+      return t("auth.device.trustExpired");
+    case "revoked":
+      return t("auth.device.revoked");
+    case "unsupported":
+      return t("auth.device.unsupported");
+    case "missing":
+      return t("auth.device.missing");
+    default:
+      return null;
+  }
 }
 
 export function authErrorCode(failure: unknown): string | undefined {
@@ -819,10 +823,10 @@ async function readErrorPayload(response: Response): Promise<ErrorPayload | null
 
 function fallbackCommandMessage(status: number): string {
   return status === 401
-    ? "인증을 다시 확인해 주세요."
+    ? t("auth.error.unauthorized")
     : status === 429
-      ? "잠시 기다린 뒤 다시 시도해 주세요."
-      : "요청을 처리할 수 없습니다.";
+      ? t("auth.error.rateLimited")
+      : t("auth.error.requestFailed");
 }
 
 const BINDING_CLEARING_ACTIONS = new Set([
@@ -944,7 +948,7 @@ function parseDeviceList(payload: unknown): AuthDevice[] {
       name:
         typeof item.name === "string" && item.name.trim() !== ""
           ? item.name
-          : "이름 없음",
+          : t("auth.device.unnamed"),
       client_type:
         typeof item.client_type === "string" ? item.client_type : "",
       trust_state:
@@ -1110,10 +1114,10 @@ export async function registerTrustedDevice(
   if (!isDeviceKeySupported()) {
     throw new DeviceRegistrationError(
       "unsupported",
-      DEVICE_TRUST_MESSAGES.unsupported,
+      deviceTrustKindMessage("unsupported") ?? t("auth.device.unsupported"),
     );
   }
-  const name = (resolved.name ?? "").trim() || "이 기기";
+  const name = (resolved.name ?? "").trim() || t("auth.device.defaultName");
   const clientType = (resolved.clientType ?? "").trim() || "web";
   const stepUp = resolved.stepUp ?? (() => passkey("reauth-options"));
   let stepUpAttempted = false;
@@ -1133,7 +1137,7 @@ export async function registerTrustedDevice(
       ) {
         throw new DeviceRegistrationError(
           "invalid_options",
-          "기기 신뢰 등록 정보를 받을 수 없습니다.",
+          t("auth.device.invalidOptions"),
         );
       }
       const sessionId =
@@ -1143,7 +1147,7 @@ export async function registerTrustedDevice(
       if (sessionId === "") {
         throw new DeviceRegistrationError(
           "missing_session",
-          "인증을 다시 확인해 주세요.",
+          t("auth.device.missingSession"),
         );
       }
       const record = await createPendingDeviceKey({
@@ -1171,7 +1175,7 @@ export async function registerTrustedDevice(
       ) {
         throw new DeviceRegistrationError(
           "invalid_response",
-          "기기 신뢰 등록을 완료할 수 없습니다.",
+          t("auth.device.invalidResponse"),
         );
       }
       // Persist only after the server confirmed the registration so a failed
@@ -1192,7 +1196,11 @@ export async function registerTrustedDevice(
       throw failure;
     }
   }
-  throw lastFailure ?? new DeviceRegistrationError("step_up_required", DEVICE_TRUST_MESSAGES.step_up);
+  throw lastFailure ??
+    new DeviceRegistrationError(
+      "step_up_required",
+      deviceTrustKindMessage("step_up") ?? t("auth.device.stepUp"),
+    );
 }
 
 function bytes(value: string): ArrayBuffer {
@@ -1202,9 +1210,7 @@ function bytes(value: string): ArrayBuffer {
 
 export async function passkey(action: string, body: unknown = {}, label?: string): Promise<void> {
   if (!window.PublicKeyCredential) {
-    throw new Error(
-      "이 브라우저에서는 Passkey를 사용할 수 없습니다. 지원 브라우저 또는 복구 코드를 이용해 주세요.",
-    );
+    throw new Error(t("auth.passkey.unsupported"));
   }
   const register = action === "setup-options" || action === "register-options";
   const options = await command<{ publicKey: Record<string, unknown> }>(action, body);
@@ -1235,7 +1241,7 @@ export async function passkey(action: string, body: unknown = {}, label?: string
       } as PublicKeyCredentialRequestOptions,
     })) as PublicKeyCredential | null;
   }
-  if (!credential) throw new Error("Passkey 인증이 취소되었습니다.");
+  if (!credential) throw new Error(t("auth.passkey.cancelled"));
   const completeBody: Record<string, unknown> = { credential: credential.toJSON() };
   if (register && label) completeBody.label = label;
   await command("complete", completeBody);

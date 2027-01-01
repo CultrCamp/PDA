@@ -192,11 +192,10 @@ test("resolveBrowserLocale honors the browser language priority order", () => {
 test("all five catalogs share identical keys, trimmed non-empty values and placeholders", () => {
   const baseKeys = Object.keys(catalogs.ko).sort();
   assert.ok(baseKeys.length > 0);
+  const namespacePattern = /^[a-z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
   for (const key of baseKeys) {
     assert.ok(
-      key.startsWith("server.locale.") ||
-        key.startsWith("server.settings.") ||
-        key.startsWith("common."),
+      namespacePattern.test(key),
       `key must be feature-namespaced: ${key}`,
     );
   }

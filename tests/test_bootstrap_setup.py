@@ -21,6 +21,7 @@ from pda_api.setup_token import (
     hash_setup_token,
     verify_setup_token,
 )
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import load_install_config
 from test_auth import Authenticator
 from test_auth import post as post_webauthn
@@ -222,11 +223,11 @@ def test_bootstrap_complete_is_atomic_one_time(
     real_validate = bootstrap_setup.validate_server_connection
     validate_calls: list[object] = []
 
-    async def slow_validate(server, body):
+    async def slow_validate(server, body, locale="ko"):
         validate_calls.append(body)
         first_started.set()
         await asyncio.to_thread(release_first.wait, 10)
-        return await real_validate(server, body)
+        return await real_validate(server, body, locale)
 
     real_write = bootstrap_setup.write_install_config
     write_calls: list[Path] = []
@@ -751,3 +752,203 @@ def test_bootstrap_timezone_is_shown_in_setup_and_persists_after_restart(
         status = client.get("/api/v1/setup/status")
         assert status.status_code == 200
         assert status.json()["server"]["timezone"] == "America/New_York"
+
+
+def test_bootstrap_errors_follow_accept_language(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, _, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    headers = {"X-Setup-Token": token}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        missing = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={"Accept-Language": "ja-JP"},
+            json=body,
+        )
+        assert missing.status_code == 401
+        assert missing.json()["code"] == "setup_token_invalid"
+        assert missing.json()["message"] == translate_server_message(
+            "setup_token_invalid", "ja"
+        )
+
+        default_missing = client.post("/api/v1/setup/bootstrap/validate", json=body)
+        assert default_missing.status_code == 401
+        assert default_missing.json()["message"] == translate_server_message(
+            "setup_token_invalid", "ko"
+        )
+
+        bad_timezone = _input(postgres_dsn, fake_redis_url)
+        bad_timezone["timezone"] = "Mars/Phobos"
+        invalid = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={**headers, "Accept-Language": "en-US"},
+            json=bad_timezone,
+        )
+        assert invalid.status_code == 200
+        assert invalid.json()["errors"] == [
+            {
+                "field": "timezone",
+                "code": "invalid_timezone",
+                "message": translate_server_message("invalid_timezone", "en"),
+            }
+        ]
+
+        unreachable = client.post(
+            "/api/v1/setup/bootstrap/validate",
+            headers={**headers, "Accept-Language": "ja-JP"},
+            json=_input("postgresql://user:secret@127.0.0.1:1/app", None),
+        )
+        assert unreachable.status_code == 200
+        assert unreachable.json()["errors"] == [
+            {
+                "field": "postgres",
+                "code": "postgres_unreachable",
+                "message": translate_server_message("postgres_unreachable", "ja"),
+            }
+        ]
+
+        invalid_complete = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={**headers, "Accept-Language": "en-US"},
+            json=bad_timezone,
+        )
+        assert invalid_complete.status_code == 422
+        assert invalid_complete.json()["code"] == "invalid_server_config"
+        assert invalid_complete.json()["message"] == translate_server_message(
+            "invalid_server_config", "en"
+        )
+        assert invalid_complete.json()["fields"] == [
+            {
+                "field": "timezone",
+                "code": "invalid_timezone",
+                "message": translate_server_message("invalid_timezone", "en"),
+            }
+        ]
+
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete", headers=headers, json=body
+        )
+        assert completed.status_code == 200
+        conflict = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={**headers, "Accept-Language": "ja-JP"},
+            json=body,
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "setup_already_configured"
+        assert conflict.json()["message"] == translate_server_message(
+            "setup_already_configured", "ja"
+        )
+
+
+def test_bootstrap_status_guidance_follows_accept_language(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, _, _ = _app(tmp_path, capsys, token_ttl_seconds=0)
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        localized = client.get(
+            "/api/v1/setup/bootstrap/status",
+            headers={"Accept-Language": "ja-JP"},
+        )
+        assert localized.status_code == 200
+        assert localized.json()["token_guidance"] == translate_server_message(
+            "bootstrap_token_guidance", "ja"
+        )
+        default = client.get("/api/v1/setup/bootstrap/status")
+        assert default.status_code == 200
+        assert default.json()["token_guidance"] == translate_server_message(
+            "bootstrap_token_guidance", "ko"
+        )
+
+
+def test_bootstrap_complete_persists_locale_and_defaults_to_ko(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    body["locale"] = "ja"
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token, "Accept-Language": "ja-JP"},
+            json=body,
+        )
+        assert completed.status_code == 200
+    assert load_install_config(config_path).server.locale == "ja"
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["server"]["locale"] == "ja"
+
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    default_app, default_path, default_token = _app(default_dir, capsys)
+    with TestClient(default_app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": default_token},
+            json=_input(postgres_dsn, fake_redis_url),
+        )
+        assert completed.status_code == 200
+    assert load_install_config(default_path).server.locale == "ko"
+
+
+def test_bootstrap_complete_accepts_nested_server_locale_alias(
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    payload = {
+        "server": _input(postgres_dsn, fake_redis_url),
+        "locale": "zh-TW",
+    }
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        completed = client.post(
+            "/api/v1/setup/bootstrap/complete",
+            headers={"X-Setup-Token": token},
+            json=payload,
+        )
+        assert completed.status_code == 200
+    assert load_install_config(config_path).server.locale == "zh-TW"
+
+
+@pytest.mark.parametrize("bad_locale", ["fr", 123, ""])
+def test_bootstrap_rejects_invalid_locale_with_accept_language_message(
+    bad_locale: object,
+    tmp_path: Path,
+    postgres_dsn: str,
+    fake_redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, config_path, token = _app(tmp_path, capsys)
+    body = _input(postgres_dsn, fake_redis_url)
+    body["locale"] = bad_locale
+    headers = {"X-Setup-Token": token, "Accept-Language": "en-US"}
+    with TestClient(app, base_url="https://localhost:9444") as client:
+        for path in (
+            "/api/v1/setup/bootstrap/validate",
+            "/api/v1/setup/bootstrap/complete",
+        ):
+            response = client.post(path, headers=headers, json=body)
+            assert response.status_code == 422
+            payload = response.json()
+            assert payload["code"] == "invalid_locale"
+            assert payload["message"] == translate_server_message(
+                "invalid_locale", "en"
+            )
+            assert payload["fields"] == [
+                {
+                    "field": "locale",
+                    "code": "invalid_locale",
+                    "message": translate_server_message("invalid_locale", "en"),
+                }
+            ]
+    assert not config_path.exists()
