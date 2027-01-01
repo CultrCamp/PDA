@@ -54,6 +54,7 @@ ADR은 [docs/adrs/](adrs/README.md)에 결정별 파일로 분산되어 있다. 
 | [ADR-048](adrs/ADR-048.md) | OpenAI 호환 `/realtime` Provider와 서버 WebRTC·WebSocket 전송 | FR-06/14/23 |
 | [ADR-049](adrs/ADR-049.md) | 신뢰 기기 스트림 연결의 연결 티켓 면제와 요청 식별 로깅 | FR-12/23, NFR-10 |
 | [ADR-050](adrs/ADR-050.md) | 사용자 등록 MCP 도구 허용과 중립 LLM Permission filter | FR-11/16, NFR-05 |
+| [ADR-051](adrs/ADR-051.md) | WidgetRail 위젯 수동 닫기 | FR-06/13 |
 
 ## 상태와 번호
 

@@ -208,3 +208,11 @@ Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정�
 - 검증 결과: PR #587 관련 Python 테스트 248 passed·212 passed(2 skipped, PGlite 환경 오류 3)·60 passed(PGlite 환경 오류 4), ruff·ty 통과. PR #588 329 passed·398 passed·213 passed, ruff·ty 통과. PGlite 기반 테스트는 이 환경에 Node/npm ci가 없어 실행하지 못했다.
 - 미검증: 실제 Bifrost 연동에서 `podman_ps` 등 22개 도구 결과가 전체 필드로 모델에 도착하는지 서버 재시작·Refresh 후 수동 확인 필요.
 - Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
+
+## 2027-01-02 WidgetRail 위젯 수동 닫기 (ADR-051)
+
+- 범위: 2027-01-02 사용자 지시(`@to-spec`) — "위젯 하나씩/전부 수동으로 닫는 기능 추가해 줘". 상세 스펙은 [WidgetRail 위젯 수동 닫기 스펙](specs/widget-rail-manual-close-spec.md), 결정은 [ADR-051](adrs/ADR-051.md), 사용자 스토리는 [US-32](user_story/US-32.md)을 따른다.
+- 변경: WidgetRail과 대화 이력 위젯 영역에 개별 `닫기`와 보이는 위젯이 2개 이상일 때 `모두 닫기` 컨트롤을 추가했다. 닫힘 상태는 현재 위젯 세트(턴)에만 적용하고 텍스트만 있는 후속 턴에서는 유지하며, 새 위젯 세트·새로고침·대화 전환·다른 기기에서는 초기화한다. 위젯 읽기 전용·저장·재생·placement 계약과 서버 API·DB·실시간 이벤트는 변경하지 않았다. FR-13.57·FR-06 참조, IA §2·§6, ADR-051, US-32, 스펙을 갱신했다.
+- 검증 결과: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 584 passed(develop 병합 후), `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed. E2E는 현재 서버 고정 포트 9444와 하네스 origin 랜덤 포트 불일치 때문에 하네스 origin 포트를 임시로 9444에 맞춰 실행한 뒤 원복했다.
+- 미검증: 전체 E2E 스위트, `responsive-layout` 전용 E2E, 실제 모바일·다른 기기 수동 검증. `tests/capture_e2e_server.py`는 서버 고정 포트와 origin 포트 불일치가 남아 있어 기본 상태에서 실제 서버 E2E 실행이 불가하다(기존 문제).
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.

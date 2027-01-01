@@ -18,10 +18,13 @@ function readWidgetTokens(): Record<string, string> {
 
 export interface WidgetFrameProps {
   readonly part: WidgetPart;
+  readonly position?: number;
+  readonly onClose?: () => void;
 }
 
-export function WidgetFrame({ part }: WidgetFrameProps) {
+export function WidgetFrame({ part, position = 1, onClose }: WidgetFrameProps) {
   const title = part.widget_id ? `위젯 ${part.widget_id}` : "위젯";
+  const closeLabel = part.widget_id ? `${title} 닫기` : `위젯 ${position} 닫기`;
   const [tokens, setTokens] = useState<Record<string, string>>(readWidgetTokens);
 
   useEffect(() => {
@@ -42,6 +45,18 @@ export function WidgetFrame({ part }: WidgetFrameProps) {
       data-widget-mode={part.mode}
       data-widget-id={part.widget_id ?? undefined}
     >
+      {onClose && (
+        <div className="widget-frame-actions">
+          <button
+            type="button"
+            className="chip chip-sm widget-frame-close"
+            aria-label={closeLabel}
+            onClick={onClose}
+          >
+            닫기
+          </button>
+        </div>
+      )}
       <iframe
         title={title}
         sandbox=""

@@ -36,7 +36,7 @@ import { WidgetScreen } from "./MessageContent";
 import {
   activeCompletedTurnSnapshot,
   hasSucceededAssistantReply,
-  resolveWidgetRailParts,
+  resolveWidgetRail,
 } from "./widgets";
 import type { CompletedTurnSnapshot } from "./widgets";
 import {
@@ -1460,11 +1460,18 @@ export function App() {
 
   // Sticky widget rail: stream partial widgets, otherwise keep the latest succeeded reply's
   // widgets until a new widget set arrives. Cancelled/failed turns never populate the rail.
-  const resolvedWidgetRailParts = useMemo(
-    () => resolveWidgetRailParts(messages, partialWidgetList, activeCompletedTurn),
-    [messages, partialWidgetList, activeCompletedTurn],
+  const resolvedWidgetRail = useMemo(
+    () =>
+      resolveWidgetRail(
+        messages,
+        partialWidgetList,
+        activeCompletedTurn,
+        latestTurn?.turn_id,
+      ),
+    [messages, partialWidgetList, activeCompletedTurn, latestTurn?.turn_id],
   );
-  const widgetRailParts = widgetRailHidden ? [] : resolvedWidgetRailParts;
+  const widgetRailParts = widgetRailHidden ? [] : resolvedWidgetRail.parts;
+  const widgetRailSetKey = widgetRailHidden ? null : resolvedWidgetRail.setKey;
 
   const baseAvatarMotion: AvatarMotionState =
     Object.keys(partials).length > 0 || turns.some((turn) => turn.state === "running")
@@ -1732,7 +1739,7 @@ export function App() {
                     <div ref={end} />
                   </section>
                   <aside className="widget-rail" aria-label="위젯">
-                    <WidgetScreen parts={widgetRailParts} />
+                    <WidgetScreen parts={widgetRailParts} setKey={widgetRailSetKey} />
                   </aside>
                 </div>
                 <ChatComposer
