@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  APPEARANCE_STORAGE_VERSION,
   BUILTIN_SKINS,
   CATPPUCCIN_LICENSE_NOTICE,
   CATPPUCCIN_SOURCE_URL,
+  COMPOSITE_TOKEN_KEYS,
   DEFAULT_LAYOUT_ID,
   DEFAULT_SKIN_ID,
+  DERIVED_COLOR_TOKEN_KEYS,
+  DERIVED_TOKEN_KEYS,
   LAYOUT_IDS,
+  LEGACY_THEME_SCHEMA_VERSIONS,
   MAX_SKIN_NAME_LENGTH,
+  OPAQUE_TOKEN_KEYS,
+  OVERRIDABLE_TOKEN_KEYS,
   PALETTE_COLOR_KEYS,
+  PROTOTYPE_POLLUTION_KEYS,
+  REQUIRED_TOKEN_KEYS,
+  SEMANTIC_TOKEN_KEYS,
+  SUPPORTED_THEME_SCHEMA_VERSIONS,
+  THEME_SCHEMA_POLICY,
+  THEME_SCHEMA_VERSION,
+  TOKEN_CSS_VAR_NAMES,
+  TOKEN_CSS_VAR_PREFIX,
   clearAppearanceMemory,
   colorSchemeFor,
   contrastRatio,
@@ -21,12 +36,21 @@ import {
   resolveLayoutId,
   resolveSkinId,
   serializeAppearanceRecord,
+  tokenCssVarName,
   validateCustomSkin,
   withCustomSkin,
   withoutCustomSkin,
   writeStoredAppearance,
 } from "../src/appearance.ts";
-import type { AppearanceState, CustomSkinInput } from "../src/appearance.ts";
+import type {
+  AppearanceState,
+  CustomSkinInput,
+  SemanticTokenKey,
+  ThemeDefinition,
+  ThemeSchemaVersionKind,
+  ThemeSourceMetadata,
+  ThemeTokenOverrides,
+} from "../src/appearance.ts";
 
 const LATTE_COLORS = getSkinById("Catppuccin/Latte").colors;
 
@@ -413,5 +437,187 @@ test("storage failures keep appearance working from memory", () => {
   } finally {
     clearAppearanceMemory();
     (globalThis as { window?: unknown }).window = previousWindow;
+  }
+});
+
+test("semantic token inventory fixes the required, derived, composite, and overridable sets", () => {
+  assert.equal(REQUIRED_TOKEN_KEYS.length, 15);
+  assert.equal(DERIVED_COLOR_TOKEN_KEYS.length, 25);
+  assert.deepEqual([...COMPOSITE_TOKEN_KEYS], ["stage-bg"]);
+  assert.equal(DERIVED_TOKEN_KEYS.length, 26);
+  assert.equal(SEMANTIC_TOKEN_KEYS.length, 41);
+
+  for (const keys of [
+    REQUIRED_TOKEN_KEYS,
+    DERIVED_COLOR_TOKEN_KEYS,
+    DERIVED_TOKEN_KEYS,
+    SEMANTIC_TOKEN_KEYS,
+  ]) {
+    assert.equal(new Set<string>(keys).size, keys.length);
+  }
+  assert.deepEqual([...DERIVED_TOKEN_KEYS], [...DERIVED_COLOR_TOKEN_KEYS, "stage-bg"]);
+  assert.deepEqual([...SEMANTIC_TOKEN_KEYS], [...REQUIRED_TOKEN_KEYS, ...DERIVED_TOKEN_KEYS]);
+
+  const required = new Set<string>(REQUIRED_TOKEN_KEYS);
+  const derived = new Set<string>(DERIVED_TOKEN_KEYS);
+  const semantic = new Set<string>(SEMANTIC_TOKEN_KEYS);
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(derived.has(key), false, key);
+  }
+  for (const key of DERIVED_TOKEN_KEYS) {
+    assert.equal(required.has(key), false, key);
+  }
+
+  // Only the 25 derived color tokens are overridable; `stage-bg` and required tokens are not.
+  assert.deepEqual([...OVERRIDABLE_TOKEN_KEYS], [...DERIVED_COLOR_TOKEN_KEYS]);
+  const overridable = new Set<string>(OVERRIDABLE_TOKEN_KEYS);
+  assert.equal(overridable.size, 25);
+  assert.equal(overridable.has("stage-bg"), false);
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(overridable.has(key), false, key);
+  }
+
+  // `bg` and `base` are the only tokens restricted to opaque colors.
+  assert.deepEqual([...OPAQUE_TOKEN_KEYS], ["bg", "base"]);
+  for (const key of OPAQUE_TOKEN_KEYS) {
+    assert.equal(required.has(key), true, key);
+  }
+
+  // `secondary` is deliberately not part of the inventory (ADR-027 §2).
+  assert.equal(semantic.has("secondary"), false);
+  const sampleKeys: SemanticTokenKey[] = ["bg", "stage-bg", "text-subtle"];
+  for (const key of sampleKeys) {
+    assert.equal(semantic.has(key), true, key);
+  }
+});
+
+test("semantic tokens map to unique --color-* CSS custom properties covering the v1 inventory", () => {
+  assert.equal(TOKEN_CSS_VAR_PREFIX, "--color-");
+  assert.equal(tokenCssVarName("stage-bg"), "--color-stage-bg");
+  assert.equal(tokenCssVarName("border-strong"), "--color-border-strong");
+
+  const names = Object.values(TOKEN_CSS_VAR_NAMES);
+  assert.equal(names.length, 41);
+  assert.equal(new Set(names).size, 41);
+  for (const token of SEMANTIC_TOKEN_KEYS) {
+    const expected = `${TOKEN_CSS_VAR_PREFIX}${token}`;
+    assert.equal(tokenCssVarName(token), expected, token);
+    assert.equal(TOKEN_CSS_VAR_NAMES[token], expected, token);
+  }
+
+  // All 32 v1 derived token names survive unchanged; the 9 new tokens are additive.
+  const v1Names = Object.keys(deriveColorTokens(getSkinById("Catppuccin/Latte").colors));
+  assert.equal(v1Names.length, 32);
+  for (const name of v1Names) {
+    assert.equal(names.includes(name), true, name);
+  }
+  const addedNames = names.filter((name) => !v1Names.includes(name)).sort();
+  assert.deepEqual(addedNames, [
+    "--color-on-danger",
+    "--color-on-info",
+    "--color-on-success",
+    "--color-on-warning",
+    "--color-primary-active",
+    "--color-primary-hover",
+    "--color-success-border",
+    "--color-text-disabled",
+    "--color-text-subtle",
+  ]);
+});
+
+test("theme schema v2 policy classifies schema versions and keeps the v1 storage version", () => {
+  assert.equal(THEME_SCHEMA_VERSION, 2);
+  assert.deepEqual([...SUPPORTED_THEME_SCHEMA_VERSIONS], [2]);
+  assert.deepEqual([...LEGACY_THEME_SCHEMA_VERSIONS], [1]);
+  assert.equal((SUPPORTED_THEME_SCHEMA_VERSIONS as readonly number[]).includes(1), false);
+  assert.equal((LEGACY_THEME_SCHEMA_VERSIONS as readonly number[]).includes(2), false);
+
+  const versionKinds: ThemeSchemaVersionKind[] = ["supported", "legacy", "unsupported"];
+  assert.deepEqual(versionKinds, ["supported", "legacy", "unsupported"]);
+
+  assert.deepEqual([...PROTOTYPE_POLLUTION_KEYS], ["__proto__", "constructor", "prototype"]);
+  assert.deepEqual(THEME_SCHEMA_POLICY.legacySchemaVersions, [1]);
+  assert.deepEqual(THEME_SCHEMA_POLICY.supportedSchemaVersions, [2]);
+  assert.equal(THEME_SCHEMA_POLICY.unknownSchemaVersion, "reject");
+  assert.equal(THEME_SCHEMA_POLICY.unknownTokenKey, "reject");
+  assert.equal(THEME_SCHEMA_POLICY.requiredTokenOverride, "reject");
+  assert.equal(THEME_SCHEMA_POLICY.compositeTokenOverride, "reject");
+  assert.equal(THEME_SCHEMA_POLICY.unknownMetadataField, "ignore");
+  assert.deepEqual(THEME_SCHEMA_POLICY.prototypeKeys, ["__proto__", "constructor", "prototype"]);
+
+  // The v1 storage record contract is untouched by the additive v2 schema declarations.
+  assert.equal(APPEARANCE_STORAGE_VERSION, 1);
+  const stored = JSON.parse(
+    serializeAppearanceRecord({ layout: "affection", skinId: DEFAULT_SKIN_ID, customSkins: [] }),
+  ) as { version: number };
+  assert.equal(stored.version, 1);
+});
+
+test("theme definition v2 fixture uses all 15 required tokens with valid overrides and provenance", () => {
+  const theme: ThemeDefinition = {
+    schemaVersion: 2,
+    id: "Example/Dark",
+    scheme: "Example",
+    palette: "Dark",
+    displayName: "Example Dark",
+    brightness: "dark",
+    tokens: {
+      bg: "#101014",
+      base: "#16161d",
+      surface: "#1e1e28",
+      "surface-2": "#282836",
+      text: "#e6e6f0",
+      "text-muted": "#b0b0c4",
+      "on-primary": "#16161d",
+      primary: "#a78bfa",
+      focus: "#7aa2f7",
+      danger: "#f7768e",
+      warning: "#e0af68",
+      success: "#9ece6a",
+      info: "#7dcfff",
+      border: "#3a3a4d",
+      "border-strong": "#4a4a63",
+    },
+    overrides: {
+      "input-border": "#4a4a6399",
+    },
+    source: {
+      scheme: "Example",
+      reference: "example/palette",
+      license: "MIT",
+      attribution: "Copyright (c) 2026 Example",
+    },
+  };
+
+  assert.equal(theme.schemaVersion, THEME_SCHEMA_VERSION);
+  assert.equal(theme.id, `${theme.scheme}/${theme.palette}`);
+  assert.deepEqual(Object.keys(theme.tokens), [...REQUIRED_TOKEN_KEYS]);
+  for (const value of Object.values(theme.tokens)) {
+    assert.match(value, /^#[0-9a-f]{6}$/);
+  }
+  for (const key of OPAQUE_TOKEN_KEYS) {
+    assert.match(theme.tokens[key], /^#[0-9a-f]{6}$/, key);
+  }
+
+  const overrides: ThemeTokenOverrides = theme.overrides ?? {};
+  const overrideKeys = Object.keys(overrides);
+  assert.equal(overrideKeys.length, 1);
+  for (const key of overrideKeys) {
+    assert.equal((OVERRIDABLE_TOKEN_KEYS as readonly string[]).includes(key), true, key);
+    assert.equal((SEMANTIC_TOKEN_KEYS as readonly string[]).includes(key), true, key);
+  }
+  assert.equal(overrideKeys.includes("stage-bg"), false);
+  for (const key of REQUIRED_TOKEN_KEYS) {
+    assert.equal(overrideKeys.includes(key), false, key);
+  }
+  assert.match(overrides["input-border"] ?? "", /^#[0-9a-f]{8}$/);
+
+  const source: ThemeSourceMetadata = theme.source ?? {};
+  assert.equal(source.scheme, "Example");
+  assert.equal(source.reference, "example/palette");
+  assert.equal(source.license, "MIT");
+  assert.equal(source.attribution, "Copyright (c) 2026 Example");
+  for (const value of Object.values(source)) {
+    assert.equal(/^[a-z]+:\/\//.test(value ?? ""), false);
   }
 });

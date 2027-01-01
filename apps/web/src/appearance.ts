@@ -681,3 +681,151 @@ export function clearAppearanceMemory(): void {
   memoryState = null;
   memoryDirty = false;
 }
+
+// ---------------------------------------------------------------------------
+// Theme schema v2: semantic token inventory (ADR-027, docs/COLOR_SCHEME.md).
+// These declarations are purely additive. The v1 palette skin contract above
+// (APPEARANCE_STORAGE_VERSION = 1, PALETTE_COLOR_KEYS, deriveColorTokens, ...)
+// stays unchanged until the migration issues replace it.
+// ---------------------------------------------------------------------------
+
+export const THEME_SCHEMA_VERSION = 2 as const;
+export type ThemeSchemaVersion = typeof THEME_SCHEMA_VERSION;
+export const SUPPORTED_THEME_SCHEMA_VERSIONS = [THEME_SCHEMA_VERSION] as const;
+export const LEGACY_THEME_SCHEMA_VERSIONS = [1] as const;
+export type ThemeSchemaVersionKind = "supported" | "legacy" | "unsupported";
+
+// Required semantic tokens. A Theme Definition must provide all 15 values.
+export const REQUIRED_TOKEN_KEYS = [
+  "bg",
+  "base",
+  "surface",
+  "surface-2",
+  "text",
+  "text-muted",
+  "on-primary",
+  "primary",
+  "focus",
+  "danger",
+  "warning",
+  "success",
+  "info",
+  "border",
+  "border-strong",
+] as const;
+export type RequiredTokenKey = (typeof REQUIRED_TOKEN_KEYS)[number];
+
+// Derived color tokens in dependency-safe evaluation order: a token only
+// depends on required tokens or on derived tokens listed before it.
+export const DERIVED_COLOR_TOKEN_KEYS = [
+  "text-subtle",
+  "text-disabled",
+  "primary-hover",
+  "primary-active",
+  "primary-soft",
+  "danger-bg",
+  "danger-border",
+  "on-danger",
+  "warning-bg",
+  "warning-border",
+  "on-warning",
+  "success-bg",
+  "success-border",
+  "on-success",
+  "info-bg",
+  "info-border",
+  "on-info",
+  "input-bg",
+  "input-border",
+  "overlay-bg",
+  "backdrop",
+  "scrim",
+  "scrim-end",
+  "shadow",
+  "text-shadow",
+] as const;
+export type DerivedColorTokenKey = (typeof DERIVED_COLOR_TOKEN_KEYS)[number];
+
+// Composite (non-color) tokens. They hold a CSS value built from other tokens
+// and are always recomputed, so they are never overridable.
+export const COMPOSITE_TOKEN_KEYS = ["stage-bg"] as const;
+export type CompositeTokenKey = (typeof COMPOSITE_TOKEN_KEYS)[number];
+
+export const DERIVED_TOKEN_KEYS = [
+  ...DERIVED_COLOR_TOKEN_KEYS,
+  ...COMPOSITE_TOKEN_KEYS,
+] as const;
+export type DerivedTokenKey = (typeof DERIVED_TOKEN_KEYS)[number];
+
+// The full semantic token set of a Resolved Theme (15 required + 26 derived = 41).
+//
+// `secondary` is intentionally not part of this inventory. It has no current
+// consumer, and its role is already covered by `primary` (main accent),
+// `focus` (focus ring), `info` (informational state) and the status tokens
+// `danger`/`warning`/`success` (ADR-027 §2, docs/COLOR_SCHEME.md §3.1).
+// If a real consumer appears, it is added by a separate decision.
+export const SEMANTIC_TOKEN_KEYS = [
+  ...REQUIRED_TOKEN_KEYS,
+  ...DERIVED_TOKEN_KEYS,
+] as const;
+export type SemanticTokenKey = (typeof SEMANTIC_TOKEN_KEYS)[number];
+
+// Only derived color tokens may be overridden. Required tokens define the
+// scheme identity and `stage-bg` is a composite token, so neither is
+// overridable (ADR-027 §2-§3, docs/COLOR_SCHEME.md §3.2).
+export const OVERRIDABLE_TOKEN_KEYS = DERIVED_COLOR_TOKEN_KEYS;
+export type OverridableTokenKey = DerivedColorTokenKey;
+
+// `bg` and `base` are opaque surfaces and accept only `#RRGGBB`.
+export const OPAQUE_TOKEN_KEYS = ["bg", "base"] as const;
+export type OpaqueTokenKey = (typeof OPAQUE_TOKEN_KEYS)[number];
+
+export const TOKEN_CSS_VAR_PREFIX = "--color-";
+
+export function tokenCssVarName(token: SemanticTokenKey): string {
+  return `${TOKEN_CSS_VAR_PREFIX}${token}`;
+}
+
+export const TOKEN_CSS_VAR_NAMES: Readonly<Record<SemanticTokenKey, string>> = Object.freeze(
+  Object.fromEntries(SEMANTIC_TOKEN_KEYS.map((token) => [token, tokenCssVarName(token)])) as Record<
+    SemanticTokenKey,
+    string
+  >,
+);
+
+export type RequiredThemeTokens = Readonly<Record<RequiredTokenKey, string>>;
+export type ThemeTokenOverrides = Partial<Readonly<Record<DerivedColorTokenKey, string>>>;
+export type ResolvedTheme = Readonly<Record<SemanticTokenKey, string>>;
+
+export interface ThemeSourceMetadata {
+  readonly scheme?: string;
+  readonly reference?: string;
+  readonly license?: string;
+  readonly attribution?: string;
+}
+
+export interface ThemeDefinition {
+  readonly schemaVersion: ThemeSchemaVersion;
+  readonly id: string;
+  readonly scheme: string;
+  readonly palette: string;
+  readonly displayName?: string;
+  readonly brightness: Brightness;
+  readonly tokens: RequiredThemeTokens;
+  readonly overrides?: ThemeTokenOverrides;
+  readonly source?: ThemeSourceMetadata;
+}
+
+// Keys that must never be read or written as token or metadata fields.
+export const PROTOTYPE_POLLUTION_KEYS = ["__proto__", "constructor", "prototype"] as const;
+
+export const THEME_SCHEMA_POLICY = {
+  legacySchemaVersions: LEGACY_THEME_SCHEMA_VERSIONS,
+  supportedSchemaVersions: SUPPORTED_THEME_SCHEMA_VERSIONS,
+  unknownSchemaVersion: "reject",
+  unknownTokenKey: "reject",
+  requiredTokenOverride: "reject",
+  compositeTokenOverride: "reject",
+  unknownMetadataField: "ignore",
+  prototypeKeys: PROTOTYPE_POLLUTION_KEYS,
+} as const;
