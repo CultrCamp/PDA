@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException
 
 from pda_api.auth import AuthFailure, AuthService, digest, utc_now
 from pda_api.source_tools import owner_source_service
+from pda_security.permission_filter import MCPPermissionFilter
 from pda_security.service import ToolService
 from pda_security.tools import (
     TOOL_ERROR_FALLBACK,
@@ -42,7 +43,7 @@ def install_tools(
     store: ToolStore | None = None,
     registry: ToolRegistry | None = None,
     mail_send: MailSendPolicy | None = None,
-    permission_filter: object | None = None,
+    permission_filter: MCPPermissionFilter | None = None,
 ) -> ToolService:
     existing = getattr(app.state, "tools", None)
     if isinstance(existing, ToolService):

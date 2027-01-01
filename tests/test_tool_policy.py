@@ -16,9 +16,17 @@ from pda_mail.service import MailAccountService
 from pda_mcp.registry import MCPToolArguments
 from pda_persistence.mail_memory import InMemoryMailStore
 from pda_persistence.tools import MemoryToolStore
+from pda_security.permission_filter import (
+    MCPPermissionRequest,
+    MCPPermissionVerdict,
+    PermissionConversationEntry,
+    PermissionFilterInvalid,
+    PermissionFilterUnavailable,
+)
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
+    PermissionFilterRecord,
     Policy,
     Principal,
     RegisteredTool,
@@ -888,7 +896,13 @@ def test_legacy_v1_audit_events_are_accepted_for_reads():
 
 
 def user_mcp_tool_fixture(
-    *, effect=Effect.USER_MCP, enabled=True, roles=frozenset({"owner"})
+    *,
+    effect=Effect.USER_MCP,
+    enabled=True,
+    roles=frozenset({"owner"}),
+    tool_id="fixture",
+    description="",
+    input_schema=None,
 ):
     calls = []
 
@@ -898,15 +912,17 @@ def user_mcp_tool_fixture(
 
     tool = RegisteredTool(
         ToolDefinition(
-            tool_id="fixture",
+            tool_id=tool_id,
             effect=effect,
             argument_type=Arguments,
             roles=roles,
             resources=frozenset({"doc-1"}),
             enabled=enabled,
             transport="mcp",
+            input_schema=input_schema,
         ),
         invoke,
+        description=description,
     )
     return tool, calls
 
@@ -1048,3 +1064,337 @@ def test_policy_denials_take_precedence_over_permission_filter_guard(
         assert calls == []
 
     asyncio.run(exercise())
+
+
+class RecordingPermissionFilter:
+    """Stub MCPPermissionFilter that records requests and returns a verdict."""
+
+    def __init__(
+        self,
+        *,
+        filter_version: str = "v1:test",
+        verdict: MCPPermissionVerdict | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.requests: list[MCPPermissionRequest] = []
+        self.filter_version_value = filter_version
+        self._verdict = verdict
+        self._error = error
+
+    @property
+    def filter_version(self) -> str:
+        return self.filter_version_value
+
+    async def __call__(self, request: MCPPermissionRequest) -> MCPPermissionVerdict:
+        self.requests.append(request)
+        if self._error is not None:
+            raise self._error
+        if self._verdict is not None:
+            return self._verdict
+        return MCPPermissionVerdict(
+            approved=True,
+            reason="Allowed.",
+            filter_version=self.filter_version_value,
+        )
+
+
+class NonVerdictPermissionFilter(RecordingPermissionFilter):
+    async def __call__(self, request: MCPPermissionRequest) -> MCPPermissionVerdict:
+        self.requests.append(request)
+        return "not-a-verdict"  # type: ignore[return-value]
+
+
+def test_prepare_evaluates_permission_filter_once_and_execute_does_not_recall():
+    async def exercise():
+        schema = {
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        }
+        tool, calls = user_mcp_tool_fixture(
+            tool_id="doc-1.status",
+            description="Read status.",
+            input_schema=schema,
+        )
+        permission_filter = RecordingPermissionFilter()
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+        context = (
+            PermissionConversationEntry(role="user", content="show status"),
+            PermissionConversationEntry(role="assistant", content="checking"),
+        )
+        call = await service.prepare(
+            reader,
+            trace_for(),
+            "doc-1.status",
+            arguments,
+            uuid4(),
+            conversation_context=context,
+        )
+        assert call.schema_version == 2
+        assert call.permission_filter == PermissionFilterRecord(
+            decision="approved", filter_version="v1:test"
+        )
+        assert len(permission_filter.requests) == 1
+        request = permission_filter.requests[0]
+        assert request.tool_name == "status"
+        assert request.description == "Read status."
+        assert request.input_schema == schema
+        assert request.arguments == {"value": "synthetic"}
+        assert request.conversation_context == context
+        assert request.current_turn_start is None
+
+        receipt = await service.execute(reader, call.id, "doc-1.status", arguments)
+        assert receipt.status == "succeeded"
+        assert len(calls) == 1
+        assert len(permission_filter.requests) == 1
+        stored = await service.get(reader, call.id)
+        assert stored.permission_filter == call.permission_filter
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("denied", "permission_filter_denied"),
+        ("invalid", "permission_filter_invalid"),
+        ("unavailable", "permission_filter_unavailable"),
+        ("unexpected", "permission_filter_unavailable"),
+        ("non_verdict", "permission_filter_invalid"),
+        ("empty_version", "permission_filter_invalid"),
+    ],
+)
+def test_prepare_denies_fail_closed_on_permission_filter_failures(case, expected_code):
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture()
+        if case == "denied":
+            permission_filter: RecordingPermissionFilter = RecordingPermissionFilter(
+                verdict=MCPPermissionVerdict(approved=False, reason="Denied.")
+            )
+        elif case == "invalid":
+            permission_filter = RecordingPermissionFilter(
+                error=PermissionFilterInvalid()
+            )
+        elif case == "unavailable":
+            permission_filter = RecordingPermissionFilter(
+                error=PermissionFilterUnavailable()
+            )
+        elif case == "unexpected":
+            permission_filter = RecordingPermissionFilter(
+                error=RuntimeError("synthetic filter failure")
+            )
+        elif case == "non_verdict":
+            permission_filter = NonVerdictPermissionFilter()
+        else:
+            permission_filter = RecordingPermissionFilter(
+                filter_version="",
+                verdict=MCPPermissionVerdict(approved=True, reason="Allowed."),
+            )
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        with pytest.raises(ToolError) as excinfo:
+            await service.prepare(reader, trace_for(), "fixture", arguments, uuid4())
+        assert excinfo.value.code == expected_code
+        assert excinfo.value.status == 403
+        assert calls == []
+        assert store.calls == {}
+        assert len(store.audit) == 1
+        assert store.audit[-1].event == "denied"
+        assert store.audit[-1].code == expected_code
+
+    asyncio.run(exercise())
+
+
+def test_execute_and_check_revalidate_permission_filter_without_recalling():
+    async def exercise():
+        tool, calls = user_mcp_tool_fixture()
+        permission_filter = RecordingPermissionFilter()
+        store = MemoryToolStore()
+        service = ToolService(
+            store, ToolRegistry([tool]), permission_filter=permission_filter
+        )
+        principal = principal_for(source="agent")
+        reader = reader_for(principal)
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        async def prepare_call():
+            call = await service.prepare(
+                reader, trace_for(), "fixture", arguments, uuid4()
+            )
+            permission_filter.requests.clear()
+            return call
+
+        async def replace_call(call, **update):
+            updated = call.model_copy(update=update)
+            async with store.transaction(call.id, principal.owner_id) as tx:
+                tx.call = updated
+            return updated
+
+        missing = await prepare_call()
+        missing = await replace_call(missing, permission_filter=None)
+        with pytest.raises(ToolError) as check_error:
+            await service.check_async(missing, principal, "fixture", arguments)
+        assert check_error.value.code == "permission_filter_denied"
+        with pytest.raises(ToolError) as execute_error:
+            await service.execute(reader, missing.id, "fixture", arguments)
+        assert execute_error.value.code == "permission_filter_denied"
+        assert permission_filter.requests == []
+        assert calls == []
+
+        denied = await prepare_call()
+        denied = await replace_call(
+            denied,
+            permission_filter=PermissionFilterRecord(
+                decision="denied", filter_version="v1:test"
+            ),
+        )
+        with pytest.raises(ToolError) as check_error:
+            await service.check_async(denied, principal, "fixture", arguments)
+        assert check_error.value.code == "permission_filter_denied"
+        with pytest.raises(ToolError) as execute_error:
+            await service.execute(reader, denied.id, "fixture", arguments)
+        assert execute_error.value.code == "permission_filter_denied"
+        assert permission_filter.requests == []
+        assert calls == []
+
+        stale = await prepare_call()
+        permission_filter.filter_version_value = "v2:test"
+        with pytest.raises(ToolError) as check_error:
+            await service.check_async(stale, principal, "fixture", arguments)
+        assert check_error.value.code == "policy_changed"
+        assert check_error.value.status == 409
+        with pytest.raises(ToolError) as execute_error:
+            await service.execute(reader, stale.id, "fixture", arguments)
+        assert execute_error.value.code == "policy_changed"
+        assert execute_error.value.status == 409
+        assert permission_filter.requests == []
+        assert calls == []
+
+    asyncio.run(exercise())
+
+
+def test_user_source_and_server_read_tools_skip_permission_filter():
+    async def exercise():
+        permission_filter = RecordingPermissionFilter(
+            error=PermissionFilterUnavailable()
+        )
+        arguments: dict[str, JsonValue] = {
+            "resource_id": "doc-1",
+            "value": "synthetic",
+        }
+
+        user_tool, user_calls = user_mcp_tool_fixture()
+        user_service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry([user_tool]),
+            permission_filter=permission_filter,
+        )
+        user = principal_for(source="user")
+        user_reader = reader_for(user)
+        user_call = await user_service.prepare(
+            user_reader, trace_for(), "fixture", arguments, uuid4()
+        )
+        assert user_call.permission_filter is None
+        user_receipt = await user_service.execute(
+            user_reader, user_call.id, "fixture", arguments
+        )
+        assert user_receipt.status == "succeeded"
+        assert len(user_calls) == 1
+        assert permission_filter.requests == []
+
+        read_tool, read_calls = user_mcp_tool_fixture(effect=Effect.SERVER_READ)
+        read_service = ToolService(
+            MemoryToolStore(),
+            ToolRegistry([read_tool]),
+            permission_filter=permission_filter,
+        )
+        agent = principal_for(source="agent")
+        agent_reader = reader_for(agent)
+        read_call = await read_service.prepare(
+            agent_reader, trace_for(), "fixture", arguments, uuid4()
+        )
+        assert read_call.permission_filter is None
+        read_receipt = await read_service.execute(
+            agent_reader, read_call.id, "fixture", arguments
+        )
+        assert read_receipt.status == "succeeded"
+        assert len(read_calls) == 1
+        assert permission_filter.requests == []
+
+    asyncio.run(exercise())
+
+
+def test_tool_call_permission_filter_json_round_trip():
+    now = time.time()
+    base = {
+        "schema_version": 2,
+        "id": str(uuid4()),
+        "principal": {
+            "owner_id": str(uuid4()),
+            "session_id": None,
+            "mode": "enforce",
+            "authenticated": True,
+            "role": "owner",
+            "source": "agent",
+        },
+        "trace": {
+            "correlation_id": str(uuid4()),
+            "request_id": str(uuid4()),
+            "job_id": str(uuid4()),
+        },
+        "tool_id": "fixture",
+        "resource_id": "doc-1",
+        "arguments_hash": "a" * 64,
+        "definition_hash": "b" * 64,
+        "policy_version": 1,
+        "idempotency_key": str(uuid4()),
+        "request_hash": "c" * 64,
+        "decision": "allow",
+        "status": "ready",
+        "created_at": now,
+        "expires_at": now + 300,
+    }
+    old = ToolCall.model_validate_json(json.dumps(base))
+    assert old.schema_version == 2
+    assert old.permission_filter is None
+
+    record = PermissionFilterRecord(decision="approved", filter_version="v1:test")
+    with_filter = ToolCall.model_validate(
+        {**base, "permission_filter": record.model_dump(mode="json")}
+    )
+    assert with_filter.schema_version == 2
+    assert with_filter.permission_filter == record
+    restored = ToolCall.model_validate_json(with_filter.model_dump_json())
+    assert restored.schema_version == 2
+    assert restored.permission_filter == record
+    assert "reason" not in restored.model_dump_json()
+    assert "usage" not in restored.model_dump_json()
+    with pytest.raises(ValueError):
+        PermissionFilterRecord.model_validate(
+            {"decision": "approved", "filter_version": "v1:test", "reason": "x"}
+        )
+    with pytest.raises(ValueError):
+        PermissionFilterRecord.model_validate(
+            {"decision": "approved", "filter_version": "v1:test", "usage": {}}
+        )

@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
@@ -55,6 +55,10 @@ from pda_mcp.widgets import (
 from pda_providers.llm import LLMToolCall, LLMToolDefinition
 from pda_security import redact_allowlisted
 from pda_security.audit_bridge import emit_audit_write_failed
+from pda_security.permission_filter import (
+    MCPPermissionFilter,
+    PermissionConversationEntry,
+)
 from pda_security.service import ToolService
 from pda_security.tools import (
     ALLOW,
@@ -244,6 +248,7 @@ class ChatToolSession:
     owner_id: UUID | None = None
     content_policy: ContentCapturePolicy | None = None
     ephemeral: bool = False
+    conversation_context: tuple[PermissionConversationEntry, ...] = ()
 
     async def _reader(self, *, revalidate: bool = False) -> Principal:
         if revalidate and self.revalidate_principal is not None:
@@ -654,6 +659,7 @@ class ChatToolSession:
                 entry.tool_id,
                 server_arguments,
                 key,
+                conversation_context=self.conversation_context,
             )
         except asyncio.CancelledError:
             self._emit_lifecycle(
@@ -992,6 +998,8 @@ async def build_chat_tool_session(
     temporary: bool = False,
     content_policy: ContentCapturePolicy | None = None,
     ephemeral: bool = False,
+    permission_filter: MCPPermissionFilter | None = None,
+    conversation_context: Sequence[PermissionConversationEntry] = (),
 ) -> ChatToolSession | None:
     """Build the owner/turn model tool catalog from the server tool registry.
 
@@ -1130,7 +1138,11 @@ async def build_chat_tool_session(
         timeout=service.timeout,
         policy=service.policy,
         mail_send=service.mail_send,
-        permission_filter=service.permission_filter,
+        permission_filter=(
+            permission_filter
+            if permission_filter is not None
+            else service.permission_filter
+        ),
     )
     return ChatToolSession(
         service=turn_service,
@@ -1152,4 +1164,5 @@ async def build_chat_tool_session(
         owner_id=owner_id,
         content_policy=content_policy,
         ephemeral=ephemeral,
+        conversation_context=tuple(conversation_context),
     )

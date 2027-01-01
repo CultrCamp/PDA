@@ -335,6 +335,14 @@ def content_hash(value: object) -> str:
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+class PermissionFilterRecord(Model):
+    """Persisted permission filter decision; no reason or usage is stored."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    decision: Literal["approved", "denied"]
+    filter_version: str
+
+
 class ToolCall(Model):
     """Tool call state. New calls are schema v2; v1 records remain readable."""
 
@@ -355,6 +363,7 @@ class ToolCall(Model):
     ] = "ready"
     created_at: float
     expires_at: float
+    permission_filter: PermissionFilterRecord | None = None
 
     @property
     def legacy_obsolete(self) -> bool:

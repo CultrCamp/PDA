@@ -1,17 +1,31 @@
 import asyncio
 import math
 import time
+from collections.abc import Sequence
 from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue, ValidationError
 
 from pda_security.audit_bridge import emit_audit_write_failed
+from pda_security.permission_filter import (
+    PERMISSION_FILTER_DENIED,
+    PERMISSION_FILTER_INVALID,
+    PERMISSION_FILTER_UNAVAILABLE,
+    MCPPermissionFilter,
+    MCPPermissionRequest,
+    MCPPermissionVerdict,
+    PermissionConversationEntry,
+    PermissionFilterError,
+    PermissionFilterInvalid,
+    PermissionFilterUnavailable,
+)
 from pda_security.schema import validate_instance
 from pda_security.tools import (
     Effect,
     ExecutionReceipt,
     MailSendPolicy,
+    PermissionFilterRecord,
     Policy,
     Principal,
     PrincipalReader,
@@ -41,7 +55,7 @@ class ToolService:
         timeout: float = 10,
         policy: Policy | None = None,
         mail_send: MailSendPolicy | None = None,
-        permission_filter: object | None = None,
+        permission_filter: MCPPermissionFilter | None = None,
     ) -> None:
         if ttl <= 0 or timeout <= 0 or not math.isfinite(timeout):
             raise ValueError("Invalid tool call TTL")
@@ -163,6 +177,62 @@ class ToolService:
             source=principal.source,
         )
 
+    async def _evaluate_permission_filter(
+        self,
+        tool: RegisteredTool,
+        validated: ToolArguments,
+        principal: Principal,
+        conversation_context: Sequence[PermissionConversationEntry],
+    ) -> PermissionFilterRecord | None:
+        if not (
+            tool.definition.effect is Effect.USER_MCP and principal.source == "agent"
+        ):
+            return None
+        if self.permission_filter is None:
+            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403)
+        tool_id = tool.definition.tool_id
+        raw_tool_name = tool_id.removeprefix(f"{validated.resource_id}.")
+        arguments = {
+            key: value
+            for key, value in validated.model_dump(mode="json").items()
+            if key != "resource_id"
+        }
+        request = MCPPermissionRequest(
+            conversation_context=tuple(conversation_context),
+            tool_name=raw_tool_name,
+            description=tool.description,
+            input_schema=dict(tool.definition.input_schema or {}),
+            arguments=arguments,
+            current_turn_start=None,
+        )
+        try:
+            verdict = await self.permission_filter(request)
+        except asyncio.CancelledError:
+            raise
+        except PermissionFilterInvalid:
+            raise ToolError(PERMISSION_FILTER_INVALID, 403) from None
+        except PermissionFilterUnavailable:
+            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+        except PermissionFilterError as exc:
+            raise ToolError(exc.code, 403) from None
+        except Exception:  # noqa: BLE001 - filter failures fail closed.
+            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+        if not isinstance(verdict, MCPPermissionVerdict):
+            raise ToolError(PERMISSION_FILTER_INVALID, 403)
+        if verdict.approved is not True:
+            raise ToolError(PERMISSION_FILTER_DENIED, 403)
+        try:
+            filter_version = (
+                verdict.filter_version or self.permission_filter.filter_version
+            )
+        except Exception:  # noqa: BLE001 - unreadable filter version fails closed.
+            raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+        if not filter_version:
+            raise ToolError(PERMISSION_FILTER_INVALID, 403)
+        return PermissionFilterRecord(
+            decision="approved", filter_version=filter_version
+        )
+
     async def prepare(
         self,
         reader: PrincipalReader,
@@ -170,11 +240,15 @@ class ToolService:
         tool_id: str,
         arguments: dict[str, JsonValue],
         key: UUID,
+        conversation_context: Sequence[PermissionConversationEntry] = (),
     ) -> ToolCall:
         principal = await reader()
         try:
             tool, validated, decision = await self.resolve_async(
                 tool_id, arguments, principal
+            )
+            verdict_record = await self._evaluate_permission_filter(
+                tool, validated, principal, conversation_context
             )
             args_hash = content_hash(validated.model_dump(mode="json"))
             material = {
@@ -202,6 +276,7 @@ class ToolService:
                 status="ready",
                 created_at=now,
                 expires_at=now + self.ttl,
+                permission_filter=verdict_record,
             )
             return await self.store.create(
                 call,
@@ -256,6 +331,20 @@ class ToolService:
             raise ToolError("policy_changed", 409)
         if call.definition_hash != tool.definition.fingerprint():
             raise ToolError("tool_definition_changed", 409)
+        if tool.definition.effect is Effect.USER_MCP and principal.source == "agent":
+            if self.permission_filter is None:
+                raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403)
+            if (
+                call.permission_filter is None
+                or call.permission_filter.decision != "approved"
+            ):
+                raise ToolError(PERMISSION_FILTER_DENIED, 403)
+            try:
+                current_version = self.permission_filter.filter_version
+            except Exception:  # noqa: BLE001 - unreadable filter version fails closed.
+                raise ToolError(PERMISSION_FILTER_UNAVAILABLE, 403) from None
+            if call.permission_filter.filter_version != current_version:
+                raise ToolError("policy_changed", 409)
 
     def check(
         self,

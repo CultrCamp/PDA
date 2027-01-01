@@ -38,6 +38,14 @@ from pda_providers.llm import (
     LLMToolCall,
     LLMToolCallDelta,
 )
+from pda_security.permission_filter import (
+    MCPPermissionFilter,
+    MCPPermissionRequest,
+    MCPPermissionVerdict,
+    PermissionConversationEntry,
+    PermissionFilterInvalid,
+    PermissionFilterUnavailable,
+)
 from pda_security.service import ToolService
 from pda_security.tools import (
     Effect,
@@ -108,18 +116,82 @@ async def _monitoring_manager(
     return manager, transport
 
 
+async def _user_mcp_manager(
+    owner: UUID,
+    *,
+    results: dict[str, dict[str, object]] | None = None,
+) -> tuple[MCPManager, _CountingTransport]:
+    transport = _CountingTransport(
+        tools=[{"name": "status", "description": "Read status"}],
+        results=results or {"status": {"state": "ok"}},
+    )
+    manager = MCPManager(
+        InMemoryIntegrationStore(),
+        transport_factory=lambda _, _secret: transport,
+    )
+    await manager.register(
+        owner,
+        IntegrationCreate(
+            label="monitoring",
+            kind=IntegrationKind.MCP_HTTP,
+            endpoint="https://mcp.example.test/mcp",
+            config_schema={"tool_effects": {"status": "server_read"}},
+        ),
+    )
+    return manager, transport
+
+
+class _RecordingPermissionFilter:
+    def __init__(
+        self,
+        *,
+        filter_version: str = "v1:test",
+        verdict: MCPPermissionVerdict | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.requests: list[MCPPermissionRequest] = []
+        self.filter_version_value = filter_version
+        self._verdict = verdict
+        self._error = error
+
+    @property
+    def filter_version(self) -> str:
+        return self.filter_version_value
+
+    async def __call__(self, request: MCPPermissionRequest) -> MCPPermissionVerdict:
+        self.requests.append(request)
+        if self._error is not None:
+            raise self._error
+        if self._verdict is not None:
+            return self._verdict
+        return MCPPermissionVerdict(
+            approved=True,
+            reason="Allowed.",
+            filter_version=self.filter_version_value,
+        )
+
+
 def _service(
     owner: UUID,
     *,
     extra: list[RegisteredTool] | None = None,
     timeout: float = 10,
     store: MemoryToolStore | None = None,
+    permission_filter: MCPPermissionFilter | None = None,
 ) -> tuple[ToolService, MemoryToolStore]:
     tool_store = store or MemoryToolStore()
     registry = ToolRegistry(
         [build_widget_render_tool(WidgetEngine(), owner), *(extra or [])]
     )
-    return ToolService(tool_store, registry, timeout=timeout), tool_store
+    return (
+        ToolService(
+            tool_store,
+            registry,
+            timeout=timeout,
+            permission_filter=permission_filter,
+        ),
+        tool_store,
+    )
 
 
 def _worker(
@@ -1386,6 +1458,194 @@ def test_user_mcp_tool_without_permission_filter_returns_bounded_error_and_skips
         assert tool_store.audit[0].code == "permission_filter_unavailable"
         assert store.finished == [
             ("chat.completed", "권한 필터를 사용할 수 없습니다.", None)
+        ]
+
+    asyncio.run(exercise())
+
+
+def _agent_principal(owner: UUID) -> Principal:
+    return Principal(
+        owner_id=owner,
+        session_id=None,
+        mode="enforce",
+        authenticated=True,
+        role="owner",
+        source="agent",
+    )
+
+
+def test_build_chat_tool_session_propagates_permission_filter_and_context() -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        service, _ = _service(owner)
+        principal = _agent_principal(owner)
+        permission_filter = _RecordingPermissionFilter()
+        context = [
+            PermissionConversationEntry(role="user", content="상태 알려줘"),
+            PermissionConversationEntry(role="assistant", content="확인 중"),
+        ]
+
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            permission_filter=permission_filter,
+            conversation_context=context,
+        )
+        assert session is not None
+        assert session.service.permission_filter is permission_filter
+        assert session.conversation_context == tuple(context)
+
+        service_filter = _RecordingPermissionFilter()
+        fallback_service, _ = _service(owner, permission_filter=service_filter)
+        fallback = await build_chat_tool_session(
+            fallback_service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+        )
+        assert fallback is not None
+        assert fallback.service.permission_filter is service_filter
+        assert fallback.conversation_context == ()
+
+        overridden = await build_chat_tool_session(
+            fallback_service,
+            owner,
+            principal=principal,
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            permission_filter=permission_filter,
+        )
+        assert overridden is not None
+        assert overridden.service.permission_filter is permission_filter
+
+    asyncio.run(exercise())
+
+
+def test_chat_tool_session_execute_wires_filter_and_context_for_user_mcp_tool() -> (
+    None
+):
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport = await _user_mcp_manager(owner)
+        service, tool_store = _service(owner)
+        permission_filter = _RecordingPermissionFilter(
+            verdict=MCPPermissionVerdict(
+                approved=True,
+                reason="FILTER-REASON-SENTINEL",
+                filter_version="v1:test",
+            )
+        )
+        context = (
+            PermissionConversationEntry(role="user", content="상태 알려줘"),
+            PermissionConversationEntry(role="assistant", content="확인 중"),
+        )
+        session = await build_chat_tool_session(
+            service,
+            owner,
+            principal=_agent_principal(owner),
+            correlation_id=uuid4(),
+            job_id=uuid4(),
+            mcp_manager=manager,
+            result_allowlists={"monitoring.status": {"state"}},
+            permission_filter=permission_filter,
+            conversation_context=context,
+        )
+        assert session is not None
+
+        result = await session.execute(
+            LLMToolCall(
+                id="call-1",
+                name=tool_alias("monitoring.status"),
+                arguments="{}",
+            ),
+            request_id=uuid4(),
+        )
+
+        assert len(permission_filter.requests) == 1
+        request = permission_filter.requests[0]
+        assert request.tool_name == "status"
+        assert request.arguments == {}
+        assert request.conversation_context == context
+        assert transport.calls == [("status", {})]
+        assert len(tool_store.calls) == 1
+        assert result.startswith(UNTRUSTED_RESULT_PREFIX)
+        assert len(result.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
+        assert '"status":"succeeded"' in result
+        assert '"state":"ok"' in result
+        assert "FILTER-REASON-SENTINEL" not in result
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("denied", "permission_filter_denied"),
+        ("invalid", "permission_filter_invalid"),
+        ("unavailable", "permission_filter_unavailable"),
+    ],
+)
+def test_user_mcp_permission_filter_failure_returns_bounded_error_and_continues_turn(
+    tmp_path, case: str, expected_code: str
+) -> None:
+    async def exercise() -> None:
+        owner = uuid4()
+        manager, transport = await _user_mcp_manager(owner)
+        if case == "denied":
+            permission_filter = _RecordingPermissionFilter(
+                verdict=MCPPermissionVerdict(
+                    approved=False,
+                    reason="FILTER-REASON-SENTINEL",
+                )
+            )
+        elif case == "invalid":
+            permission_filter = _RecordingPermissionFilter(
+                error=PermissionFilterInvalid()
+            )
+        else:
+            permission_filter = _RecordingPermissionFilter(
+                error=PermissionFilterUnavailable()
+            )
+        service, tool_store = _service(owner, permission_filter=permission_filter)
+        alias = tool_alias("monitoring.status")
+        provider = _ScriptedProvider(
+            [
+                {
+                    "tool_calls": (
+                        LLMToolCall(id="call-1", name=alias, arguments="{}"),
+                    )
+                },
+                {"deltas": ("도구 호출이 허용되지 않았습니다.",)},
+            ]
+        )
+        claim = _claim(owner)
+        store = _FakeStore(claim=claim, history=[("user", "상태")])
+        worker = _worker(tmp_path, owner, claim, store, provider, service, manager)
+
+        assert await worker.tick() is True
+        assert len(permission_filter.requests) == 1
+        tool_messages = [
+            message
+            for message in provider.requests[1].messages
+            if message.role == "tool"
+        ]
+        assert len(tool_messages) == 1
+        text = tool_messages[0].text
+        assert text.startswith(TOOL_ERROR_PREFIX)
+        assert '"status":"error"' in text
+        assert f'"code":"{expected_code}"' in text
+        assert "FILTER-REASON-SENTINEL" not in text
+        assert len(text.encode("utf-8")) <= MAX_TOOL_RESULT_BYTES
+        assert transport.calls == []
+        assert tool_store.calls == {}
+        assert [audit.event for audit in tool_store.audit] == ["denied"]
+        assert tool_store.audit[0].code == expected_code
+        assert store.finished == [
+            ("chat.completed", "도구 호출이 허용되지 않았습니다.", None)
         ]
 
     asyncio.run(exercise())

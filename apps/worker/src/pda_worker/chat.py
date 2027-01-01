@@ -5,12 +5,16 @@ import re
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.llm_slot import LLMSlotUnavailable
 from pda_agent_runtime.main_agent import ChatTurnLifecycle, MainAgent
+from pda_agent_runtime.permission_filter import (
+    NeutralPermissionFilter,
+    NeutralRouter,
+)
 from pda_agent_runtime.reply_format import (
     ReplyContent,
     ReplyDelta,
@@ -78,6 +82,10 @@ from pda_providers.llm import (
     classify_llm_error,
 )
 from pda_providers.vision import VisionProvider, VisionRequest
+from pda_security.permission_filter import (
+    MCPPermissionFilter,
+    PermissionConversationEntry,
+)
 from pda_security.service import ToolService
 from pda_security.tools import Principal, ToolError
 from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
@@ -307,6 +315,7 @@ class ChatWorker:
         result_allowlists: ResultAllowlistSource | None = None,
         manifest: AgentManifest | None = None,
         tool_classes: ToolClassSource | None = None,
+        permission_filter: MCPPermissionFilter | None = None,
     ) -> None:
         self._store = store
         self._main = main
@@ -341,12 +350,38 @@ class ChatWorker:
             AgentRole.MAIN
         )
         self._tool_classes = tool_classes
+        self._permission_filter_override = permission_filter
+        self._neutral_permission_filter_gateway: object | None = None
+        self._permission_filter: MCPPermissionFilter | None = permission_filter
+        if self._permission_filter is None:
+            self._permission_filter = self._build_neutral_permission_filter()
         if (
             not math.isfinite(lease_renew_interval_seconds)
             or not 0 < lease_renew_interval_seconds <= 2
         ):
             raise ValueError("Lease renewal interval must be in (0, 2] seconds")
         self._lease_renew_interval_seconds = lease_renew_interval_seconds
+
+    def _build_neutral_permission_filter(self) -> NeutralPermissionFilter | None:
+        """Build the neutral filter only when the gateway exposes a router route."""
+        self._neutral_permission_filter_gateway = None
+        gateway = self._main.gateway
+        try:
+            primary = getattr(gateway, "primary", None)
+        except Exception:  # noqa: BLE001 - unreadable router route fails closed.
+            return None
+        if primary is None:
+            return None
+        self._neutral_permission_filter_gateway = gateway
+        return NeutralPermissionFilter(cast(NeutralRouter, gateway))
+
+    def _turn_permission_filter(self) -> MCPPermissionFilter | None:
+        """Return the explicit filter or one bound to the current turn gateway."""
+        if self._permission_filter_override is not None:
+            return self._permission_filter_override
+        if self._main.gateway is not self._neutral_permission_filter_gateway:
+            self._permission_filter = self._build_neutral_permission_filter()
+        return self._permission_filter
 
     async def _record_blocked(
         self,
@@ -554,7 +589,12 @@ class ChatWorker:
         except TimeoutError as exc:
             raise ChatUnavailable from exc
 
-    async def _tool_session(self, claim: Claim) -> ChatToolSession | None:
+    async def _tool_session(
+        self,
+        claim: Claim,
+        *,
+        conversation_context: tuple[PermissionConversationEntry, ...] = (),
+    ) -> ChatToolSession | None:
         if self._tool_service is None:
             return None
         owner_id = claim.owner_id or self._owner_id
@@ -588,6 +628,8 @@ class ChatWorker:
                 manifest=self._manifest,
                 tool_classes=self._tool_classes,
                 temporary=claim.temporary,
+                permission_filter=self._turn_permission_filter(),
+                conversation_context=conversation_context,
             )
         except Exception:  # noqa: BLE001 - catalog failure falls back to no tools.
             logger.warning(
@@ -775,7 +817,14 @@ class ChatWorker:
                 pending_final_raw = raw_text
                 pending_final_dedup_key = dedup_key
 
-            tools = await self._tool_session(claim)
+            conversation_context = tuple(
+                PermissionConversationEntry(role=role, content=text)
+                for role, text in history
+                if role in ("user", "assistant")
+            )
+            tools = await self._tool_session(
+                claim, conversation_context=conversation_context
+            )
             try:
                 result = await self._main.run_turn(
                     claim.request_id,
