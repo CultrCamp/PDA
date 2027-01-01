@@ -300,6 +300,8 @@ MCP 클라이언트와 서버는 MCP 2026-07-28 표준을 사용하고, 레거�
 
 S3 호환 `endpoint`는 별도 allowlist나 `allow_private_network` 설정 없이 입력한 주소를 무조건 신뢰합니다. loopback·사설·링크 로컬 주소와 HTTP 주소도 그대로 사용합니다. HTTPS endpoint는 유효한 인증서가 필요하며 만료된 인증서·호스트 불일치·신뢰할 수 없는 체인을 거부하고 TLS 인증서 검증을 끄는 설정은 없습니다.
 
+대용량 객체 multipart 스트리밍 업로드: 5 MiB 이하 객체는 단일 PUT으로 쓰고, 5 MiB를 초과하는 객체는 5 MiB 파트 크기의 multipart upload로 스트리밍합니다. multipart 업로드 중인 객체는 완료 전까지 버킷에 보이지 않으며, 업로드 실패·취소 시 서버가 multipart upload를 자동으로 abort하고 abort가 실패하면 재시도합니다. 남은 미완료 파트가 누적되지 않도록 S3 버킷 수명 주기(lifecycle) 규칙에서 미완료 multipart upload를 만료하도록 설정하는 것을 운영 보강책으로 권장합니다.
+
 키 링, VAPID, 프로바이더 키 파일은 첫 시작 시 `0600` 권한으로 생성되며 git에서 제외됩니다. 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
 
 ## 아키텍처

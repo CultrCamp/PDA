@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Self
 from urllib.parse import quote, unquote
+from xml.etree import ElementTree
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -64,6 +65,78 @@ class RecordedRequest:
     bucket: str
     key: str
     status: int
+
+
+@dataclass(slots=True)
+class _MultipartUpload:
+    bucket: str
+    key: str
+    parts: dict[int, tuple[bytes, str]]
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_query(raw_query: str) -> dict[str, str]:
+    params: dict[str, str] = {}
+    for part in raw_query.split("&"):
+        if not part:
+            continue
+        name, _, value = part.partition("=")
+        params[unquote(name)] = unquote(value)
+    return params
+
+
+def _failure_matches(filter_value: str | None, method: str, raw_query: str) -> bool:
+    if filter_value is None:
+        return True
+    filter_method, separator, query_part = filter_value.partition("?")
+    if filter_method.upper() != method:
+        return False
+    if not separator:
+        return True
+    return query_part in raw_query
+
+
+def _xml_response(
+    root: ElementTree.Element,
+) -> tuple[int, bytes, dict[str, str]]:
+    body = ElementTree.tostring(root, encoding="utf-8")
+    return (
+        200,
+        body,
+        {"Content-Type": "application/xml", "Content-Length": str(len(body))},
+    )
+
+
+def _parse_complete_body(body: bytes) -> list[tuple[int, str]] | None:
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        return None
+    if _local_name(root.tag) != "CompleteMultipartUpload":
+        return None
+    parts: list[tuple[int, str]] = []
+    for element in root:
+        if _local_name(element.tag) != "Part":
+            continue
+        part_number_text: str | None = None
+        etag: str | None = None
+        for child in element:
+            name = _local_name(child.tag)
+            if name == "PartNumber":
+                part_number_text = child.text
+            elif name == "ETag":
+                etag = child.text
+        if part_number_text is None or etag is None:
+            return None
+        try:
+            part_number = int(part_number_text)
+        except ValueError:
+            return None
+        parts.append((part_number, etag))
+    return parts
 
 
 def _host_without_port(host: str) -> str:
@@ -281,14 +354,17 @@ class FakeS3Server:
         region: str = "us-east-1",
         ssl_context: ssl.SSLContext | None = None,
         virtual_hosted_host_suffix: str | None = None,
+        upload_id_prefix: str = "",
     ) -> None:
         self.buckets: set[str] = set(buckets)
         self.objects: dict[tuple[str, str], tuple[bytes, datetime]] = {}
+        self.in_progress_uploads: dict[str, _MultipartUpload] = {}
         self.requests: list[RecordedRequest] = []
         self.access_key_id = access_key_id
         self.secret_access_key = secret_access_key
         self.region = region
         self.virtual_hosted_host_suffix = virtual_hosted_host_suffix
+        self.upload_id_prefix = upload_id_prefix
         self.fail_next: list[tuple[str | None, int]] = []
         self.delay_seconds = 0.0
         self.drop_next = False
@@ -361,10 +437,10 @@ class FakeS3Server:
             self.drop_next = False
             return True
 
-    def _take_failure(self, method: str) -> int | None:
+    def _take_failure(self, method: str, raw_query: str) -> int | None:
         with self._lock:
             for index, (method_filter, status) in enumerate(self.fail_next):
-                if method_filter is None or method_filter.upper() == method:
+                if _failure_matches(method_filter, method, raw_query):
                     del self.fail_next[index]
                     return status
         return None
@@ -396,6 +472,67 @@ class FakeS3Server:
             if bucket not in self.buckets:
                 return None
             return self.objects.pop((bucket, key), None) is not None
+
+    def _create_upload(self, bucket: str, key: str) -> str | None:
+        with self._lock:
+            if bucket not in self.buckets:
+                return None
+            upload_id = f"{self.upload_id_prefix}{uuid.uuid4().hex}"
+            self.in_progress_uploads[upload_id] = _MultipartUpload(
+                bucket=bucket, key=key, parts={}
+            )
+            return upload_id
+
+    def _store_part(
+        self,
+        upload_id: str,
+        bucket: str,
+        key: str,
+        part_number: int,
+        body: bytes,
+    ) -> str | None:
+        with self._lock:
+            upload = self.in_progress_uploads.get(upload_id)
+            if upload is None or upload.bucket != bucket or upload.key != key:
+                return None
+            etag = _etag(body)
+            upload.parts[part_number] = (body, etag)
+            return etag
+
+    def _complete_upload(
+        self,
+        upload_id: str,
+        bucket: str,
+        key: str,
+        requested: list[tuple[int, str]],
+    ) -> tuple[int, bytes | None]:
+        with self._lock:
+            upload = self.in_progress_uploads.get(upload_id)
+            if upload is None or upload.bucket != bucket or upload.key != key:
+                return 404, None
+            if not requested:
+                return 400, None
+            previous = 0
+            chunks: list[bytes] = []
+            for part_number, etag in requested:
+                if part_number <= previous:
+                    return 400, None
+                previous = part_number
+                stored = upload.parts.get(part_number)
+                if stored is None or stored[1] != etag:
+                    return 400, None
+                chunks.append(stored[0])
+            data = b"".join(chunks)
+            self.objects[(bucket, key)] = (data, datetime.now(UTC))
+            del self.in_progress_uploads[upload_id]
+            return 200, data
+
+    def _abort_upload(self, bucket: str, upload_id: str) -> int:
+        with self._lock:
+            if bucket not in self.buckets:
+                return 404
+            self.in_progress_uploads.pop(upload_id, None)
+            return 204
 
 
 class _FakeS3HTTPServer(ThreadingHTTPServer):
@@ -460,7 +597,7 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
             body = self._read_body(method)
             if owner.delay_seconds > 0:
                 time.sleep(owner.delay_seconds)
-            injected = owner._take_failure(method)
+            injected = owner._take_failure(method, raw_query)
             if injected is not None:
                 raise _HTTPError(injected)
             if not _verify_sigv4(
@@ -480,6 +617,7 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
                 bucket,
                 key,
                 body,
+                raw_query,
             )
             self._send(method, status, response_body, response_headers)
         except _HTTPError as error:
@@ -528,7 +666,56 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
         bucket: str,
         key: str,
         body: bytes,
+        raw_query: str,
     ) -> tuple[int, bytes, dict[str, str]]:
+        query = _parse_query(raw_query)
+        if method == "POST" and "uploads" in query:
+            upload_id = owner._create_upload(bucket, key)
+            if upload_id is None:
+                return 404, b"", {}
+            root = ElementTree.Element(
+                "InitiateMultipartUploadResult",
+                {"xmlns": "http://s3.amazonaws.com/doc/2006-03-01/"},
+            )
+            ElementTree.SubElement(root, "Bucket").text = bucket
+            ElementTree.SubElement(root, "Key").text = key
+            ElementTree.SubElement(root, "UploadId").text = upload_id
+            return _xml_response(root)
+        if method == "PUT" and ("partNumber" in query or "uploadId" in query):
+            if "partNumber" not in query or "uploadId" not in query:
+                return 400, b"", {}
+            try:
+                part_number = int(query["partNumber"])
+            except ValueError:
+                return 400, b"", {}
+            if not 1 <= part_number <= 10_000:
+                return 400, b"", {}
+            etag = owner._store_part(query["uploadId"], bucket, key, part_number, body)
+            if etag is None:
+                return 404, b"", {}
+            return 200, b"", {"ETag": etag, "Content-Length": "0"}
+        if method == "POST" and "uploadId" in query:
+            requested = _parse_complete_body(body)
+            if requested is None:
+                return 400, b"", {}
+            result, data = owner._complete_upload(
+                query["uploadId"], bucket, key, requested
+            )
+            if result != 200 or data is None:
+                return result, b"", {}
+            root = ElementTree.Element(
+                "CompleteMultipartUploadResult",
+                {"xmlns": "http://s3.amazonaws.com/doc/2006-03-01/"},
+            )
+            ElementTree.SubElement(root, "Bucket").text = bucket
+            ElementTree.SubElement(root, "Key").text = key
+            ElementTree.SubElement(root, "ETag").text = _etag(data)
+            return _xml_response(root)
+        if method == "DELETE" and "uploadId" in query:
+            status = owner._abort_upload(bucket, query["uploadId"])
+            if status != 204:
+                return status, b"", {}
+            return 204, b"", {}
         if method == "PUT":
             etag = owner._put_object(bucket, key, body)
             if etag is None:

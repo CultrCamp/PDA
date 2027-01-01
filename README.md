@@ -254,6 +254,8 @@ The optional `file_storage` section selects the single server-wide persistent fi
 
 The S3-compatible `endpoint` is trusted as entered without an allowlist or `allow_private_network` setting: loopback, private, link-local, and plain HTTP endpoints are all accepted. HTTPS endpoints require a valid certificate; expired certificates, hostname mismatches, and untrusted chains are rejected, and there is no option to disable TLS certificate verification.
 
+Large-object multipart streaming upload: objects up to 5 MiB are written with a single PUT; larger objects stream via multipart upload with a 5 MiB part size. An in-progress multipart object is not visible in the bucket until completion. On upload failure or cancellation the server automatically aborts the multipart upload and retries the abort if it fails. As an operational backstop, configure an S3 bucket lifecycle rule to expire incomplete multipart uploads.
+
 ### `server.logging` settings
 
 `server.logging` is validated by `ServerLoggingConfig` with unknown keys rejected. All keys are optional; missing values are filled with defaults by the boot backfill. Use quoted `"off"` for `sampling`, because an unquoted YAML `off` is parsed as a boolean and rejected.

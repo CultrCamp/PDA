@@ -111,6 +111,8 @@ file_storage:
 
 `endpoint`는 사용자가 입력한 HTTP/HTTPS 주소를 별도 차단·허용 목록이나 `allow_private_network` 설정 없이 무조건 신뢰합니다. loopback·사설·링크 로컬 주소와 HTTP 주소도 입력만으로 사용합니다. HTTPS endpoint는 유효한 인증서가 필요하며 만료·호스트 불일치·신뢰 체인 오류를 거부하고 TLS 인증서 검증을 끄는 설정은 두지 않습니다. 초기 설정 1단계 bootstrap 화면에서도 `system_file_io`와 `s3_compatible`을 선택할 수 있으며, S3 입력 UI에는 별도 허용 목록이나 사설 네트워크 허용 설정을 두지 않습니다.
 
+**대용량 객체 multipart 스트리밍 업로드:** 5 MiB 이하 객체는 단일 PUT으로 쓰고, 5 MiB를 초과하는 객체는 5 MiB 파트 크기의 multipart upload로 스트리밍합니다. multipart 업로드 중인 객체는 완료 전까지 버킷에 보이지 않으며, 업로드 실패·취소 시 서버가 multipart upload를 자동으로 abort하고 abort가 실패하면 재시도합니다. 남은 미완료 파트가 누적되지 않도록 S3 버킷 수명 주기(lifecycle) 규칙에서 미완료 multipart upload를 만료하도록 설정하는 것을 운영 보강책으로 권장합니다.
+
 **첨부 저장 전환과 `0049_attachment_file_storage`:** 첨부 원문은 활성 `FileStorageProvider`에 애플리케이션 암호문으로 저장하고 메타데이터는 DB에 유지하며, 기존 PostgreSQL `attachment_blob` 암호문은 호환 기간 동안 이중 읽기로 계속 읽습니다. 임시 대화 첨부는 메모리 기반 임시 저장소에만 두고 프로바이더에 쓰지 않습니다. 서버 기동 시 Alembic이 head까지 자동 적용하므로 새 버전으로 재기동할 때 `0049_attachment_file_storage`가 적용됩니다(기존 행은 DB 암호문 기반 `stored`로 해석). 호환 기간 동안 서버 정리 루프의 자동 백그라운드 백필이 `content_cipher`만 있는 레거시 행을 활성 프로바이더의 `attachments/{owner_id}/{ref}`로 멱등·유한 배치 복사해 `storage_adapter`·`storage_key`·`storage_fingerprint`·`storage_state='stored'`를 기록하며, `content_cipher`는 호환·롤백을 위해 유지합니다. 레거시 행이 없으면 아무 작업도 하지 않고, 일시적인 프로바이더 장애 시 다음 주기에 재시도하며 채팅 처리를 차단하지 않습니다. `0049` downgrade 전에는 프로바이더에만 있는 신규 첨부를 역방향 복사로 DB `content_cipher`에 되돌려야 합니다. 그렇지 않으면 이전 버전에서 해당 첨부를 읽을 수 없습니다. 삭제·만료된 첨부의 프로바이더 객체 삭제는 비동기로 재시도하며, 일시적인 저장소 장애 중에는 DB 삭제가 먼저 완료되어 프로바이더 객체가 잠시 뒤처질 수 있고 이후 정리 주기에서 제거되며 채팅 처리를 차단하지 않습니다.
 
 **첨부 마이그레이션 CLI(`pda_persistence.attachment_migration`):** `0049_attachment_file_storage` 전환과 롤백을 위해 운영자는 다음 명령으로 기존 첨부 암호문을 활성 `file_storage` 프로바이더로 일괄 이전하거나 되돌립니다.

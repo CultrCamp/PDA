@@ -24,6 +24,45 @@ from pda_file_storage import (
 
 KEY = "attachments/owner/7f8f9c1e-0e5a-4a9b-9d0e-0d5f1f3c2b4a"
 OTHER_KEY = "attachments/owner/other-object"
+_LARGE_CHUNK_SIZE = 64 * 1024
+_LARGE_STREAM_SIZE = 6 * 1024 * 1024
+
+
+def _pattern_chunk(index: int, size: int) -> bytes:
+    return bytes([index % 251]) * size
+
+
+async def _pattern_stream(total: int) -> AsyncIterator[bytes]:
+    remaining = total
+    index = 0
+    while remaining > 0:
+        size = min(_LARGE_CHUNK_SIZE, remaining)
+        yield _pattern_chunk(index, size)
+        index += 1
+        remaining -= size
+
+
+def _pattern_payload(total: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = total
+    index = 0
+    while remaining > 0:
+        size = min(_LARGE_CHUNK_SIZE, remaining)
+        chunks.append(_pattern_chunk(index, size))
+        index += 1
+        remaining -= size
+    return b"".join(chunks)
+
+
+async def _failing_large_stream(error: BaseException) -> AsyncIterator[bytes]:
+    remaining = _LARGE_STREAM_SIZE
+    index = 0
+    while remaining > 0:
+        size = min(_LARGE_CHUNK_SIZE, remaining)
+        yield _pattern_chunk(index, size)
+        index += 1
+        remaining -= size
+    raise error
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,3 +471,78 @@ def test_contract_build_provider_performs_no_io(
     assert built.fingerprint == storage_case.provider.fingerprint
     assert storage_case.side_effects() == ()
     asyncio.run(built.aclose())
+
+
+def test_contract_large_stream_round_trip(storage_case: StorageCase) -> None:
+    provider = storage_case.provider
+    total = _LARGE_STREAM_SIZE
+
+    async def run() -> None:
+        await provider.write_stream(KEY, _pattern_stream(total))
+        expected = _pattern_payload(total)
+
+        assert await provider.read_bytes(KEY, max_bytes=total) == expected
+        streamed = await _collect(provider.read_stream(KEY))
+        assert b"".join(streamed) == expected
+        assert all(len(chunk) <= 64 * 1024 for chunk in streamed)
+        meta = await provider.stat(KEY)
+        assert meta.key == KEY
+        assert meta.size_bytes == total
+
+        await provider.write(KEY, b"overwritten")
+        assert await provider.read_bytes(KEY, max_bytes=64) == b"overwritten"
+        assert (await provider.stat(KEY)).size_bytes == len(b"overwritten")
+        await provider.delete(KEY)
+
+    asyncio.run(run())
+
+
+def test_contract_large_stream_failure_leaves_existing_object_intact(
+    storage_case: StorageCase,
+) -> None:
+    provider = storage_case.provider
+
+    async def run() -> None:
+        await provider.write(KEY, b"original")
+
+        with pytest.raises(RuntimeError):
+            await provider.write_stream(
+                KEY, _failing_large_stream(RuntimeError("synthetic stream failure"))
+            )
+        assert await provider.read_bytes(KEY, max_bytes=64) == b"original"
+
+        with pytest.raises(RuntimeError):
+            await provider.write_stream(
+                OTHER_KEY,
+                _failing_large_stream(RuntimeError("synthetic stream failure")),
+            )
+        with pytest.raises(FileStorageError) as error:
+            await provider.stat(OTHER_KEY)
+        assert error.value.code == "not_found"
+
+    asyncio.run(run())
+
+
+def test_contract_large_stream_cancellation_leaves_existing_object_intact(
+    storage_case: StorageCase,
+) -> None:
+    provider = storage_case.provider
+
+    async def run() -> None:
+        await provider.write(KEY, b"original")
+
+        with pytest.raises(asyncio.CancelledError):
+            await provider.write_stream(
+                KEY, _failing_large_stream(asyncio.CancelledError())
+            )
+        assert await provider.read_bytes(KEY, max_bytes=64) == b"original"
+
+        with pytest.raises(asyncio.CancelledError):
+            await provider.write_stream(
+                OTHER_KEY, _failing_large_stream(asyncio.CancelledError())
+            )
+        with pytest.raises(FileStorageError) as error:
+            await provider.stat(OTHER_KEY)
+        assert error.value.code == "not_found"
+
+    asyncio.run(run())

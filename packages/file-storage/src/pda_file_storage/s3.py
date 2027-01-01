@@ -17,15 +17,14 @@ import asyncio
 import hashlib
 import os
 import ssl
-import tempfile
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import httpx2
 
@@ -33,13 +32,14 @@ from pda_file_storage.contract import FileObjectMeta
 from pda_file_storage.errors import FileStorageError
 from pda_file_storage.keys import validate_key
 from pda_file_storage.s3_config import S3CompatibleConfig
-from pda_file_storage.sigv4 import encode_path, sign_s3_request
+from pda_file_storage.sigv4 import (
+    canonical_query_string,
+    encode_path,
+    sign_s3_request,
+)
 
-_CHUNK_SIZE = 64 * 1024
 _PROBE_PREFIX = "_probe"
 _PROBE_BYTES = 32
-_TEMP_PREFIX = ".pda-s3-"
-_TEMP_SUFFIX = ".tmp"
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 _DELETE_SUCCESS_STATUSES = frozenset({200, 202, 204, 404})
 _REQUEST_ERRORS: tuple[type[Exception], ...] = (
@@ -48,36 +48,64 @@ _REQUEST_ERRORS: tuple[type[Exception], ...] = (
     ssl.SSLError,
     OSError,
 )
+DEFAULT_MULTIPART_THRESHOLD_BYTES = 5 * 1024 * 1024
+DEFAULT_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024
+_MAX_MULTIPART_PARTS = 10_000
+_ABORT_MAX_ATTEMPTS = 3
+_ABORT_BACKOFF_SECONDS = 0.1
+_ABORT_SUCCESS_STATUSES = frozenset({200, 204, 404})
+_MAX_XML_RESPONSE_BYTES = 64 * 1024
 
 
-async def _run_blocking[T](
-    function: Callable[..., T], /, *args: Any, **kwargs: Any
-) -> T:
-    """Run a blocking filesystem call off the event loop.
+async def _single_chunk(data: bytes) -> AsyncIterator[bytes]:
+    yield data
 
-    If the awaiting task is cancelled while the worker thread is running, the
-    thread still finishes before ``CancelledError`` propagates so temporary
-    file cleanup never races with an in-flight filesystem operation.
-    """
-    worker = asyncio.get_running_loop().create_task(
-        asyncio.to_thread(function, *args, **kwargs)
-    )
+
+def _require_positive_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_upload_id(body: bytes) -> str:
+    if len(body) > _MAX_XML_RESPONSE_BYTES:
+        raise FileStorageError("unavailable", retryable=False)
     try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        with suppress(BaseException):
-            await worker
-        raise
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        raise FileStorageError("unavailable", retryable=False) from None
+    for element in root.iter():
+        if _local_name(element.tag) == "UploadId":
+            upload_id = (element.text or "").strip()
+            if upload_id:
+                return upload_id
+    raise FileStorageError("unavailable", retryable=False)
 
 
-async def _file_chunks(handle: BinaryIO, size: int) -> AsyncIterator[bytes]:
-    remaining = size
-    while remaining > 0:
-        chunk = await _run_blocking(handle.read, min(_CHUNK_SIZE, remaining))
-        if not chunk:
-            return
-        remaining -= len(chunk)
-        yield chunk
+def _build_complete_body(parts: Sequence[tuple[int, str]]) -> bytes:
+    root = ElementTree.Element("CompleteMultipartUpload")
+    for part_number, etag in parts:
+        part = ElementTree.SubElement(root, "Part")
+        ElementTree.SubElement(part, "PartNumber").text = str(part_number)
+        ElementTree.SubElement(part, "ETag").text = etag
+    return ElementTree.tostring(root, encoding="utf-8")
+
+
+def _check_complete_response(body: bytes) -> None:
+    if not body.strip():
+        return
+    if len(body) > _MAX_XML_RESPONSE_BYTES:
+        raise FileStorageError("unavailable", retryable=False)
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError:
+        raise FileStorageError("unavailable", retryable=False) from None
+    if _local_name(root.tag) == "Error":
+        raise FileStorageError("unavailable", retryable=True)
 
 
 def _has_ssl_error(exc: BaseException) -> bool:
@@ -140,11 +168,37 @@ class _Target:
     url: str
 
 
+def _url_with_query(target: _Target, query: Sequence[tuple[str, str]]) -> str:
+    canonical = canonical_query_string(query)
+    if not canonical:
+        return target.url
+    return f"{target.url}?{canonical}"
+
+
 class S3CompatibleProvider:
     """Store opaque blobs in an S3-compatible bucket under a fixed prefix."""
 
-    def __init__(self, config: S3CompatibleConfig) -> None:
+    def __init__(
+        self,
+        config: S3CompatibleConfig,
+        *,
+        multipart_threshold_bytes: int = DEFAULT_MULTIPART_THRESHOLD_BYTES,
+        multipart_part_size_bytes: int = DEFAULT_MULTIPART_PART_SIZE_BYTES,
+    ) -> None:
+        threshold = _require_positive_int(
+            multipart_threshold_bytes, "multipart_threshold_bytes"
+        )
+        part_size = _require_positive_int(
+            multipart_part_size_bytes, "multipart_part_size_bytes"
+        )
+        if threshold < part_size:
+            raise ValueError(
+                "multipart_threshold_bytes must be greater than or equal to "
+                "multipart_part_size_bytes"
+            )
         self._config = config
+        self._multipart_threshold = threshold
+        self._multipart_part_size = part_size
         self._prefix_segments = tuple(config.prefix.split("/")) if config.prefix else ()
         scheme, _, netloc = config.endpoint.partition("://")
         self._scheme = scheme
@@ -165,55 +219,14 @@ class S3CompatibleProvider:
 
     async def write(self, key: str, data: bytes) -> None:
         target = self._build_target(key)
-        headers = self._request_headers("PUT", target, hashlib.sha256(data).hexdigest())
-        headers["Content-Length"] = str(len(data))
-        client = self._get_client()
-        try:
-            response = await client.put(target.url, headers=headers, content=data)
-        except _REQUEST_ERRORS as exc:
-            raise _classify_exception(exc) from None
-        if not 200 <= response.status_code < 300:
-            raise _error_for_status(response.status_code)
+        if len(data) > self._multipart_threshold:
+            await self._write_multipart_stream(target, _single_chunk(data))
+            return
+        await self._put_bytes(target, data)
 
     async def write_stream(self, key: str, chunks: AsyncIterable[bytes]) -> None:
         target = self._build_target(key)
-        try:
-            descriptor, temporary_name = await _run_blocking(
-                tempfile.mkstemp, prefix=_TEMP_PREFIX, suffix=_TEMP_SUFFIX
-            )
-        except OSError:
-            raise FileStorageError("unavailable", retryable=True) from None
-        handle: BinaryIO | None = None
-        try:
-            try:
-                handle = await _run_blocking(os.fdopen, descriptor, "w+b")
-            except OSError:
-                with suppress(OSError):
-                    await _run_blocking(os.close, descriptor)
-                raise FileStorageError("unavailable", retryable=True) from None
-            digest = hashlib.sha256()
-            size = 0
-            async for chunk in chunks:
-                if not chunk:
-                    continue
-                digest.update(chunk)
-                size += len(chunk)
-                await _run_blocking(handle.write, chunk)
-            await _run_blocking(handle.flush)
-            await _run_blocking(handle.seek, 0)
-            await self._put_file(
-                target, handle, size=size, sha256_hex=digest.hexdigest()
-            )
-        except FileStorageError:
-            raise
-        except OSError:
-            raise FileStorageError("unavailable", retryable=True) from None
-        finally:
-            if handle is not None:
-                with suppress(OSError):
-                    await _run_blocking(handle.close)
-            with suppress(OSError):
-                await _run_blocking(os.unlink, temporary_name)
+        await self._write_multipart_stream(target, chunks)
 
     async def read_stream(self, key: str) -> AsyncIterator[bytes]:
         target = self._build_target(key)
@@ -322,7 +335,11 @@ class S3CompatibleProvider:
         return _Target(host=host, path=path, url=url)
 
     def _request_headers(
-        self, method: str, target: _Target, payload_sha256: str
+        self,
+        method: str,
+        target: _Target,
+        payload_sha256: str,
+        query: Sequence[tuple[str, str]] = (),
     ) -> dict[str, str]:
         config = self._config
         signed = sign_s3_request(
@@ -333,27 +350,181 @@ class S3CompatibleProvider:
             region=config.region,
             access_key_id=config.access_key_id,
             secret_access_key=config.secret_access_key,
+            query=query,
         )
         return {"Host": target.host, **signed}
 
-    async def _put_file(
-        self,
-        target: _Target,
-        handle: BinaryIO,
-        *,
-        size: int,
-        sha256_hex: str,
-    ) -> None:
-        headers = self._request_headers("PUT", target, sha256_hex)
-        headers["Content-Length"] = str(size)
+    async def _put_bytes(self, target: _Target, data: bytes) -> None:
+        headers = self._request_headers("PUT", target, hashlib.sha256(data).hexdigest())
+        headers["Content-Length"] = str(len(data))
         client = self._get_client()
         try:
-            response = await client.put(
-                target.url,
-                headers=headers,
-                content=_file_chunks(handle, size),
-            )
+            response = await client.put(target.url, headers=headers, content=data)
         except _REQUEST_ERRORS as exc:
             raise _classify_exception(exc) from None
         if not 200 <= response.status_code < 300:
             raise _error_for_status(response.status_code)
+
+    async def _write_multipart_stream(
+        self, target: _Target, chunks: AsyncIterable[bytes]
+    ) -> None:
+        threshold = self._multipart_threshold
+        part_size = self._multipart_part_size
+        buffer = bytearray()
+        upload_id: str | None = None
+        parts: list[tuple[int, str]] = []
+        try:
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                buffer.extend(chunk)
+                if upload_id is None:
+                    if len(buffer) <= threshold:
+                        continue
+                    upload_id = await self._create_multipart_upload(target)
+                while len(buffer) >= part_size:
+                    part = bytes(buffer[:part_size])
+                    del buffer[:part_size]
+                    part_number = len(parts) + 1
+                    etag = await self._upload_part(target, upload_id, part_number, part)
+                    parts.append((part_number, etag))
+            if upload_id is None:
+                await self._put_bytes(target, bytes(buffer))
+                return
+            if buffer:
+                part_number = len(parts) + 1
+                etag = await self._upload_part(
+                    target, upload_id, part_number, bytes(buffer)
+                )
+                parts.append((part_number, etag))
+            await self._complete_multipart_upload(target, upload_id, parts)
+            upload_id = None
+        except BaseException as exc:
+            if upload_id is not None:
+                await self._abort_quietly(target, upload_id)
+            if isinstance(exc, OSError):
+                raise FileStorageError("unavailable", retryable=True) from None
+            raise
+
+    async def _create_multipart_upload(self, target: _Target) -> str:
+        query = (("uploads", ""),)
+        headers = self._request_headers("POST", target, _EMPTY_SHA256, query=query)
+        headers["Content-Length"] = "0"
+        url = _url_with_query(target, query)
+        body = bytearray()
+        client = self._get_client()
+        try:
+            async with client.stream("POST", url, headers=headers) as response:
+                if not 200 <= response.status_code < 300:
+                    raise _error_for_status(response.status_code)
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > _MAX_XML_RESPONSE_BYTES:
+                        raise FileStorageError("unavailable", retryable=False)
+        except FileStorageError:
+            raise
+        except _REQUEST_ERRORS as exc:
+            raise _classify_exception(exc) from None
+        return _parse_upload_id(bytes(body))
+
+    async def _upload_part(
+        self,
+        target: _Target,
+        upload_id: str,
+        part_number: int,
+        data: bytes,
+    ) -> str:
+        if part_number > _MAX_MULTIPART_PARTS:
+            raise FileStorageError("too_large")
+        query = (("partNumber", str(part_number)), ("uploadId", upload_id))
+        headers = self._request_headers(
+            "PUT", target, hashlib.sha256(data).hexdigest(), query=query
+        )
+        headers["Content-Length"] = str(len(data))
+        url = _url_with_query(target, query)
+        client = self._get_client()
+        try:
+            response = await client.put(url, headers=headers, content=data)
+        except _REQUEST_ERRORS as exc:
+            raise _classify_exception(exc) from None
+        if not 200 <= response.status_code < 300:
+            raise _error_for_status(response.status_code)
+        etag = response.headers.get("etag")
+        if not etag:
+            raise FileStorageError("unavailable", retryable=False)
+        return etag
+
+    async def _complete_multipart_upload(
+        self,
+        target: _Target,
+        upload_id: str,
+        parts: Sequence[tuple[int, str]],
+    ) -> None:
+        payload = _build_complete_body(parts)
+        query = (("uploadId", upload_id),)
+        headers = self._request_headers(
+            "POST", target, hashlib.sha256(payload).hexdigest(), query=query
+        )
+        headers["Content-Length"] = str(len(payload))
+        url = _url_with_query(target, query)
+        body = bytearray()
+        client = self._get_client()
+        try:
+            async with client.stream(
+                "POST", url, headers=headers, content=payload
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    raise _error_for_status(response.status_code)
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > _MAX_XML_RESPONSE_BYTES:
+                        raise FileStorageError("unavailable", retryable=False)
+        except FileStorageError:
+            raise
+        except _REQUEST_ERRORS as exc:
+            raise _classify_exception(exc) from None
+        _check_complete_response(bytes(body))
+
+    async def _abort_multipart_upload(self, target: _Target, upload_id: str) -> None:
+        query = (("uploadId", upload_id),)
+        url = _url_with_query(target, query)
+        for attempt in range(_ABORT_MAX_ATTEMPTS):
+            headers = self._request_headers(
+                "DELETE", target, _EMPTY_SHA256, query=query
+            )
+            client = self._get_client()
+            retryable = False
+            try:
+                response = await client.delete(url, headers=headers)
+            except _REQUEST_ERRORS:
+                retryable = True
+            else:
+                if response.status_code in _ABORT_SUCCESS_STATUSES:
+                    return
+                retryable = (
+                    response.status_code == 429 or 500 <= response.status_code <= 599
+                )
+                if not retryable:
+                    return
+            if attempt + 1 < _ABORT_MAX_ATTEMPTS:
+                await asyncio.sleep(_ABORT_BACKOFF_SECONDS * (2**attempt))
+
+    async def _abort_quietly(self, target: _Target, upload_id: str) -> None:
+        worker = asyncio.get_running_loop().create_task(
+            self._abort_multipart_upload(target, upload_id)
+        )
+        try:
+            while True:
+                try:
+                    await asyncio.shield(worker)
+                    break
+                except asyncio.CancelledError:
+                    if worker.done():
+                        break
+                except BaseException:  # noqa: BLE001 - abort must not mask the failure
+                    break
+        finally:
+            if not worker.done():
+                worker.cancel()
+                with suppress(BaseException):
+                    await worker
