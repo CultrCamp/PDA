@@ -2,6 +2,7 @@
 
 - **출처**: 2026-12-30 사용자 지시(`@to-spec`) — MCP HTTP 인증 입력을 전부 optional로 바꾸고 아코디언으로 접으며, 입력하지 않으면 서버가 자동으로 처리한다. 후속 확인으로 OAuth2 설정만 대상으로 하고 Client ID Metadata Documents(CIMD)도 지원한다.
 - **관련**: [FR-11](../srs/FR-11.md), [ADR-030](../adrs/ADR-030.md), [ADR-031](../adrs/ADR-031.md), [ADR-039](../adrs/ADR-039.md), [IA](../IA.md), [DATA_MODEL](../DATA_MODEL.md), [SECURITY](../SECURITY.md), [US-22](../user_story/US-22.md)
+- **후속**: OAuth2 Authorization Code 콜백의 인증 경계와 redirect URI 처리는 [MCP OAuth2 콜백 리디렉트 처리 스펙](mcp-oauth-callback-redirect-spec.md)과 [ADR-030](../adrs/ADR-030.md) 추가 승인에서 다룬다(2027-01-02 사용자 지시). 이 스펙의 자동 검색·CIMD·`iss` 검증 결정은 그대로다.
 - **상태**: 설계 문서. 구현·검증 완료를 뜻하지 않는다.
 
 ## Problem Statement
