@@ -43,6 +43,7 @@ from pda_api.logging_middleware import (
     RequestLoggingMiddleware,
     isolate_uvicorn_loggers,
 )
+from pda_api.mail_mcp import resolve_mail_mcp_executable
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import (
@@ -502,6 +503,14 @@ def create_server_app(
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
     models_path = web_models_dir or (ROOT / "apps/web/public/models")
     resolved_config_path = config_path or resolve_config_path()
+    install_config_path = resolved_config_path.expanduser().resolve()
+    bundled_command = resolve_bundled_command()
+    mail_mcp_command = resolve_mail_mcp_executable()
+    command_allowlist = frozenset(config.mcp_command_allowlist)
+    if bundled_command is not None:
+        command_allowlist = command_allowlist | {bundled_command}
+    if mail_mcp_command is not None:
+        command_allowlist = command_allowlist | {mail_mcp_command}
 
     auth_settings = AuthSettings(
         origin=config.origin,
@@ -686,11 +695,8 @@ def create_server_app(
             mail_accounts = MailAccountService(mail_store)
             app.state.mail = mail_store
             app.state.tools.mail_send = MailPolicyBridge(mail_accounts)
-            command_allowlist = frozenset(config.mcp_command_allowlist)
-            bundled_command = resolve_bundled_command()
-            if bundled_command is not None:
-                command_allowlist = command_allowlist | {bundled_command}
             app.state.bundled_mcp_command = bundled_command
+            app.state.mail_mcp_command = mail_mcp_command
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
             mcp_cwd_allowlist = frozenset(config.mcp_cwd_allowlist)
 
@@ -1266,6 +1272,7 @@ def create_server_app(
                 app.state.mail = None
                 app.state.mcp_manager = None
                 app.state.bundled_mcp_command = None
+                app.state.mail_mcp_command = None
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notification_channel_store = None
@@ -1304,6 +1311,10 @@ def create_server_app(
             )
 
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
+    app.state.install_config_path = install_config_path
+    app.state.bundled_mcp_command = bundled_command
+    app.state.mail_mcp_command = mail_mcp_command
+    app.state.mcp_command_allowlist = command_allowlist
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
     # Keep request logging inside the existing request_context middleware so the
