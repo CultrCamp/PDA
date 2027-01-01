@@ -1,4 +1,4 @@
-"""Tests for server listen address selection and the explicit --host option."""
+"""Tests for server listen address selection and the explicit --host/--port options."""
 
 from __future__ import annotations
 
@@ -18,13 +18,21 @@ from pda_persistence.install_config import InstallConfig, InstallConfigError
         ("https://localhost:9444", ("127.0.0.1", 9444)),
         ("https://127.0.0.1:9444", ("127.0.0.1", 9444)),
         ("https://pda.example.test:9444", ("0.0.0.0", 9444)),
-        ("https://pda.example.test", ("0.0.0.0", 443)),
+        ("https://pda.example.test", ("0.0.0.0", 9444)),
+        ("https://pda.example.test:8443", ("0.0.0.0", 9444)),
     ],
 )
 def test_listen_address_derives_bind_host_from_origin(
     origin: str, expected: tuple[str, int]
 ) -> None:
     assert server_module._listen_address(origin) == expected
+
+
+def test_listen_address_uses_explicit_port() -> None:
+    address = server_module._listen_address(
+        "https://pda.example.test:8443", None, 10444
+    )
+    assert address == ("0.0.0.0", 10444)
 
 
 def test_listen_address_prefers_explicit_bind_host() -> None:
@@ -90,33 +98,91 @@ def test_main_uses_explicit_host_for_configured_server(
     assert run_calls[0]["port"] == 9444
 
 
-def test_main_uses_explicit_host_for_bootstrap_setup(
+def test_main_uses_explicit_port_for_configured_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install_config("https://localhost:9444")
+    _patch_main_dependencies(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        server_module, "load_install_config_for_boot", lambda _path: install
+    )
+    monkeypatch.setattr(
+        server_module, "create_server_app", lambda *args, **kwargs: object()
+    )
+    run_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        server_module.uvicorn,
+        "run",
+        lambda *args, **kwargs: run_calls.append(kwargs),
+    )
+
+    server_module.main(["--config", str(tmp_path / "config.yaml"), "--port=10444"])
+
+    assert len(run_calls) == 1
+    assert run_calls[0]["port"] == 10444
+
+
+def test_main_defaults_port_to_9444_ignoring_origin_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install_config("https://pda.example.test:8443")
+    _patch_main_dependencies(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        server_module, "load_install_config_for_boot", lambda _path: install
+    )
+    monkeypatch.setattr(
+        server_module, "create_server_app", lambda *args, **kwargs: object()
+    )
+    run_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        server_module.uvicorn,
+        "run",
+        lambda *args, **kwargs: run_calls.append(kwargs),
+    )
+
+    server_module.main(["--config", str(tmp_path / "config.yaml")])
+
+    assert len(run_calls) == 1
+    assert run_calls[0]["port"] == 9444
+
+
+def test_main_uses_explicit_host_and_port_for_bootstrap_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_main_dependencies(tmp_path, monkeypatch)
+
     def missing_config(_path: Path) -> InstallConfig:
         raise InstallConfigError("config_missing", "missing")
 
     monkeypatch.setattr(server_module, "load_install_config_for_boot", missing_config)
-    bind_hosts: list[str | None] = []
+    calls: list[tuple[str | None, int | None]] = []
 
     def fake_bootstrap(
         yaml_path: Path,
         key_path: Path,
         cert_path: Path,
         bind_host: str | None = None,
+        port: int | None = None,
     ) -> bool:
-        bind_hosts.append(bind_host)
+        calls.append((bind_host, port))
         return False
 
     monkeypatch.setattr(server_module, "_run_bootstrap_setup", fake_bootstrap)
 
-    server_module.main(["--config", str(tmp_path / "config.yaml"), "--host", "0.0.0.0"])
+    server_module.main(
+        [
+            "--config",
+            str(tmp_path / "config.yaml"),
+            "--host",
+            "0.0.0.0",
+            "--port=10444",
+        ]
+    )
 
-    assert bind_hosts == ["0.0.0.0"]
+    assert calls == [("0.0.0.0", 10444)]
 
 
-def test_run_bootstrap_setup_uses_explicit_host(
+def test_run_bootstrap_setup_uses_explicit_host_and_port(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -138,8 +204,9 @@ def test_run_bootstrap_setup_uses_explicit_host(
         tmp_path / "key.pem",
         tmp_path / "cert.pem",
         "0.0.0.0",
+        10444,
     )
 
     assert saved is False
     assert captured["config"].host == "0.0.0.0"
-    assert captured["config"].port == 9444
+    assert captured["config"].port == 10444
