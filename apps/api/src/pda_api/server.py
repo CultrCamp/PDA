@@ -60,6 +60,11 @@ from pda_api.source_tools import source_runtime
 from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_emotion import EmotionEngine
+from pda_file_storage import (
+    FileStorageConfig,
+    build_file_storage_provider,
+    default_file_storage_config,
+)
 from pda_logging import (
     ContentCaptureConfig,
     ContentCapturePolicy,
@@ -496,6 +501,7 @@ def create_server_app(
     web_models_dir: Path | None = None,
     config_path: Path | None = None,
     boot_providers: tuple[InstallProviderConfig, ...] | None = None,
+    boot_file_storage: FileStorageConfig | None = None,
 ) -> FastAPI:
     migrations_path = migrations_dir or (ROOT / "migrations")
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
@@ -1290,6 +1296,11 @@ def create_server_app(
                     with suppress(Exception):
                         content_sink.close(timeout=2.0)
         finally:
+            file_storage = getattr(app.state, "file_storage", None)
+            if file_storage is not None:
+                with suppress(Exception):
+                    await file_storage.aclose()
+            app.state.file_storage = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
@@ -1305,6 +1316,9 @@ def create_server_app(
     app = create_app(origin=config.origin, lifespan=lifespan, models_path=models_path)
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
+    app.state.file_storage = build_file_storage_provider(
+        boot_file_storage or default_file_storage_config()
+    )
     # Keep request logging inside the existing request_context middleware so the
     # structured log trace_id matches the X-Trace-Id response/error contract.
     app.user_middleware.append(Middleware(RequestLoggingMiddleware))
@@ -1479,6 +1493,7 @@ def create_server_app_from_config() -> FastAPI:
         install.server,
         config_path=yaml_path,
         boot_providers=install.providers,
+        boot_file_storage=install.file_storage,
     )
 
 
@@ -1582,6 +1597,7 @@ def main(argv: list[str] | None = None) -> None:
                     str(ROOT / "packages/agent-runtime/src"),
                     str(ROOT / "packages/attachments/src"),
                     str(ROOT / "packages/emotion/src"),
+                    str(ROOT / "packages/file-storage/src"),
                     str(ROOT / "packages/memory/src"),
                     str(ROOT / "packages/notifications/src"),
                     str(ROOT / "packages/persistence/src"),
@@ -1596,6 +1612,7 @@ def main(argv: list[str] | None = None) -> None:
             config,
             config_path=yaml_path,
             boot_providers=install.providers,
+            boot_file_storage=install.file_storage,
         )
         uvicorn.run(
             app,

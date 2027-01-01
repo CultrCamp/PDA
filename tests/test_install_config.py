@@ -14,6 +14,7 @@ import yaml
 from pydantic import ValidationError
 
 import pda_persistence.install_config as install_config_module
+from pda_file_storage import DEFAULT_ROOT_DIR, SystemFileIOConfig
 from pda_persistence.env_config import (
     ServerEnvConfig,
     ServerLoggingConfig,
@@ -126,8 +127,12 @@ def test_install_config_round_trips_and_excludes_unrelated_data(tmp_path: Path) 
     loaded = load_install_config(path)
     assert loaded == config
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert set(raw) == {"schema_version", "server", "providers"}
+    assert set(raw) == {"schema_version", "server", "providers", "file_storage"}
     assert raw["schema_version"] == 1
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": DEFAULT_ROOT_DIR,
+    }
     assert raw["server"]["postgres_host"] == "db.example.test"
     assert raw["server"]["postgres_port"] == 5432
     assert raw["server"]["postgres_database"] == "pda"
@@ -1310,3 +1315,132 @@ def test_load_install_config_for_boot_legacy_log_file_populates_resolved_logging
     assert resolved.max_bytes == 4096
     assert resolved.backup_count == 3
     assert resolved.chat_logging is True
+
+
+def test_install_config_defaults_file_storage_when_missing(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        yaml.safe_dump(_raw_install_data(), sort_keys=False), encoding="utf-8"
+    )
+
+    loaded = load_install_config(path)
+
+    assert loaded.schema_version == 1
+    assert loaded.file_storage == SystemFileIOConfig()
+    assert loaded.file_storage.adapter_type == "system_file_io"
+    assert loaded.file_storage.root_dir == DEFAULT_ROOT_DIR
+
+
+def test_install_config_round_trips_file_storage(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    root = tmp_path / "files"
+    config = InstallConfig(
+        schema_version=1,
+        server=_server(),
+        providers=(),
+        file_storage=SystemFileIOConfig(root_dir=str(root)),
+    )
+
+    write_install_config(path, config)
+
+    loaded = load_install_config(path)
+    assert loaded == config
+    assert loaded.file_storage.root_dir == str(root)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": str(root),
+    }
+
+
+def test_normalized_install_yaml_preserves_file_storage() -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {
+        "adapter_type": "system_file_io",
+        "root_dir": "  ./data/files  ",
+    }
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    assert rendered_raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": "./data/files",
+    }
+
+    loaded = parse_normalized_install_yaml(rendered)
+    assert loaded.file_storage.root_dir == "./data/files"
+
+
+def test_boot_loader_backfill_records_default_file_storage(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(path, log_max_bytes=4096)
+
+    loaded = load_install_config_for_boot(path)
+
+    assert loaded.file_storage == SystemFileIOConfig()
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": DEFAULT_ROOT_DIR,
+    }
+
+
+@pytest.mark.parametrize(
+    "file_storage",
+    [
+        {"adapter_type": "s3_compatible"},
+        {"adapter_type": "unknown"},
+        {"adapter_type": "system_file_io", "endpoint": "https://s3.test"},
+        {"adapter_type": "system_file_io", "root_dir": ""},
+        {"adapter_type": "system_file_io", "root_dir": "   "},
+        {"adapter_type": "system_file_io", "root_dir": "a" * 4097},
+        {"root_dir": "files", "unknown_key": True},
+        [],
+    ],
+)
+def test_install_config_rejects_invalid_file_storage(file_storage: object) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = file_storage
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert any(item["field"].startswith("file_storage") for item in error.value.fields)
+
+
+def test_install_config_file_storage_error_never_echoes_input() -> None:
+    secret = "sk-file-storage-secret-value"
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {"adapter_type": secret}
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert secret not in str(error.value)
+    assert secret not in str(error.value.fields)
+    assert "file_storage" in {item["field"] for item in error.value.fields}
+
+
+@pytest.mark.parametrize("root_dir", ["files\x00dir", "files\ndir", "files\x7fdir"])
+def test_install_config_rejects_control_characters_in_file_storage_root_dir(
+    root_dir: str,
+) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {
+        "adapter_type": "system_file_io",
+        "root_dir": root_dir,
+    }
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert [item["field"] for item in error.value.fields] == [
+        "file_storage.system_file_io.root_dir"
+    ]
+    assert all(root_dir not in item["message"] for item in error.value.fields)
+
+    with pytest.raises(ValidationError):
+        SystemFileIOConfig(root_dir=root_dir)

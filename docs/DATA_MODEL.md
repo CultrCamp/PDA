@@ -147,6 +147,8 @@ persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 
 | incident_target | incident_id,target_id, relation, unique pair |
 | incident_event | incident_id, observed_at, kind, evidence_ref, confirmed_or_inferred, detail_redacted |
 raw metric 장기 원본은 기존 Prometheus 우선. unknown은 fail과 구별. 새 incident fingerprint/transition은 dedup. ACK와 resolved는 독립 이벤트(ACK 후 장애 계속 가능).
+
+첨부 등 사용자·모델 파일의 원문 Blob은 서버 전역에 하나 활성화되는 `FileStorageProvider` 경계로 저장한다. 프로바이더는 불투명한 바이트만 저장하고 파일 이름·MIME·소유자·암호화 키·AAD 바인딩·TTL·보존·삭제 상태는 소비 도메인(첨부는 DB)이 소유한다([ADR-041](adrs/ADR-041.md), [FR-17](srs/FR-17.md)). 이는 목표 저장 경계이며, 첨부 저장을 `FileStorageProvider`로 옮기는 배선은 후속 이슈 #423에서 수행한다.
 ### 2.5 도구·작업
 | 테이블 | 필드 |
 |---|---|

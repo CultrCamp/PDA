@@ -128,7 +128,7 @@ docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m
 
 ### `config.yaml` 구조
 
-최상위 키는 `schema_version`(`1`), `server`, `providers`이며 알 수 없는 최상위 키는 거부됩니다. 선택적 `server.notifications` 블록(알림 채널 시드, 라우팅, 네트워크 정책)은 `server`에 속하며 서버가 YAML을 읽고 다시 저장할 때 보존됩니다. 아래 예시는 합성 자리표시자만 사용합니다. 배포 값으로 바꾸고 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
+최상위 키는 `schema_version`(`1`), `server`, `providers`, 선택적 `file_storage`이며 알 수 없는 최상위 키는 거부됩니다. 선택적 `server.notifications` 블록(알림 채널 시드, 라우팅, 네트워크 정책)은 `server`에 속하며 서버가 YAML을 읽고 다시 저장할 때 보존됩니다. 아래 예시는 합성 자리표시자만 사용합니다. 배포 값으로 바꾸고 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
 
 ```yaml
 schema_version: 1
@@ -153,6 +153,9 @@ server:
     chat_logging: false
     content_file: ./deploy/logs/content.log
 providers: []
+file_storage:
+  adapter_type: system_file_io
+  root_dir: ./deploy/.smoke-secrets/files
 ```
 
 `server` 필드(기본값 기준, `postgres_host`·`postgres_database`·`postgres_username` 필수):
@@ -271,6 +274,13 @@ MCP 클라이언트와 서버는 MCP 2026-07-28 표준을 사용하고, 레거�
 운영 절차와 롤백은 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), 로깅 프라이버시·마스킹 계약은 [docs/SECURITY.md](docs/SECURITY.md), 로깅 아키텍처 결정과 검증 기록은 [docs/adrs/ADR-046.md](docs/adrs/ADR-046.md)를 참고합니다.
 
 선택적 `providers` 목록은 Provider 소스(`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`)를 담습니다. 서버는 시작 시 등록된 소유자에 대해 이 항목을 생성·갱신합니다.
+
+선택적 `file_storage` 섹션은 서버 전체에 하나만 두는 영속 파일 저장소(`FileStorageProvider`)를 정합니다. 선택한 `adapter_type`의 필드만 허용합니다. `file_storage`가 없는 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. 현재는 `system_file_io`만 지원합니다. `s3_compatible`은 후속 이슈 #421에서 추가될 예정이며, 지금 설정하면 `invalid_config`(종료 코드 2)로 검증에 실패합니다.
+
+| 필드 | 기본값 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `adapter_type` | `system_file_io` | 아니오 | 현재 스키마에서 허용하는 값은 `system_file_io`뿐입니다 |
+| `root_dir` | `./deploy/.smoke-secrets/files` | 아니오 | `system_file_io` 루트 디렉터리. 상대 경로는 서버 작업 디렉터리 기준으로 해석됩니다 |
 
 키 링, VAPID, 프로바이더 키 파일은 첫 시작 시 `0600` 권한으로 생성되며 git에서 제외됩니다. 실제 자격 증명과 개인 데이터는 커밋하지 않습니다.
 

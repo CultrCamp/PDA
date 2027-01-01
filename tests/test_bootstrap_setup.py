@@ -530,7 +530,7 @@ def test_bootstrap_complete_writes_install_yaml_without_secrets(
         assert install.server.redis_db == 0
         assert install.providers == ()
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert set(raw) == {"schema_version", "server", "providers"}
+        assert set(raw) == {"schema_version", "server", "providers", "file_storage"}
         assert raw["server"]["postgres_host"] == "127.0.0.1"
         assert raw["server"]["postgres_database"] == "postgres"
         assert raw["server"]["postgres_username"] == "postgres"

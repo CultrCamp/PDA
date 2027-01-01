@@ -423,7 +423,7 @@ def test_complete_requires_tested_enabled_provider_and_writes_yaml_without_secre
         assert config.providers[0].api_key == SECRET
         assert config.providers[0].capability_models == {"llm": "compat-model"}
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert set(raw) == {"schema_version", "server", "providers"}
+        assert set(raw) == {"schema_version", "server", "providers", "file_storage"}
         for forbidden in ("characters", "voice", "memory", "experience", "personal"):
             assert forbidden not in raw
 

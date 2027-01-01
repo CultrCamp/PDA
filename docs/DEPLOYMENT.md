@@ -51,7 +51,7 @@ Config schema version, validation, secret refs. Import redacts/excludes secrets 
 
 ### 설치용 YAML 기동 (ADR-026, #120/#121/#122)
 
-초기 설정 마법사가 생성하는 설치용 YAML(`deploy/config.yaml`, 저장소에서는 `.gitignore` 대상)은 `schema_version: 1`과 `server`, `providers` 항목을 담는다. 서버 연결 비밀번호와 Provider API 키가 평문으로 들어가므로 서버 배포 볼륨에 `0600` 권한으로 보관하고 Git·로그·브라우저에 노출하지 않는다. 마법사는 `.env`를 읽거나 쓰지 않으며 캐릭터·음성 설정, 기억·경험·개인 데이터를 포함하지 않는다.
+초기 설정 마법사가 생성하는 설치용 YAML(`deploy/config.yaml`, 저장소에서는 `.gitignore` 대상)은 `schema_version: 1`과 `server`, `providers`, 선택적 `file_storage` 항목을 담는다. 서버 연결 비밀번호와 Provider API 키가 평문으로 들어가므로 서버 배포 볼륨에 `0600` 권한으로 보관하고 Git·로그·브라우저에 노출하지 않는다. 마법사는 `.env`를 읽거나 쓰지 않으며 캐릭터·음성 설정, 기억·경험·개인 데이터를 포함하지 않는다.
 
 서버와 워커를 포함한 모든 서비스는 이 YAML만 설정 출처로 사용한다. `.env` 파일과 `PDA_CONFIG_FILE` 외의 환경변수는 읽지 않으며 값을 남기거나 바꿔도 서비스 설정에 영향을 주지 않는다. 환경변수 예외는 설정 파일 위치를 지정하는 `PDA_CONFIG_FILE` 하나뿐이다.
 
@@ -88,7 +88,12 @@ server:
   #   content_file: ./deploy/logs/content.log
   # allow_private_network: false  # Decision Provider 등 서버 발 요청용 (MCP HTTP는 이 설정과 무관)
 providers: []
+file_storage:
+  adapter_type: system_file_io
+  root_dir: ./deploy/.smoke-secrets/files
 ```
+
+**파일 저장소(`file_storage`):** 선택적 최상위 `file_storage` 섹션은 서버 전체에 하나만 활성화하는 영속 Blob 저장소 `FileStorageProvider`를 정합니다. 기본값은 `adapter_type: system_file_io`, `root_dir: ./deploy/.smoke-secrets/files`입니다. `file_storage`가 없는 기존 YAML은 `system_file_io`와 기본 루트로 동작하며 `schema_version`은 1을 유지하고, 다음 YAML 저장 시 기본값을 명시적으로 기록합니다. `root_dir`은 서버 작업 디렉터리 기준 상대 경로 또는 절대 경로이며, 루트가 없으면 만들고 쓸 수 없으면 `root_unwritable`로 실패합니다. POSIX에서는 서버가 새로 만드는 디렉터리를 `0700`, 파일을 `0600`으로 제한하고 기존 부모 디렉터리의 권한은 바꾸지 않으며, Windows에서는 POSIX 권한 비트를 적용하지 않고 상속된 NTFS ACL을 따릅니다. 현재 스키마가 허용하는 `adapter_type`은 `system_file_io`뿐이며, S3 호환(`adapter_type: s3_compatible`)은 후속 이슈 #421에서 추가될 예정입니다(계획과 전체 필드는 [ADR-041](adrs/ADR-041.md)과 [스펙](specs/file-storage-provider-spec.md) 참고). `root_dir`은 영속 볼륨에 마운트해 재기동·재배포 후에도 남도록 하고, 다른 서버 데이터와 함께 백업·복원 대상에 포함합니다.
 
 **번들 일정 MCP 저장 경로:** 선택적 `server.mcp_schedule_data_dir`는 번들 일정 MCP의 로컬 저장 디렉터리입니다. 기본값은 `./deploy/.smoke-secrets/schedule`이며, 서버 작업 디렉터리 기준 상대 경로는 번들 시딩 시 절대 경로로 해석되어 일정 MCP의 `--data-dir` 인수로 전달됩니다. 일정·할 일(VTODO)·리마인더는 리소스별 `<resource>.json` 파일(`version: 1`)에 저장되고, 현재 번들 시딩은 `default` 리소스를 사용합니다. 이 디렉터리는 서버 프로세스가 쓸 수 있는 영속 볼륨이어야 합니다. 읽기 전용 루트 파일시스템이나 Compose 프로필에서는 쓰기 가능한 볼륨(예: `/state/schedule`)을 마운트하고 경로를 설정합니다. 파일에는 개인 일정 내용이 애플리케이션 암호화 없이 저장되므로 디렉터리 권한을 제한하고 백업·복원 대상에 포함합니다. 값을 바꾸면 다음 기동 또는 초기 설정 완료 시 번들 일정 통합의 인수가 갱신되며 기존 활성·위젯 토글은 유지됩니다. 필드가 없는 기존 YAML은 기본값을 사용합니다.
 

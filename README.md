@@ -130,7 +130,7 @@ When `config.yaml` is missing, the server starts in first-boot bootstrap setup m
 
 ### `config.yaml` structure
 
-Top-level keys are `schema_version` (`1`), `server`, and `providers`; unknown top-level keys are rejected. The optional `server.notifications` block (notification channel seeds, routing, and network policy) is part of `server` and is preserved when the server reads and rewrites the YAML. The example below uses synthetic placeholders only; replace them with your deployment values and never commit real credentials or personal data.
+Top-level keys are `schema_version` (`1`), `server`, `providers`, and the optional `file_storage`; unknown top-level keys are rejected. The optional `server.notifications` block (notification channel seeds, routing, and network policy) is part of `server` and is preserved when the server reads and rewrites the YAML. The example below uses synthetic placeholders only; replace them with your deployment values and never commit real credentials or personal data.
 
 ```yaml
 schema_version: 1
@@ -155,6 +155,9 @@ server:
     chat_logging: false
     content_file: ./deploy/logs/content.log
 providers: []
+file_storage:
+  adapter_type: system_file_io
+  root_dir: ./deploy/.smoke-secrets/files
 ```
 
 `server` fields (defaults shown; `postgres_host`, `postgres_database`, and `postgres_username` are required):
@@ -225,6 +228,13 @@ MCP HTTP endpoints and OAuth2 token URLs must use HTTPS and pass SSRF destinatio
 MCP clients and servers speak MCP 2026-07-28 and fall back automatically to the legacy `initialize` handshake for older servers. The client sends per-request `_meta` and Streamable HTTP headers, accepts JSON or SSE responses, and uses newline-delimited JSON-RPC over a persistent STDIO process. No install YAML or database migration is required (ADR-044).
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
+
+The optional `file_storage` section selects the single server-wide persistent file store (`FileStorageProvider`). Only the fields of the selected `adapter_type` are accepted. A YAML without `file_storage` runs with `system_file_io` and the default root; `schema_version` stays `1`, and the next YAML save records the defaults explicitly. Only `system_file_io` is currently supported: `s3_compatible` will be added in follow-up issue #421, and setting it now fails validation with `invalid_config` (exit code 2).
+
+| Field | Default | Required | Description |
+| --- | --- | --- | --- |
+| `adapter_type` | `system_file_io` | No | Only `system_file_io` is accepted by the current schema |
+| `root_dir` | `./deploy/.smoke-secrets/files` | No | `system_file_io` root directory; relative paths resolve from the server working directory |
 
 ### `server.logging` settings
 
