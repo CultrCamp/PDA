@@ -357,6 +357,48 @@ _SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
         "omitted",
     }
 )
+# Mail MCP and productivity mail tools return structured account/message fields
+# that the generic safe-field allowlist would otherwise strip. Sensitive keys
+# are still removed by ``strip_sensitive_keys`` after allowlist redaction.
+_MAIL_SAFE_RESULT_FIELDS: frozenset[str] = _SERVER_SAFE_RESULT_FIELDS | frozenset(
+    {
+        "accounts",
+        "account_id",
+        "id",
+        "label",
+        "mode",
+        "enabled",
+        "access",
+        "read",
+        "write",
+        "folder",
+        "messages",
+        "message",
+        "uid",
+        "uids",
+        "subject",
+        "sender",
+        "to",
+        "cc",
+        "date",
+        "snippet",
+        "body_text",
+        "attachments",
+        "filename",
+        "content_type",
+        "size",
+        "truncated",
+        "omitted",
+        "untrusted_data",
+        "marked_read",
+        "message_id",
+        "recipients",
+        "source",
+        "resource",
+        "data",
+        "text",
+    }
+)
 
 
 def server_tool_class(definition: ToolDefinition) -> str | None:
@@ -383,6 +425,8 @@ def server_result_allowlist(
         return WIDGET_RESULT_FIELDS
     if definition.effect is Effect.USER_MCP:
         return None
+    if definition.effect in {Effect.EMAIL_READ, Effect.EMAIL_WRITE}:
+        return _MAIL_SAFE_RESULT_FIELDS
     return _SERVER_SAFE_RESULT_FIELDS
 
 
