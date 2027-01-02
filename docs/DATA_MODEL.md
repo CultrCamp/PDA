@@ -1,5 +1,5 @@
 # Data Model and Event Contracts
-v1.3 / 2026-12-26 KST | 설계 명세(실제 DDL은 구현 시 작성)
+v1.4 / 2027-01-03 KST | 설계 명세(실제 DDL은 구현 시 작성)
 시간은 UTC timestamptz로 저장하고, 서버 전역 IANA 타임존 설정(초기 기본값은 브라우저 시스템 타임존)으로 달력 날짜·자정 경계·현지 시각을 계산·표시한다([ADR-033](adrs/ADR-033.md)). ID는 UUID, immutable event id, version은 낙관적 잠금용 정수. 민감 텍스트/secret은 SECURITY.md에 따라 암호화. JSONB는 schema version과 validation 포함; 무분별한 blob 저장 금지.
 
 영속 계층은 [ADR-023](adrs/ADR-023.md)에 따라 SQLAlchemy 2.x asyncio ORM/Core(`postgresql+asyncpg`)로 구현한다. 테이블·제약·인덱스·뷰는 SQLAlchemy 메타데이터의 단일 모델로 정의하고, 스키마 이력과 DDL은 비동기 Alembic 마이그레이션으로 관리한다. 애플리케이션 코드의 raw SQL(prepared statement 포함)은 금지하며, 불가피한 경우에만 사용자 승인과 ADR 기록을 통해 예외로 둔다. SQLite 기반 비상·슬롯 저장소는 별도의 SQLAlchemy 비동기 인스턴스(`sqlite+aiosqlite`)와 별도 마이그레이션을 사용한다.
@@ -112,6 +112,8 @@ Owner는 하나이고 여러 캐릭터 묶음을 저장·생성·전환한다. �
 임시 모드는 session-local 표현만 허용, emotion_event/relationship 갱신 금지. 평시에는 core version과 mutable trait change history 별도. 변경 제안은 엔진 검증 후 커밋하며 과거 version 복원 지원.
 
 persona/avatar_binding/speech_configuration은 캐릭터별 논리적 정의를 하나씩 소유하며, 그 변경 이력은 별도 immutable version 레코드로 관리한다. 각 묶음 버전의 소유 캐릭터 일치와 FK 무결성을 검증한다. 음성 구성은 Provider source/secret 값의 복제가 아니라 등록된 source 참조를 사용한다. 같은 엔진·소스는 다른 캐릭터 구성에서도 참조 가능하되 실제 voice/style/mapping·대체는 캐릭터 구성에 결합한다. 세부 정규화/DDL은 구현 시 확정한다.
+
+캐릭터 카드 채우기가 생성하는 `voice_style_description`은 구현 저장 테이블 `character_bundle`의 nullable 텍스트 컬럼에 저장한다. NULL 또는 앞뒤 공백이 제거된 1~2000자 길이를 보장하는 CHECK를 두며, API 입력은 앞뒤 공백을 제거한 뒤 1~2000자를 요구해 빈 문자열·공백만 있는 값은 검증 오류로 거부하고 값을 비우려면 명시적 `null`을 보낸다. TTS Provider 바인딩(`provider_id`·`voice`·`style`)과 독립이므로 Provider나 음성 바인딩이 없어도 저장·조회할 수 있고 Provider를 바꿔도 유지된다. `voice_profile.voice_identity_description`과는 소유와 목적이 다른 필드다. 기존 행은 NULL로 남아 하위 호환하며 일괄 백필하지 않는다. Alembic `0050_character_voice_style_description`이 컬럼과 CHECK를 추가하고 downgrade에서 제거한다([ADR-052](adrs/ADR-052.md)).
 
 감정 엔진만 캐릭터별 감정·기분·관계 상태를 검증/적용한다. Director는 읽기 전용 상태와 허용 범위로 연출을 생성한다. 핵심 성격은 사용자만 편집·버전 변경하고 자동 성장은 세부 성향에 제한한다. 모델 파일 업데이트는 같은 character ID/기억을 유지한다. 복제는 새 ID로 설정을 복사하며 감정·관계·대화·일화·자기 기억 등 경험 레코드는 복사하지 않는다.
 
