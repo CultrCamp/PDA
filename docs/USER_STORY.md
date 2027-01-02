@@ -36,6 +36,7 @@
 | [US-30](user_story/US-30.md) | 사용자 등록 MCP 도구 허용과 Permission filter | [사용자 등록 MCP 도구 허용과 Permission filter 스펙](specs/mcp-permission-filter-spec.md) · 2027-01-01 사용자 지시 | [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [NFR-05](srs/NFR.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-042](adrs/ADR-042.md), [ADR-045](adrs/ADR-045.md), [ADR-050](adrs/ADR-050.md) |
 | [US-31](user_story/US-31.md) | MCP 스키마 소비와 사용자 MCP 결과 전달 | [MCP 스키마 소비와 사용자 MCP 결과 전달 스펙](specs/mcp-schema-consume-result-delivery-spec.md) · 2027-01-01·2027-01-02 사용자 지시 | [FR-06](srs/FR-06.md), [FR-11](srs/FR-11.md), [FR-16](srs/FR-16.md), [NFR-05](srs/NFR.md), [NFR-10](srs/NFR.md), [ADR-006](adrs/ADR-006.md), [ADR-017](adrs/ADR-017.md), [ADR-042](adrs/ADR-042.md), [ADR-046](adrs/ADR-046.md), [ADR-050](adrs/ADR-050.md) |
 | [US-32](user_story/US-32.md) | WidgetRail 위젯 수동 닫기 | [WidgetRail 위젯 수동 닫기 스펙](specs/widget-rail-manual-close-spec.md) · 2027-01-02 사용자 지시 | [FR-13](srs/FR-13.md), [FR-06](srs/FR-06.md), [ADR-019](adrs/ADR-019.md), [ADR-038](adrs/ADR-038.md), [ADR-051](adrs/ADR-051.md) |
+| [US-33](user_story/US-33.md) | Markdown 기반 음성 응답 생성 구조 개선 | [Markdown 기반 음성 응답 생성 구조 개선 스펙](specs/voice-response-rendering-spec.md) · 2027-01-02 사용자 지시 | [FR-06](srs/FR-06.md), [FR-13](srs/FR-13.md), [FR-14](srs/FR-14.md), [FR-23](srs/FR-23.md), [NFR-02/03/11](srs/NFR.md), [ADR-013](adrs/ADR-013.md), [ADR-014](adrs/ADR-014.md), [ADR-015](adrs/ADR-015.md), [ADR-019](adrs/ADR-019.md), [ADR-034](adrs/ADR-034.md), [ADR-046](adrs/ADR-046.md) |
 
 ## 번호와 추적
 
