@@ -256,7 +256,7 @@ export function OperationsSettings() {
         if (signal.aborted) return;
         setIntegrity(null);
         setIntegrityFailure(
-          classifyOperationsFailure(failure, "감사 무결성을 불러올 수 없습니다."),
+          classifyOperationsFailure(failure, t("operations.error.loadIntegrity")),
         );
         setIntegrityLoading(false);
       },
@@ -542,31 +542,31 @@ export function OperationsSettings() {
 
         <section className="ui-card settings-card operations-integrity-card">
           <div className="settings-card-head">
-            <h2>감사 무결성</h2>
+            <h2>{t("operations.integrity.title")}</h2>
             {integrity && !integrity.unavailable && (
               <Badge tone={auditIntegrityTone(integrity.append_only)}>
                 {integrity.append_only === true
-                  ? "append-only 유지"
+                  ? t("operations.integrity.appendOnlyOk")
                   : integrity.append_only === false
-                    ? "권한 회귀"
-                    : "점검 불가"}
+                    ? t("operations.integrity.appendOnlyBroken")
+                    : t("operations.integrity.appendOnlyUnknown")}
               </Badge>
             )}
           </div>
           {integrityFailure && <OperationsFailureNotice failure={integrityFailure} />}
           {integrityLoading && integrity === null && !integrityFailure && (
             <p role="status" data-state="loading">
-              감사 무결성 불러오는 중
+              {t("operations.integrity.loading")}
             </p>
           )}
           {integrity?.unavailable && (
             <p role="status" className="operations-unavailable" data-state="unavailable">
-              감사 무결성 정보를 사용할 수 없습니다.
+              {t("operations.integrity.unavailable")}
             </p>
           )}
           {integrity && !integrity.unavailable && integrity.tables.length === 0 && (
             <p role="status" data-state="empty">
-              감사 테이블 정보가 없습니다.
+              {t("operations.integrity.empty")}
             </p>
           )}
           {integrity && !integrity.unavailable && integrity.tables.length > 0 && (
@@ -579,13 +579,19 @@ export function OperationsSettings() {
                       <Badge tone="info">{operationsAuditDomainLabel(table.domain)}</Badge>
                       <code>{table.table}</code>
                       <Badge tone={auditIntegrityTone(table.append_only)}>
-                        {table.append_only ? "append-only" : "쓰기 허용"}
+                        {table.append_only
+                          ? "append-only"
+                          : t("operations.integrity.writesAllowed")}
                       </Badge>
-                      <span className="operations-meta">행 {table.rows}</span>
+                      <span className="operations-meta">
+                        {t("operations.integrity.rows", { rows: table.rows })}
+                      </span>
                     </div>
                     {!table.append_only && privileges.length > 0 && (
                       <p className="operations-meta">
-                        허용 권한: {privileges.join(" · ")}
+                        {t("operations.integrity.grantedPrivileges", {
+                          privileges: privileges.join(" · "),
+                        })}
                       </p>
                     )}
                   </li>
