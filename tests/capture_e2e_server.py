@@ -356,6 +356,8 @@ def _write_config(
     redis_port: int,
     step_max_bytes: int | None = None,
     total_max_bytes: int | None = None,
+    mcp_command_allowlist: tuple[str, ...] = (),
+    mcp_cwd_allowlist: tuple[str, ...] = (),
 ) -> Path:
     from pda_persistence.env_config import ServerEnvConfig
     from pda_persistence.install_config import InstallConfig, write_install_config
@@ -382,6 +384,10 @@ def _write_config(
         values["context_capture_step_max_bytes"] = step_max_bytes
     if total_max_bytes is not None:
         values["context_capture_total_max_bytes"] = total_max_bytes
+    if mcp_command_allowlist:
+        values["mcp_command_allowlist"] = mcp_command_allowlist
+    if mcp_cwd_allowlist:
+        values["mcp_cwd_allowlist"] = mcp_cwd_allowlist
     config = ServerEnvConfig.model_validate(values)
     path = directory / "config.yaml"
     write_install_config(path, InstallConfig(server=config))
@@ -394,6 +400,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--step-max-bytes", type=int, default=None)
     parser.add_argument("--total-max-bytes", type=int, default=None)
+    parser.add_argument(
+        "--mcp-fixture",
+        action="store_true",
+        help="Allow the synthetic long-tool MCP fixture executable and workdir.",
+    )
     return parser.parse_args(argv)
 
 
@@ -472,11 +483,19 @@ def main() -> int:
             redis_port=redis_port,
             step_max_bytes=step_max_bytes,
             total_max_bytes=total_max_bytes,
+            mcp_command_allowlist=(sys.executable,) if args.mcp_fixture else (),
+            mcp_cwd_allowlist=(str(workdir),) if args.mcp_fixture else (),
         )
         _print(f"capture_e2e_origin={origin}")
         _print(f"capture_e2e_provider=http://{HOST}:{provider_port}/v1")
         _print(f"capture_e2e_control=http://{HOST}:{control_port}")
         _print(f"capture_e2e_workdir={workdir}")
+        if args.mcp_fixture:
+            _print(f"capture_e2e_mcp_fixture_command={sys.executable}")
+            _print(
+                "capture_e2e_mcp_fixture_script="
+                f"{ROOT / 'tests' / 'fixtures' / 'mcp_long_tools_server.py'}"
+            )
 
         env = os.environ.copy()
         env.setdefault("PYTHONUNBUFFERED", "1")

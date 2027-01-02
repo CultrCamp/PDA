@@ -190,7 +190,12 @@ export function PdaShell({
   children,
 }: PdaShellProps) {
   return (
-    <div className={className} data-route={dataRoute} data-chat-mode={dataChatMode}>
+    <div
+      className={className}
+      data-route={dataRoute}
+      data-chat-mode={dataChatMode}
+      data-sidebar-collapsed={sidebar.collapsed ? "true" : "false"}
+    >
       {leading}
       <AppSidebar {...sidebar} />
       {children}

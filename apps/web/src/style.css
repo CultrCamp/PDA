@@ -179,7 +179,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   background: var(--color-danger-bg); color: var(--color-danger); border: 1px solid var(--color-danger-border);
   font-size: 12px;
 }
-.provider-meta { color: var(--color-text-muted); font-size: 11px; line-height: 1.45; }
+.provider-meta { color: var(--color-text-muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .provider-error { color: var(--color-danger); font-size: 12px; }
 .provider-notice {
   margin: 0; padding: 8px 12px; border-radius: 10px;
@@ -241,6 +241,11 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   overflow: hidden;
 }
 .pda-settings-layout { grid-template-columns: 220px minmax(0, 1fr); }
+/* Collapsed sidebar rail: 1.5x the 18px icon size (27px). */
+.pda-layout[data-sidebar-collapsed="true"],
+.pda-settings-layout[data-sidebar-collapsed="true"] {
+  grid-template-columns: 27px minmax(0, 1fr);
+}
 .app-shell { height: 100dvh; display: flex; flex-direction: column; }
 .app-shell > .pda-layout { flex: 1; min-height: 0; height: auto; }
 
@@ -280,13 +285,25 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .nav-item-main svg { flex: none; }
 .nav-item-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-item-side { font-size: 11px; color: var(--color-text-muted); }
-.app-sidebar[data-collapsed="true"] { padding-inline: 8px; }
+/* Collapsed rail internals: 27px column minus 1px border leaves 26px inner width. */
+.app-sidebar[data-collapsed="true"] { padding-inline: 0; align-items: center; }
 .app-sidebar[data-collapsed="true"] .nav-item-label { display: none; }
-.app-sidebar[data-collapsed="true"] .nav-item { justify-content: center; padding-inline: 6px; }
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-row { justify-content: center; width: 100%; }
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-button { width: 24px; height: 24px; padding: 0; }
+.app-sidebar[data-collapsed="true"] .sidebar-nav,
+.app-sidebar[data-collapsed="true"] .sidebar-footer { width: 100%; align-items: center; }
+.app-sidebar[data-collapsed="true"] .nav-item { width: 24px; padding-inline: 0; justify-content: center; }
 .app-sidebar[data-collapsed="true"] .nav-item-side { display: none; }
-.app-sidebar[data-collapsed="true"] .sidebar-telemetry { justify-content: center; }
+.app-sidebar[data-collapsed="true"] .sidebar-divider { width: 100%; }
+.app-sidebar[data-collapsed="true"] .sidebar-telemetry { width: 100%; justify-content: center; }
 .app-sidebar[data-collapsed="true"] .sidebar-telemetry .ui-status-chip { display: none; }
-.app-sidebar[data-collapsed="true"] .sidebar-pwa-button { margin-left: 0; }
+.app-sidebar[data-collapsed="true"] .sidebar-pwa-button {
+  width: 24px; height: 24px; padding: 0; margin-left: 0;
+}
+/* Keep focus rings inside the 27px rail so they stay fully visible. */
+.app-sidebar[data-collapsed="true"] .sidebar-collapse-button:focus-visible,
+.app-sidebar[data-collapsed="true"] .nav-item:focus-visible,
+.app-sidebar[data-collapsed="true"] .sidebar-pwa-button:focus-visible { outline-offset: -2px; }
 .connection { font-size: 11px; color: var(--color-text-muted); }
 
 .companion {
@@ -1350,8 +1367,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 
 .integration-settings { display: flex; flex-direction: column; gap: 14px; }
 .integration-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.integration-list li { min-width: 0; overflow-wrap: anywhere; }
+.integration-list li strong { overflow-wrap: anywhere; }
 .integration-card { display: flex; flex-direction: column; gap: 10px; }
-.integration-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base); }
+.integration-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-base); }
 .integration-code { font-size: 11px; overflow-wrap: anywhere; color: var(--color-text-muted); }
 .integration-manifest-refresh { width: 29px; height: 29px; padding: 6px; }
 .integration-manifest-spin { animation: ui-spin 0.7s linear infinite; transform-origin: center; transform-box: fill-box; }
@@ -1524,6 +1543,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 /* ---------- Responsive: Fold (768–1199px) ---------- */
 @media (min-width: 768px) and (max-width: 1199.98px) {
   .pda-layout, .pda-settings-layout { grid-template-columns: 200px minmax(0, 1fr); }
+  .pda-layout[data-sidebar-collapsed="true"],
+  .pda-settings-layout[data-sidebar-collapsed="true"] {
+    grid-template-columns: 27px minmax(0, 1fr);
+  }
   .chat-workspace {
     grid-template-columns: minmax(0, 280px) 32px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
@@ -1556,7 +1579,9 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 
 /* ---------- Responsive: Mobile (<768px) ---------- */
 @media (max-width: 767.98px) {
-  .pda-layout, .pda-settings-layout {
+  .pda-layout, .pda-settings-layout,
+  .pda-layout[data-sidebar-collapsed="true"],
+  .pda-settings-layout[data-sidebar-collapsed="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
@@ -1661,6 +1686,8 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .settings-subnav { display: none; }
   .settings-detail-canvas { padding: 16px; }
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .appearance-grid { grid-template-columns: minmax(0, 1fr); }
+  .appearance-layout-section, .appearance-skin-section { grid-column: auto; grid-row: auto; }
   .settings-main { overflow-y: auto; }
   .settings-detail-canvas { overflow: visible; }
   .memory-view, .knowledge-view { padding: 16px; }
@@ -1668,6 +1695,7 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
   .jobs-body { padding: 12px 16px; }
   .job-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .provider-form-row { grid-template-columns: minmax(0, 1fr); }
+  .integration-list { grid-template-columns: minmax(0, 1fr); }
   .provider-modal { width: 100%; max-height: 92dvh; }
   .mail-account-dialog .settings-field-row { grid-template-columns: minmax(0, 1fr); }
   .mail-account-dialog .settings-field-row > input:not([type="checkbox"]):not([type="radio"]),
