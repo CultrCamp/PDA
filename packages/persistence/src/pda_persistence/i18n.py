@@ -295,6 +295,89 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "삭제 tombstone은 백업 복원 후 다시 적용되지만, 이미 생성된 백업 사본의 물리적 "
             "삭제는 백업 주기와 보존 기간에 따라 지연됩니다."
         ),
+        "character.conflict": (
+            "구성 연결·버전 또는 처리 중인 대화를 확인해 주세요."
+        ),
+        "character.bundle_invalid": "캐릭터 묶음을 활성화할 수 없습니다.",
+        "character_activation.validation_unavailable": (
+            "캐릭터 묶음을 미리 검증할 수 없습니다."
+        ),
+        "character_activation.core_version_unsupported": (
+            "캐릭터 성격 코어 버전을 지원할 수 없습니다."
+        ),
+        "character_activation.tone_invalid": "성격 말투 범위가 올바르지 않습니다.",
+        "character_activation.system_prompt_too_long": (
+            "System prompt 길이가 제한을 초과했습니다."
+        ),
+        "character_activation.name_invalid": "캐릭터 이름 범위가 올바르지 않습니다.",
+        "character_activation.live2d_path_invalid": "Live2D 경로가 올바르지 않습니다.",
+        "character_activation.live2d_path_escape": (
+            "Live2D 경로가 모델 디렉터리를 벗어났습니다."
+        ),
+        "character_activation.live2d_symlink": "Live2D 심볼릭 링크는 사용할 수 없습니다.",
+        "character_activation.live2d_rig_missing": "Live2D rig 파일을 찾을 수 없습니다.",
+        "character_activation.live2d_rig_size_invalid": (
+            "Live2D rig 파일 크기가 올바르지 않습니다."
+        ),
+        "character_activation.live2d_rig_unreadable": "Live2D rig 파일을 읽을 수 없습니다.",
+        "character_activation.live2d_rig_invalid": "Live2D rig 형식이 올바르지 않습니다.",
+        "character_activation.live2d_part_invalid": "Live2D part 형식이 올바르지 않습니다.",
+        "character_activation.live2d_part_missing": (
+            "Live2D part 파일을 찾을 수 없습니다."
+        ),
+        "character_activation.live2d_part_size_invalid": (
+            "Live2D part 파일 크기가 올바르지 않습니다."
+        ),
+        "character_activation.live2d_bundle_too_large": (
+            "Live2D 묶음 용량이 제한을 초과했습니다."
+        ),
+        "character_activation.voice_provider_unset": (
+            "음성 Provider가 설정되지 않았습니다."
+        ),
+        "character_activation.tts_provider_unavailable": (
+            "활성화된 TTS Provider를 사용할 수 없습니다."
+        ),
+        "character_activation.voice_unavailable": (
+            "선택한 음성을 Provider에서 사용할 수 없습니다."
+        ),
+        "character_activation.speech_profile_missing": (
+            "저장된 음성 프로파일을 찾을 수 없습니다."
+        ),
+        "character_activation.speech_profile_owner_mismatch": (
+            "음성 프로파일 소유 캐릭터가 일치하지 않습니다."
+        ),
+        "character_activation.fallback_binding_invalid": (
+            "대체 음성 바인딩이 올바르지 않습니다."
+        ),
+        "character_activation.fallback_provider_unavailable": (
+            "대체 음성 Provider를 사용할 수 없습니다."
+        ),
+        "character_activation.fallback_voice_unavailable": (
+            "대체 음성 바인딩의 음성을 사용할 수 없습니다."
+        ),
+        "personality.calibration_in_progress": "보정이 진행 중입니다.",
+        "personality.calibration_failed": (
+            "보정에 실패해 기존 설정을 유지했습니다."
+        ),
+        "personality.conflict": (
+            "성격 버전 또는 처리 중인 대화를 확인해 주세요."
+        ),
+        "personality.storage_unavailable": "성격 저장소를 사용할 수 없습니다.",
+        "card_fill.provider_unconfigured": (
+            "채울 모델로 사용할 등록 LLM Provider가 없습니다."
+        ),
+        "card_fill.invalid_model_output": (
+            "모델 응답을 성격 말투로 해석하지 못했습니다."
+        ),
+        "card_fill.provider_busy": (
+            "다른 LLM 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요."
+        ),
+        "card_fill.quota_exceeded": (
+            "LLM 사용 한도에 도달해 채우지 못했습니다."
+        ),
+        "card_fill.provider_error": (
+            "중립 모델 호출에 실패해 채우지 못했습니다."
+        ),
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -604,6 +687,102 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "既に作成されたバックアップコピーの物理的な削除は"
             "バックアップ周期と保持期間に応じて遅延します。"
         ),
+        "character.conflict": (
+            "構成の接続・バージョン、または処理中の会話を確認してください。"
+        ),
+        "character.bundle_invalid": "キャラクター構成を有効化できません。",
+        "character_activation.validation_unavailable": (
+            "キャラクター構成を事前に検証できません。"
+        ),
+        "character_activation.core_version_unsupported": (
+            "キャラクターの性格コアバージョンに対応できません。"
+        ),
+        "character_activation.tone_invalid": "性格の口調の範囲が正しくありません。",
+        "character_activation.system_prompt_too_long": (
+            "System prompt の長さが上限を超えています。"
+        ),
+        "character_activation.name_invalid": "キャラクター名の範囲が正しくありません。",
+        "character_activation.live2d_path_invalid": "Live2D のパスが正しくありません。",
+        "character_activation.live2d_path_escape": (
+            "Live2D のパスがモデルディレクトリの外を指しています。"
+        ),
+        "character_activation.live2d_symlink": (
+            "Live2D のシンボリックリンクは使用できません。"
+        ),
+        "character_activation.live2d_rig_missing": (
+            "Live2D rig ファイルが見つかりません。"
+        ),
+        "character_activation.live2d_rig_size_invalid": (
+            "Live2D rig ファイルのサイズが正しくありません。"
+        ),
+        "character_activation.live2d_rig_unreadable": (
+            "Live2D rig ファイルを読み込めません。"
+        ),
+        "character_activation.live2d_rig_invalid": (
+            "Live2D rig の形式が正しくありません。"
+        ),
+        "character_activation.live2d_part_invalid": (
+            "Live2D part の形式が正しくありません。"
+        ),
+        "character_activation.live2d_part_missing": (
+            "Live2D part ファイルが見つかりません。"
+        ),
+        "character_activation.live2d_part_size_invalid": (
+            "Live2D part ファイルのサイズが正しくありません。"
+        ),
+        "character_activation.live2d_bundle_too_large": (
+            "Live2D バンドルの容量が上限を超えています。"
+        ),
+        "character_activation.voice_provider_unset": (
+            "音声 Provider が設定されていません。"
+        ),
+        "character_activation.tts_provider_unavailable": (
+            "有効な TTS Provider を使用できません。"
+        ),
+        "character_activation.voice_unavailable": (
+            "選択した音声を Provider で使用できません。"
+        ),
+        "character_activation.speech_profile_missing": (
+            "保存された音声プロファイルが見つかりません。"
+        ),
+        "character_activation.speech_profile_owner_mismatch": (
+            "音声プロファイルの所有キャラクターが一致しません。"
+        ),
+        "character_activation.fallback_binding_invalid": (
+            "代替音声バインディングが正しくありません。"
+        ),
+        "character_activation.fallback_provider_unavailable": (
+            "代替音声 Provider を使用できません。"
+        ),
+        "character_activation.fallback_voice_unavailable": (
+            "代替音声バインディングの音声を使用できません。"
+        ),
+        "personality.calibration_in_progress": "補正が進行中です。",
+        "personality.calibration_failed": (
+            "補正に失敗したため、既存の設定を維持しました。"
+        ),
+        "personality.conflict": (
+            "性格のバージョン、または処理中の会話を確認してください。"
+        ),
+        "personality.storage_unavailable": (
+            "性格ストレージを使用できません。"
+        ),
+        "card_fill.provider_unconfigured": (
+            "入力に使用する登録済み LLM Provider がありません。"
+        ),
+        "card_fill.invalid_model_output": (
+            "モデルの応答を性格の口調として解釈できませんでした。"
+        ),
+        "card_fill.provider_busy": (
+            "別の LLM リクエストを処理中です。"
+            "しばらくしてから再試行してください。"
+        ),
+        "card_fill.quota_exceeded": (
+            "LLM の使用上限に達したため入力できませんでした。"
+        ),
+        "card_fill.provider_error": (
+            "中立モデルの呼び出しに失敗したため入力できませんでした。"
+        ),
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -832,6 +1011,49 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "删除 tombstone 在备份恢复后会重新应用，但已生成的备份副本的"
             "物理删除会根据备份周期和保留期间延迟。"
         ),
+        "character.conflict": "请确认构成连接、版本或正在处理的对话。",
+        "character.bundle_invalid": "无法激活角色组合。",
+        "character_activation.validation_unavailable": "无法预先验证角色组合。",
+        "character_activation.core_version_unsupported": "不支持该角色性格核心版本。",
+        "character_activation.tone_invalid": "性格语调的范围不正确。",
+        "character_activation.system_prompt_too_long": "System prompt 长度超出限制。",
+        "character_activation.name_invalid": "角色名称范围不正确。",
+        "character_activation.live2d_path_invalid": "Live2D 路径不正确。",
+        "character_activation.live2d_path_escape": "Live2D 路径超出了模型目录。",
+        "character_activation.live2d_symlink": "无法使用 Live2D 符号链接。",
+        "character_activation.live2d_rig_missing": "找不到 Live2D rig 文件。",
+        "character_activation.live2d_rig_size_invalid": "Live2D rig 文件大小不正确。",
+        "character_activation.live2d_rig_unreadable": "无法读取 Live2D rig 文件。",
+        "character_activation.live2d_rig_invalid": "Live2D rig 格式不正确。",
+        "character_activation.live2d_part_invalid": "Live2D part 格式不正确。",
+        "character_activation.live2d_part_missing": "找不到 Live2D part 文件。",
+        "character_activation.live2d_part_size_invalid": "Live2D part 文件大小不正确。",
+        "character_activation.live2d_bundle_too_large": "Live2D 组合容量超出限制。",
+        "character_activation.voice_provider_unset": "未设置语音 Provider。",
+        "character_activation.tts_provider_unavailable": "无法使用已启用的 TTS Provider。",
+        "character_activation.voice_unavailable": "Provider 无法使用所选语音。",
+        "character_activation.speech_profile_missing": "找不到已保存的语音配置文件。",
+        "character_activation.speech_profile_owner_mismatch": (
+            "语音配置文件的所属角色不一致。"
+        ),
+        "character_activation.fallback_binding_invalid": "备用语音绑定不正确。",
+        "character_activation.fallback_provider_unavailable": "无法使用备用语音 Provider。",
+        "character_activation.fallback_voice_unavailable": (
+            "无法使用备用语音绑定中的语音。"
+        ),
+        "personality.calibration_in_progress": "校准正在进行中。",
+        "personality.calibration_failed": "校准失败，已保留原有设置。",
+        "personality.conflict": "请确认性格版本或正在处理的对话。",
+        "personality.storage_unavailable": "无法使用性格存储。",
+        "card_fill.provider_unconfigured": (
+            "没有可用作填充模型的已注册 LLM Provider。"
+        ),
+        "card_fill.invalid_model_output": "无法将模型响应解析为性格语调。",
+        "card_fill.provider_busy": (
+            "正在处理其他 LLM 请求。请稍后重试。"
+        ),
+        "card_fill.quota_exceeded": "已达到 LLM 使用上限，无法填充。",
+        "card_fill.provider_error": "中立模型调用失败，无法填充。",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -1060,6 +1282,49 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "刪除 tombstone 在備份還原後會重新套用，但已建立的備份副本的"
             "實體刪除會依備份週期與保留期間延遲。"
         ),
+        "character.conflict": "請確認構成連線、版本或正在處理的對話。",
+        "character.bundle_invalid": "無法啟用角色組合。",
+        "character_activation.validation_unavailable": "無法預先驗證角色組合。",
+        "character_activation.core_version_unsupported": "不支援該角色性格核心版本。",
+        "character_activation.tone_invalid": "性格語氣的範圍不正確。",
+        "character_activation.system_prompt_too_long": "System prompt 長度超出限制。",
+        "character_activation.name_invalid": "角色名稱範圍不正確。",
+        "character_activation.live2d_path_invalid": "Live2D 路徑不正確。",
+        "character_activation.live2d_path_escape": "Live2D 路徑超出模型目錄。",
+        "character_activation.live2d_symlink": "無法使用 Live2D 符號連結。",
+        "character_activation.live2d_rig_missing": "找不到 Live2D rig 檔案。",
+        "character_activation.live2d_rig_size_invalid": "Live2D rig 檔案大小不正確。",
+        "character_activation.live2d_rig_unreadable": "無法讀取 Live2D rig 檔案。",
+        "character_activation.live2d_rig_invalid": "Live2D rig 格式不正確。",
+        "character_activation.live2d_part_invalid": "Live2D part 格式不正確。",
+        "character_activation.live2d_part_missing": "找不到 Live2D part 檔案。",
+        "character_activation.live2d_part_size_invalid": "Live2D part 檔案大小不正確。",
+        "character_activation.live2d_bundle_too_large": "Live2D 組合容量超出限制。",
+        "character_activation.voice_provider_unset": "未設定語音 Provider。",
+        "character_activation.tts_provider_unavailable": "無法使用已啟用的 TTS Provider。",
+        "character_activation.voice_unavailable": "Provider 無法使用所選語音。",
+        "character_activation.speech_profile_missing": "找不到已儲存的語音設定檔。",
+        "character_activation.speech_profile_owner_mismatch": (
+            "語音設定檔的所屬角色不一致。"
+        ),
+        "character_activation.fallback_binding_invalid": "備用語音綁定不正確。",
+        "character_activation.fallback_provider_unavailable": "無法使用備用語音 Provider。",
+        "character_activation.fallback_voice_unavailable": (
+            "無法使用備用語音綁定中的語音。"
+        ),
+        "personality.calibration_in_progress": "校正正在進行中。",
+        "personality.calibration_failed": "校正失敗，已保留原有設定。",
+        "personality.conflict": "請確認性格版本或正在處理的對話。",
+        "personality.storage_unavailable": "無法使用性格儲存庫。",
+        "card_fill.provider_unconfigured": (
+            "沒有可用作填入模型的已註冊 LLM Provider。"
+        ),
+        "card_fill.invalid_model_output": "無法將模型回應解析為性格語氣。",
+        "card_fill.provider_busy": (
+            "正在處理其他 LLM 請求。請稍後重試。"
+        ),
+        "card_fill.quota_exceeded": "已達到 LLM 使用上限，無法填入。",
+        "card_fill.provider_error": "中立模型呼叫失敗，無法填入。",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -1391,6 +1656,92 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "Deletion tombstones are reapplied after backup restore, but "
             "physical deletion of already created backup copies is delayed "
             "depending on the backup schedule and retention period."
+        ),
+        "character.conflict": (
+            "Check the component bindings, version, or any conversation being "
+            "processed."
+        ),
+        "character.bundle_invalid": "The character bundle cannot be activated.",
+        "character_activation.validation_unavailable": (
+            "The character bundle cannot be validated in advance."
+        ),
+        "character_activation.core_version_unsupported": (
+            "The character's personality core version is not supported."
+        ),
+        "character_activation.tone_invalid": "The personality tone is out of range.",
+        "character_activation.system_prompt_too_long": (
+            "The System prompt exceeds the length limit."
+        ),
+        "character_activation.name_invalid": "The character name is out of range.",
+        "character_activation.live2d_path_invalid": "The Live2D path is invalid.",
+        "character_activation.live2d_path_escape": (
+            "The Live2D path escapes the model directory."
+        ),
+        "character_activation.live2d_symlink": (
+            "Live2D symbolic links cannot be used."
+        ),
+        "character_activation.live2d_rig_missing": "The Live2D rig file was not found.",
+        "character_activation.live2d_rig_size_invalid": (
+            "The Live2D rig file size is invalid."
+        ),
+        "character_activation.live2d_rig_unreadable": (
+            "The Live2D rig file cannot be read."
+        ),
+        "character_activation.live2d_rig_invalid": "The Live2D rig format is invalid.",
+        "character_activation.live2d_part_invalid": "The Live2D part format is invalid.",
+        "character_activation.live2d_part_missing": "The Live2D part file was not found.",
+        "character_activation.live2d_part_size_invalid": (
+            "The Live2D part file size is invalid."
+        ),
+        "character_activation.live2d_bundle_too_large": (
+            "The Live2D bundle size exceeds the limit."
+        ),
+        "character_activation.voice_provider_unset": "No voice Provider is configured.",
+        "character_activation.tts_provider_unavailable": (
+            "No enabled TTS Provider is available."
+        ),
+        "character_activation.voice_unavailable": (
+            "The selected voice is not available from the Provider."
+        ),
+        "character_activation.speech_profile_missing": (
+            "The saved speech profile was not found."
+        ),
+        "character_activation.speech_profile_owner_mismatch": (
+            "The character that owns the speech profile does not match."
+        ),
+        "character_activation.fallback_binding_invalid": (
+            "The fallback voice binding is invalid."
+        ),
+        "character_activation.fallback_provider_unavailable": (
+            "The fallback voice Provider is unavailable."
+        ),
+        "character_activation.fallback_voice_unavailable": (
+            "The voice in the fallback binding is unavailable."
+        ),
+        "personality.calibration_in_progress": "Calibration is in progress.",
+        "personality.calibration_failed": (
+            "Calibration failed, so the existing settings were kept."
+        ),
+        "personality.conflict": (
+            "Check the personality version or any conversation being processed."
+        ),
+        "personality.storage_unavailable": (
+            "The personality store is unavailable."
+        ),
+        "card_fill.provider_unconfigured": (
+            "No registered LLM Provider is available to fill the model."
+        ),
+        "card_fill.invalid_model_output": (
+            "The model response could not be parsed as a personality tone."
+        ),
+        "card_fill.provider_busy": (
+            "Another LLM request is being processed. Try again later."
+        ),
+        "card_fill.quota_exceeded": (
+            "The LLM usage limit was reached, so the field could not be filled."
+        ),
+        "card_fill.provider_error": (
+            "The neutral model call failed, so the field could not be filled."
         ),
     },
 }

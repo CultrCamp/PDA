@@ -507,6 +507,9 @@ test("integration and speech settings render user-facing labels without internal
 
 test("character calibration copy matches immediate apply and maps status labels accurately", async () => {
   const { calibrationStatusLabel } = await load("/src/CharacterSettings.tsx");
+  const { characterCatalogs } = await load(
+    "/src/i18n/catalogs/domains/character.ts",
+  );
   assert.equal(calibrationStatusLabel("succeeded"), "성공");
   assert.equal(calibrationStatusLabel("failed"), "실패");
   assert.equal(calibrationStatusLabel("error"), "실패");
@@ -514,17 +517,21 @@ test("character calibration copy matches immediate apply and maps status labels 
   assert.equal(calibrationStatusLabel("pending"), "진행 중");
   assert.equal(calibrationStatusLabel("running"), "진행 중");
 
+  assert.match(
+    characterCatalogs.ko["personality.calibration.note"],
+    /바로 적용/,
+    "calibration copy must state that calibration applies immediately",
+  );
   // The edit/calibration section only mounts after an async character detail
   // fetch, so default-props markup never contains the calibration copy. Assert
-  // against the rendered source directly so the checks are non-vacuous.
+  // the source renders the catalog key and keeps out removed copy.
   const source = fs.readFileSync(
     path.resolve(import.meta.dirname, "../src/CharacterSettings.tsx"),
     "utf8",
   );
-  assert.match(
-    source,
-    /바로 적용/,
-    "calibration copy must state that calibration applies immediately",
+  assert.ok(
+    source.includes('t("personality.calibration.note")'),
+    "CharacterSettings must render the calibration note catalog key",
   );
   assert.ok(
     !source.includes("저장 전에 확인할 수 있으며"),

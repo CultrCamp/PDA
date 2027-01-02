@@ -6,6 +6,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from pda_api.server_locale import current_locale
 from pda_emotion import (
     EmotionDelta,
     EmotionEngine,
@@ -25,6 +26,7 @@ from pda_memory import (
     PersonalityUnavailable,
     PersonalityVersion,
 )
+from pda_persistence.i18n import translate_server_message
 
 
 class _Input(BaseModel):
@@ -229,12 +231,15 @@ def install_personality(
             body,
             idempotency_key=idempotency_key,
         )
+        locale = current_locale(request.app)
         if record.status == "running":
             return JSONResponse(
                 status_code=409,
                 content={
                     "code": "calibration_in_progress",
-                    "message": "보정이 진행 중입니다.",
+                    "message": translate_server_message(
+                        "personality.calibration_in_progress", locale
+                    ),
                     "trace_id": str(request.state.trace_id),
                     "calibration": record.model_dump(mode="json"),
                 },
@@ -244,7 +249,9 @@ def install_personality(
                 status_code=409,
                 content={
                     "code": record.error_code or "calibration_failed",
-                    "message": "보정에 실패해 기존 설정을 유지했습니다.",
+                    "message": translate_server_message(
+                        "personality.calibration_failed", locale
+                    ),
                     "trace_id": str(request.state.trace_id),
                     "calibration": record.model_dump(mode="json"),
                 },
@@ -263,22 +270,26 @@ def install_personality(
 
     @app.exception_handler(PersonalityConflict)
     async def conflict(request: Request, exc: PersonalityConflict):
+        locale = current_locale(request.app)
         return JSONResponse(
             status_code=409,
             content={
                 "code": str(exc) or "personality_version_conflict",
-                "message": "성격 버전 또는 처리 중인 대화를 확인해 주세요.",
+                "message": translate_server_message("personality.conflict", locale),
                 "trace_id": str(request.state.trace_id),
             },
         )
 
     @app.exception_handler(PersonalityUnavailable)
     async def unavailable(request: Request, exc: PersonalityUnavailable):
+        locale = current_locale(request.app)
         return JSONResponse(
             status_code=503,
             content={
                 "code": "personality_storage_unavailable",
-                "message": "성격 저장소를 사용할 수 없습니다.",
+                "message": translate_server_message(
+                    "personality.storage_unavailable", locale
+                ),
                 "trace_id": str(request.state.trace_id),
             },
         )

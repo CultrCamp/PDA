@@ -3,6 +3,7 @@ import { chatCatalogs } from "./domains/chat.ts";
 import { historyCatalogs } from "./domains/history.ts";
 import { notificationsCatalogs } from "./domains/notifications.ts";
 import { memoryKnowledgeCatalogs } from "./domains/memoryKnowledge.ts";
+import { characterCatalogs } from "./domains/character.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const en: Record<MessageKey, string> = {
@@ -145,4 +146,5 @@ export const en: Record<MessageKey, string> = {
   ...historyCatalogs.en,
   ...notificationsCatalogs.en,
   ...memoryKnowledgeCatalogs.en,
+  ...characterCatalogs.en,
 };

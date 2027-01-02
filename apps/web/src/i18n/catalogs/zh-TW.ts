@@ -3,6 +3,7 @@ import { chatCatalogs } from "./domains/chat.ts";
 import { historyCatalogs } from "./domains/history.ts";
 import { notificationsCatalogs } from "./domains/notifications.ts";
 import { memoryKnowledgeCatalogs } from "./domains/memoryKnowledge.ts";
+import { characterCatalogs } from "./domains/character.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhTW: Record<MessageKey, string> = {
@@ -145,4 +146,5 @@ export const zhTW: Record<MessageKey, string> = {
   ...historyCatalogs["zh-TW"],
   ...notificationsCatalogs["zh-TW"],
   ...memoryKnowledgeCatalogs["zh-TW"],
+  ...characterCatalogs["zh-TW"],
 };
