@@ -19,7 +19,7 @@ import { useExpressionIntensity } from "./useExpressionIntensity";
 import { chatRequest, ChatRequestError } from "./chat";
 import type { Conversation } from "./chat";
 import type { CharacterBundle, CharacterCardFill } from "./characters";
-import { characterDraft, reconcileCharacterDraft } from "./characterDraft";
+import { applyCardFillDraft, characterDraft, copyTextToClipboard, reconcileCharacterDraft } from "./characterDraft";
 import type { CharacterDraft } from "./characterDraft";
 import { MemoryPanel } from "./MemoryView";
 import { CharacterSpeechPanel } from "./CharacterSpeechPanel";
@@ -161,6 +161,7 @@ export function CharacterSettings() {
   const [providerId, setProviderId] = useState("");
   const [voice, setVoice] = useState("");
   const [voiceStyle, setVoiceStyle] = useState("");
+  const [voiceStyleDescription, setVoiceStyleDescription] = useState("");
   const [mapLegacy, setMapLegacy] = useState(false);
   const [updatePath, setUpdatePath] = useState("");
   const [updateModel, setUpdateModel] = useState("hanaka-haru");
@@ -171,6 +172,7 @@ export function CharacterSettings() {
   const [editProviderId, setEditProviderId] = useState("");
   const [editVoice, setEditVoice] = useState("");
   const [editVoiceStyle, setEditVoiceStyle] = useState("");
+  const [editVoiceStyleDescription, setEditVoiceStyleDescription] = useState("");
   const [traitsState, setTraitsState] = useState<PersonalityState>();
   const [traitsHistory, setTraitsHistory] = useState<PersonalityVersion[]>([]);
   const [baseHistory, setBaseHistory] = useState<BasePersonalityVersion[]>([]);
@@ -194,6 +196,7 @@ export function CharacterSettings() {
   const currentDraft = (): CharacterDraft => ({
     tone: editTone, systemPrompt: editSystemPrompt, modelId: resolvedUpdateModel(), rigPath: updatePath,
     providerId: editProviderId, voice: editVoice, style: editVoiceStyle,
+    voiceStyleDescription: editVoiceStyleDescription,
   });
   const updateUsesCustom = !isBundledModelId(updateModel);
   const createUsesCustom = modelId === CUSTOM_MODEL;
@@ -209,6 +212,7 @@ export function CharacterSettings() {
     }
     setPathTouched(false);
     setEditProviderId(draft.providerId); setEditVoice(draft.voice); setEditVoiceStyle(draft.style);
+    setEditVoiceStyleDescription(draft.voiceStyleDescription);
   }
   function changeUpdateModel(next: string) {
     setUpdateModel(next);
@@ -332,12 +336,13 @@ export function CharacterSettings() {
         provider_id: providerId || null,
         voice: providerId && voice.trim() ? voice.trim() : null,
         style: providerId && voiceStyle.trim() ? voiceStyle.trim() : null,
+        voice_style_description: voiceStyleDescription.trim() || null,
         legacy_persona_id: mapLegacy ? legacy?.persona_id : null,
       });
       if (registration.current?.body !== body) registration.current = { body, key: crypto.randomUUID() };
       const item = await chatRequest<CharacterBundle>("/characters", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": registration.current.key }, body });
       setName(""); setMapLegacy(false); setCreateFeedback(""); registration.current = null;
-      setCustomModelId(""); setCreateRigPath("");
+      setCustomModelId(""); setCreateRigPath(""); setVoiceStyleDescription("");
       await refresh(); await loadPersonality(item.id).catch(failure);
     } catch (reason) { setModalError(failureMessage(reason, t)); } finally { setBusy(false); }
   }
@@ -431,19 +436,36 @@ export function CharacterSettings() {
         body: JSON.stringify({ character_card: card }),
       }, 120000);
       if (target === "create") {
-        setTone(result.tone);
+        const next = applyCardFillDraft({ tone, voiceStyleDescription }, result);
+        setTone(next.tone);
+        setVoiceStyleDescription(next.voiceStyleDescription);
         setCreateFeedback(t("personality.feedback.cardFilledCreate"));
       } else {
-        setEditTone(result.tone);
+        const next = applyCardFillDraft(
+          { tone: editTone, voiceStyleDescription: editVoiceStyleDescription },
+          result,
+        );
+        setEditTone(next.tone);
+        setEditVoiceStyleDescription(next.voiceStyleDescription);
         setFeedback(t("personality.feedback.cardFilledEdit"));
       }
     } catch (reason) { setModalError(failureMessage(reason, t)); } finally { setFilling(null); }
   }
+  async function copyVoiceStyleDescription(value: string, target: "create" | "edit") {
+    const outcome = await copyTextToClipboard(value);
+    if (outcome === "empty") return;
+    if (outcome === "failed") {
+      setModalError(t("character.error.copyFailed"));
+      return;
+    }
+    if (target === "create") setCreateFeedback(t("character.feedback.voiceStyleDescriptionCopied"));
+    else setFeedback(t("character.feedback.voiceStyleDescriptionCopied"));
+  }
   async function updatePersonality(event: FormEvent) {
     event.preventDefault(); if (!detail) return; setBusy(true); setModalError("");
     try {
-      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/personality`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt }) });
-      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "" });
+      const item = await chatRequest<CharacterBundle>(`/characters/${detail.id}/personality`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: detail.version, tone: editTone, system_prompt: editSystemPrompt, voice_style_description: editVoiceStyleDescription.trim() || null }) });
+      loadBundle(item, { ...reconcileCharacterDraft(detail, item, currentDraft()), tone: item.personality.tone, systemPrompt: item.personality.system_prompt ?? "", voiceStyleDescription: item.voice.voice_style_description ?? "" });
       setItems((previous) => previous.map((entry) => entry.id === item.id ? item : entry));
       setFeedback(t("personality.feedback.saved"));
       void activeCharacterState.refresh();
@@ -636,6 +658,13 @@ export function CharacterSettings() {
           <Button type="button" size="sm" hug disabled={locked || !systemPrompt.trim()} onClick={() => void fillFromCard("create")}>{filling === "create" ? t("personality.button.filling") : t("personality.button.fillFromCard")}</Button>
           <p className="provider-meta">{t("personality.cardFill.note")}</p>
           {createFeedback && <p role="status">{createFeedback}</p>}
+          <div className="character-field">
+            <div className="character-field-header">
+              <label htmlFor="character-create-voice-style-description">{t("character.field.voiceStyleDescription")}</label>
+              <Button type="button" variant="secondary" size="sm" hug aria-label={t("character.button.copyVoiceStyleDescriptionAria")} disabled={locked || !voiceStyleDescription.trim()} onClick={() => void copyVoiceStyleDescription(voiceStyleDescription, "create")}>{t("character.button.copyVoiceStyleDescription")}</Button>
+            </div>
+            <textarea id="character-create-voice-style-description" rows={4} maxLength={2000} disabled={locked} value={voiceStyleDescription} onChange={(e) => setVoiceStyleDescription(e.target.value)} placeholder={t("character.placeholder.voiceStyleDescription")} />
+          </div>
           <label>{t("character.field.voiceSource")}<select disabled={locked} value={providerId} onChange={(e) => changeCreateProvider(e.target.value)}><option value="">{t("character.value.voiceUnset")}</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.provider_key}</option>)}</select></label>
           <label>{t("character.field.voiceId")}<input disabled={locked || !providerId} list="character-create-voices" maxLength={200} placeholder={t("character.placeholder.voiceId")} value={voice} onChange={(e) => setVoice(e.target.value)} /></label>
           <datalist id="character-create-voices">{createSource?.voices.map((item) => <option key={item} value={item} />)}</datalist>
@@ -666,6 +695,13 @@ export function CharacterSettings() {
           <label>{t("personality.toneLabel")}<input required disabled={locked} maxLength={500} value={editTone} onChange={(e) => setEditTone(e.target.value)} /></label>
           <label>{t("personality.cardLabel")}<textarea disabled={locked} rows={8} maxLength={16000} value={editSystemPrompt} onChange={(e) => setEditSystemPrompt(e.target.value)} /></label>
           <Button type="button" size="sm" hug disabled={locked || !editSystemPrompt.trim()} onClick={() => void fillFromCard("edit")}>{filling === "edit" ? t("personality.button.filling") : t("personality.button.fillFromCard")}</Button>
+          <div className="character-field">
+            <div className="character-field-header">
+              <label htmlFor="character-edit-voice-style-description">{t("character.field.voiceStyleDescription")}</label>
+              <Button type="button" variant="secondary" size="sm" hug aria-label={t("character.button.copyVoiceStyleDescriptionAria")} disabled={locked || !editVoiceStyleDescription.trim()} onClick={() => void copyVoiceStyleDescription(editVoiceStyleDescription, "edit")}>{t("character.button.copyVoiceStyleDescription")}</Button>
+            </div>
+            <textarea id="character-edit-voice-style-description" rows={4} maxLength={2000} disabled={locked} value={editVoiceStyleDescription} onChange={(e) => setEditVoiceStyleDescription(e.target.value)} placeholder={t("character.placeholder.voiceStyleDescription")} />
+          </div>
           <Button type="submit" variant="primary" size="sm" hug disabled={locked}>{busy ? t("character.button.saving") : t("personality.button.save")}</Button>
           <p className="provider-meta">{t("personality.note")}</p>
           <Button type="button" size="sm" hug disabled={locked || calibrating} onClick={() => void calibratePersonality()}>{calibrating ? t("personality.button.calibrating") : t("personality.button.calibrate")}</Button>

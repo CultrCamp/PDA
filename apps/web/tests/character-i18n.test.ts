@@ -318,6 +318,46 @@ test("character UI sources contain no hardcoded Korean and keep raw content inte
   );
 });
 
+test("voice style description field copy is wired in CharacterSettings across locales", () => {
+  const settings = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/CharacterSettings.tsx"),
+    "utf8",
+  );
+  for (const key of [
+    "character.field.voiceStyleDescription",
+    "character.placeholder.voiceStyleDescription",
+    "character.button.copyVoiceStyleDescription",
+    "character.button.copyVoiceStyleDescriptionAria",
+    "character.feedback.voiceStyleDescriptionCopied",
+    "character.error.copyFailed",
+  ]) {
+    assert.ok(
+      settings.includes(`t("${key}")`),
+      `CharacterSettings.tsx must render ${key}`,
+    );
+  }
+  assert.equal(
+    settings.split('aria-label={t("character.button.copyVoiceStyleDescriptionAria")}').length - 1,
+    2,
+    "both copy buttons must carry an accessible label",
+  );
+  for (const key of [
+    "character.field.voiceStyleDescription",
+    "character.placeholder.voiceStyleDescription",
+    "character.button.copyVoiceStyleDescription",
+    "character.button.copyVoiceStyleDescriptionAria",
+    "character.feedback.voiceStyleDescriptionCopied",
+    "character.error.copyFailed",
+  ]) {
+    for (const locale of LOCALES) {
+      assert.ok(
+        characterCatalogs[locale][key]?.trim().length > 0,
+        `${locale}.${key} must exist`,
+      );
+    }
+  }
+});
+
 test("resolveCharacterDisplayName prefers character-pack metadata and falls back to the existing name", () => {
   for (const locale of LOCALES) {
     setLocale(locale, { persistCache: false });

@@ -1406,6 +1406,10 @@ legend { padding: 0; color: var(--color-text); font-size: 13px; font-weight: 700
 .character-create-form > label > input:not([type="checkbox"]),
 .character-create-form > label > select { grid-column: 2; width: 100%; min-width: 0; }
 .character-create-form > label > textarea { grid-column: 1 / -1; width: 100%; min-width: 0; }
+.character-field { display: flex; flex-direction: column; gap: 4px; }
+.character-field-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.character-field-header label { color: var(--color-text); font-size: 12px; }
+.character-field > textarea { width: 100%; min-width: 0; }
 .character-create-form > label:has(> input[type="checkbox"]) {
   display: inline-flex;
   align-items: center;
