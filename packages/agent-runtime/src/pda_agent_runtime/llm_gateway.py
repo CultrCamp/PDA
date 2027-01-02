@@ -464,6 +464,12 @@ class LLMGateway:
                             unknown_reason = "consumer_cancelled"
                             raise
                         except LLMProviderError:
+                            if not received_delta:
+                                # The provider rejected/failed before emitting
+                                # any delta, so no remote generation is known
+                                # to be alive and the slot can be released.
+                                ended = True
+                                ended_reason = "provider_error"
                             unknown_reason = "provider_error"
                             raise
 

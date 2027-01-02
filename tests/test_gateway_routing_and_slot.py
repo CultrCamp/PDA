@@ -23,6 +23,7 @@ from pda_providers.llm import (
     LLMCompleted,
     LLMEvent,
     LLMMessage,
+    LLMProviderError,
     LLMRateLimited,
     LLMRequest,
     LLMTextDelta,
@@ -181,6 +182,60 @@ def test_auth_error_before_deltas_releases_slot(tmp_path: Path) -> None:
             async for _ in gateway.stream(_make_request()):
                 pass
         assert gateway.slot_state().lifecycle_state == "idle"
+
+    asyncio.run(run())
+
+
+def test_provider_error_releases_slot_before_delta_and_marks_unknown_after_delta(
+    tmp_path: Path,
+) -> None:
+    class _BeforeDeltaErrorProvider(MockLLMProvider):
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            if False:
+                yield  # pragma: no cover
+            raise LLMProviderError("provider rejected before any delta")
+
+    class _AfterDeltaErrorProvider(MockLLMProvider):
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            yield LLMTextDelta(request.request_id, "partial")
+            raise LLMProviderError("provider failed after a delta")
+
+    async def run() -> None:
+        before_slot = LLMSlotStore.initialize(
+            tmp_path / "before-delta", subscription_id=uuid4()
+        )
+        before_gateway = LLMGateway(
+            _BeforeDeltaErrorProvider(model="compat-a", deltas=()),
+            slot_store=before_slot,
+            timeout_seconds=2,
+        )
+        before_request = _make_request()
+        with pytest.raises(LLMProviderError):
+            async for _ in before_gateway.stream(before_request):
+                pass
+        before_state = before_gateway.slot_state()
+        assert before_state.lifecycle_state == "idle"
+        assert before_state.request_id is None
+        assert before_state.unknown_reason is None
+
+        after_slot = LLMSlotStore.initialize(
+            tmp_path / "after-delta", subscription_id=uuid4()
+        )
+        after_gateway = LLMGateway(
+            _AfterDeltaErrorProvider(model="compat-a", deltas=()),
+            slot_store=after_slot,
+            timeout_seconds=2,
+        )
+        after_request = _make_request()
+        events: list[LLMEvent] = []
+        with pytest.raises(LLMProviderError):
+            async for event in after_gateway.stream(after_request):
+                events.append(event)
+        assert events == [LLMTextDelta(after_request.request_id, "partial")]
+        after_state = after_gateway.slot_state()
+        assert after_state.lifecycle_state == "unknown"
+        assert after_state.request_id == after_request.request_id
+        assert after_state.unknown_reason == "provider_error"
 
     asyncio.run(run())
 

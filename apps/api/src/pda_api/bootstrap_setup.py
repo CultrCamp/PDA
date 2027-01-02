@@ -19,13 +19,14 @@ from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from pda_api.main import create_app
 from pda_api.setup import (
     ServerConnectionInput,
     ServerValidationResponse,
     SetupError,
+    SetupFieldError,
     validate_server_connection,
 )
 from pda_api.setup_token import (
@@ -35,6 +36,13 @@ from pda_api.setup_token import (
     verify_setup_token,
 )
 from pda_api.static_routes import install_pwa_static_routes
+from pda_file_storage import (
+    FileStorageConfig,
+    FileStorageError,
+    SystemFileIOConfig,
+    build_file_storage_provider,
+    default_file_storage_config,
+)
 from pda_persistence.env_config import DEFAULT_ORIGIN, DEFAULT_TIMEZONE
 from pda_persistence.install_config import (
     INSTALL_SCHEMA_VERSION,
@@ -49,6 +57,15 @@ _SETUP_TOKEN_INVALID_MESSAGE = "Setup Token을 확인해 주세요."
 _SETUP_TOKEN_EXPIRED_MESSAGE = (
     "Setup Token이 만료되었습니다. 서버를 다시 시작해 새 Setup Token을 발급받아 주세요."
 )
+_FILE_STORAGE_CONFIG_MESSAGE = "파일 저장소 설정을 확인해 주세요."
+_FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE = "파일 저장소 경로에 쓸 수 없습니다."
+_FILE_STORAGE_ACCESS_DENIED_MESSAGE = "파일 저장소 경로에 접근할 수 없습니다."
+_FILE_STORAGE_TIMEOUT_MESSAGE = "파일 저장소 확인 시간이 초과되었습니다."
+_FILE_STORAGE_UNREACHABLE_MESSAGE = "파일 저장소에 연결할 수 없습니다."
+_FILE_STORAGE_BUCKET_MISSING_MESSAGE = "파일 저장소 버킷을 찾을 수 없습니다."
+_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE = "파일 저장소에 접근할 수 없습니다."
+_FILE_STORAGE_ADAPTER_TAGS = frozenset({"system_file_io", "s3_compatible"})
+_FILE_STORAGE_ADAPTER = TypeAdapter(FileStorageConfig)
 
 
 class BootstrapDefaults(BaseModel):
@@ -57,6 +74,112 @@ class BootstrapDefaults(BaseModel):
     origin: str
     timezone: str
     auth_mode: Literal["enforce", "disabled"]
+    file_storage: SystemFileIOConfig
+
+
+def _default_file_storage_input() -> dict[str, object]:
+    config = default_file_storage_config()
+    return {"adapter_type": config.adapter_type, "root_dir": config.root_dir}
+
+
+class BootstrapInput(ServerConnectionInput):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    file_storage: object = Field(default_factory=_default_file_storage_input)
+
+
+def _file_storage_field_errors(exc: ValidationError) -> list[SetupFieldError]:
+    errors: list[SetupFieldError] = []
+    seen: set[str] = set()
+    for item in exc.errors():
+        if item.get("type") in {"union_tag_invalid", "union_tag_not_found"}:
+            field = "file_storage.adapter_type"
+        else:
+            location = item.get("loc", ())
+            if location and location[0] in _FILE_STORAGE_ADAPTER_TAGS:
+                location = location[1:]
+            suffix = ".".join(str(part) for part in location)
+            field = f"file_storage.{suffix}" if suffix else "file_storage"
+        if field in seen:
+            continue
+        seen.add(field)
+        errors.append(
+            SetupFieldError(
+                field=field,
+                code="invalid_file_storage_config",
+                message=_FILE_STORAGE_CONFIG_MESSAGE,
+            )
+        )
+    return errors
+
+
+def _file_storage_probe_error(code: str, adapter_type: str) -> SetupFieldError:
+    if adapter_type == "s3_compatible":
+        if code == "not_found":
+            return SetupFieldError(
+                field="file_storage.bucket",
+                code="file_storage_bucket_missing",
+                message=_FILE_STORAGE_BUCKET_MISSING_MESSAGE,
+            )
+        if code == "access_denied":
+            return SetupFieldError(
+                field="file_storage",
+                code="file_storage_access_denied",
+                message=_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE,
+            )
+        if code == "timeout":
+            return SetupFieldError(
+                field="file_storage",
+                code="file_storage_timeout",
+                message=_FILE_STORAGE_TIMEOUT_MESSAGE,
+            )
+        return SetupFieldError(
+            field="file_storage",
+            code="file_storage_unreachable",
+            message=_FILE_STORAGE_UNREACHABLE_MESSAGE,
+        )
+    if code == "root_unwritable":
+        return SetupFieldError(
+            field="file_storage.root_dir",
+            code="file_storage_root_unwritable",
+            message=_FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE,
+        )
+    if code == "access_denied":
+        return SetupFieldError(
+            field="file_storage.root_dir",
+            code="file_storage_access_denied",
+            message=_FILE_STORAGE_ACCESS_DENIED_MESSAGE,
+        )
+    if code == "timeout":
+        return SetupFieldError(
+            field="file_storage",
+            code="file_storage_timeout",
+            message=_FILE_STORAGE_TIMEOUT_MESSAGE,
+        )
+    return SetupFieldError(
+        field="file_storage",
+        code="file_storage_unreachable",
+        message=_FILE_STORAGE_UNREACHABLE_MESSAGE,
+    )
+
+
+async def validate_file_storage(
+    raw: object,
+) -> tuple[FileStorageConfig | None, list[SetupFieldError]]:
+    payload = default_file_storage_config().model_dump() if raw is None else raw
+    try:
+        config = _FILE_STORAGE_ADAPTER.validate_python(payload)
+    except ValidationError as exc:
+        return None, _file_storage_field_errors(exc)
+    provider = build_file_storage_provider(config)
+    try:
+        await provider.probe()
+    except FileStorageError as exc:
+        logger.warning("bootstrap_file_storage_probe_failed code=%s", exc.code)
+        return None, [_file_storage_probe_error(exc.code, config.adapter_type)]
+    finally:
+        await provider.aclose()
+    return config, []
 
 
 class BootstrapStatusResponse(BaseModel):
@@ -182,6 +305,7 @@ def create_bootstrap_setup_app(
                 origin=_request_origin(request),
                 timezone=DEFAULT_TIMEZONE,
                 auth_mode="enforce",
+                file_storage=default_file_storage_config(),
             ),
             token_expired=token_expired,
             token_guidance=_SETUP_TOKEN_EXPIRED_MESSAGE if token_expired else None,
@@ -189,15 +313,17 @@ def create_bootstrap_setup_app(
 
     @app.post("/api/v1/setup/bootstrap/validate")
     async def validate_bootstrap(
-        request: Request, body: ServerConnectionInput
+        request: Request, body: BootstrapInput
     ) -> ServerValidationResponse:
         require_setup_token(request)
-        _, errors = await validate_server_connection(None, body)
+        _, server_errors = await validate_server_connection(None, body)
+        _, storage_errors = await validate_file_storage(body.file_storage)
+        errors = [*server_errors, *storage_errors]
         return ServerValidationResponse(valid=not errors, errors=errors)
 
     @app.post("/api/v1/setup/bootstrap/complete")
     async def complete_bootstrap(
-        request: Request, body: ServerConnectionInput
+        request: Request, body: BootstrapInput
     ) -> BootstrapCompleteResponse:
         nonlocal consumed, in_flight, token_hash
         if config_path.exists():
@@ -209,18 +335,24 @@ def create_bootstrap_setup_app(
         require_setup_token(request)
         claim_completion()
         try:
-            server, errors = await validate_server_connection(None, body)
-            if server is None or errors:
-                raise SetupError(
-                    422,
-                    "invalid_server_config",
-                    "서버 연결 정보를 확인해 주세요.",
-                    errors,
-                )
+            server, server_errors = await validate_server_connection(None, body)
+            file_storage, storage_errors = await validate_file_storage(
+                body.file_storage
+            )
+            errors = [*server_errors, *storage_errors]
+            if server is None or file_storage is None or errors:
+                if server_errors:
+                    code = "invalid_server_config"
+                    message = "서버 연결 정보를 확인해 주세요."
+                else:
+                    code = "invalid_file_storage_config"
+                    message = _FILE_STORAGE_CONFIG_MESSAGE
+                raise SetupError(422, code, message, errors)
             install = InstallConfig(
                 schema_version=INSTALL_SCHEMA_VERSION,
                 server=server,
                 providers=(),
+                file_storage=file_storage,
             )
             try:
                 write_install_config(config_path, install)

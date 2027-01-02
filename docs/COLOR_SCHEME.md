@@ -1,14 +1,14 @@
 # 컬러 스킴과 의미론적 디자인 토큰
 
-기준일: 2026-12-25 (KST), 구현 동기화: 2027-01-01 (KST). 이 문서는 [ADR-027](adrs/ADR-027.md)의 기술 설계와 `#125`–`#139` 구현 결과를 설명한다. 현재 구현 조사 결과, 토큰 인벤토리, 목표 계약, 마이그레이션, 내장 컬러 스킴, 접근성, UI, 테스트 전략을 담는다. §1은 v1 기준선과 구현 동기화된 현행 차이를 설명한다.
+기준일: 2026-12-25 (KST), 구현 동기화: 2027-01-02 (KST). 이 문서는 [ADR-027](adrs/ADR-027.md)의 기술 설계와 `#125`–`#139` 구현 결과를 설명한다. 현재 구현 조사 결과, 토큰 인벤토리, 목표 계약, 마이그레이션, 내장 컬러 스킴, 접근성, UI, 테스트 전략을 담는다. §1은 v1 기준선과 구현 동기화된 현행 차이를 설명한다.
 
 ## 1. 현행 구현 분석
 
 ### 1.1 컬러 스킴 데이터 모델과 저장
 
 - 타입과 상수는 `apps/web/src/appearance.ts`에 있다. `PALETTE_COLOR_KEYS`는 Catppuccin 26색 키(`rosewater`부터 `crust`까지)를 정의하고, `ColorSkin`은 `id`, `scheme`, `palette`, `brightness`, `colors`, `builtin`을 가진다.
-- 내장 컬러 스킴은 5개 스킴 16개 외부 프리셋(`Catppuccin` 4종: `Latte`, `Frappé`, `Macchiato`, `Mocha`; `Rosé Pine` 3종: `Dawn`, `Main`, `Moon`; `Flexoki` 2종: `Light`, `Dark`; `Tokyo Night` 4종: `Day`, `Night`, `Storm`, `Moon`; `Kanagawa` 3종: `Lotus`, `Wave`, `Dragon`)과 Penpot `PDA` 디자인 토큰을 옮긴 프로젝트 자체 정의 `Affection/Dark`다. 내장 목록은 `ALL_BUILTIN_SKINS`(v2 프리셋 16개 + `Affection/Dark`)로 제공한다. v1 `BUILTIN_SKINS`(Catppuccin 4종 + `Affection/Dark`, 26색 팔레트)는 레거시 호환을 위해 그대로 export한다. 기본 컬러 스킴은 `Catppuccin/Latte`다(2026-12-26 사용자 결정).
-- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 6개(`Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
+- 내장 컬러 스킴은 6개 스킴 20개 외부 프리셋(`Day of Seoul` 4종: `Dawn`(dark), `Daylight`(light), `Sunset`(light), `Midnight`(dark); `Catppuccin` 4종: `Latte`, `Frappé`, `Macchiato`, `Mocha`; `Rosé Pine` 3종: `Dawn`, `Main`, `Moon`; `Flexoki` 2종: `Light`, `Dark`; `Tokyo Night` 4종: `Day`, `Night`, `Storm`, `Moon`; `Kanagawa` 3종: `Lotus`, `Wave`, `Dragon`)과 Penpot `PDA` 디자인 토큰을 옮긴 프로젝트 자체 정의 `Affection/Dark`다. `Day of Seoul` 4종이 내장 목록 최상단에 온다. 내장 목록은 `ALL_BUILTIN_SKINS`(v2 프리셋 20개 + `Affection/Dark`)로 제공한다. v1 `BUILTIN_SKINS`(Catppuccin 4종 + `Affection/Dark`, 26색 팔레트)는 레거시 호환을 위해 그대로 export한다. 기본 컬러 스킴은 `Catppuccin/Latte`다(2026-12-26 사용자 결정).
+- 식별자는 `{SCHEME_NAME}/{PALETTE_NAME}` 형식이다. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 7개(`Day of Seoul`, `Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)다. 이름은 앞뒤 공백을 제거하고 `/`를 허용하지 않으며 최대 32자다.
 - 색 값은 `normalizeHexColor`가 `#rrggbb` 또는 `rrggbb`를 소문자 `#rrggbb`로 정규화한다. 6자리 16진수만 허용하며 알파 채널은 저장할 수 없다.
 - v2 사용자 정의 컬러 스킴은 `parseThemeDefinition`과 `validateThemeEditorInput`이 스킴·팔레트 이름, 밝기(`light`/`dark`), 필수 15토큰, 파생 25개 오버라이드, 중복 ID를 검증한다. `withCustomTheme`, `withoutCustomTheme`이 추가·수정·삭제를 처리하고, 활성 컬러 스킴을 삭제하면 기본 컬러 스킴으로 돌아간다. v1 `validateCustomSkin`, `withCustomSkin`, `withoutCustomSkin`은 레거시 호환용으로 유지한다.
 - 저장 레코드는 `localStorage`의 `pda:appearance` 키에 `version: 2`, `layout`, `skin`, `customSkins`로 보관한다. 시작 시 `migrateStoredAppearanceToV2`가 v1 레코드를 v2로 변환하고 원본 v1 JSON을 `pda:appearance:v1-backup`에 보관한다. `parseAppearanceRecordV2`는 손상된 레코드, 알 수 없는 레이아웃·컬러 스킴을 기본값으로 폴백하고 유효한 사용자 컬러 스킴은 보존한다. 저장소 접근이 실패하면 메모리 상태로 동작한다.
@@ -82,7 +82,7 @@ flowchart LR
   TR --> RT["Resolved Theme<br/>41개 토큰"]
   RT --> CL["Component Layer"]
   V1["Legacy v1 레코드"] --> LA["Legacy Adapter"] --> TD
-  BP["내장 프리셋 16개"] --> TD
+  BP["내장 프리셋 20개"] --> TD
 ```
 
 - **Reference Palette**는 내장 프리셋을 만들 때만 쓰는 원본 색상 데이터다. 런타임 컬러 스킴 계약의 필수 요소가 아니며 저장 레코드에 포함하지 않는다.
@@ -216,7 +216,7 @@ flowchart LR
 
 ### 4.2 검증과 오류 처리
 
-- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 6개(`Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)이며 사용자 정의 컬러 스킴에서 사용할 수 없다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
+- 이름: 앞뒤 공백 제거, 비어 있지 않음, `/` 불가, 최대 32자. 예약 스킴 이름은 `ALL_BUILTIN_SKINS`에서 동적으로 파생한 `RESERVED_SCHEME_NAMES` 7개(`Day of Seoul`, `Catppuccin`, `Rosé Pine`, `Flexoki`, `Tokyo Night`, `Kanagawa`, `Affection`)이며 사용자 정의 컬러 스킴에서 사용할 수 없다. 사용자 정의 컬러 스킴끼리 같은 ID는 중복 오류다.
 - 색: `#RRGGBB` 또는 `#RRGGBBAA`만 허용한다. 입력 시 `#` 생략과 대소문자를 정규화한다. 6자리·8자리 외 길이, 색 이름, 함수 표기, CSS 식별자, 공백이 섞인 값은 거부한다.
 - 알 수 없는 토큰 키와 지원하지 않는 스키마 버전은 오류다. 알 수 없는 최상위 메타데이터 필드는 읽을 때 무시하고 다시 직렬화하지 않는다. `__proto__`, `constructor`, `prototype` 키는 처리하지 않는다.
 - 스키마 오류가 있으면 저장·적용을 거부한다. 접근성 기준 미충족은 경고만 표시하고 저장·선택을 허용한다.
@@ -272,20 +272,21 @@ flowchart LR
 
 | 컬러 스킴 | 지원 변형 | 개수 | 공식 출처 | 라이선스·고지 |
 | --- | --- | --- | --- | --- |
+| Day of Seoul | Dawn, Daylight, Sunset, Midnight | 4 | <https://cultr.camp/day_of_seoul/>, <https://github.com/CultrCamp/day_of_seoul> | MIT, Copyright (c) Cultr.Camp |
 | Catppuccin | Latte, Frappé, Macchiato, Mocha | 4 | <https://catppuccin.com/palette/>, <https://github.com/catppuccin/catppuccin> | MIT, Copyright (c) 2021 Catppuccin |
 | Rosé Pine | Dawn, Main, Moon | 3 | <https://rosepinetheme.com/palette/>, <https://github.com/rose-pine/rose-pine-theme> | MIT, Copyright (c) 2023 Rosé Pine |
 | Flexoki | Light, Dark | 2 | <https://stephango.com/flexoki>, <https://github.com/kepano/flexoki> | MIT, Copyright (c) 2023 Steph Ango |
 | Tokyo Night | Day, Night, Storm, Moon | 4 | <https://github.com/folke/tokyonight.nvim> | Apache-2.0, Copyright (c) Folke Lemaitre (ported from enkia/tokyo-night-vscode-theme); 라이선스 전문은 `themeLicenses.ts`·`BUILTIN_THEME_LICENSE_NOTICES` |
 | Kanagawa | Lotus, Wave, Dragon | 3 | <https://github.com/rebelot/kanagawa.nvim> | MIT, Copyright (c) 2021 Tommaso Laurenzi |
 
-총 5개 스킴 16개 외부 프리셋과 프로젝트 자체 정의 `Affection/Dark`다. 출처와 라이선스는 2027-01-01 확인 기준이며, 확인한 업스트림 커밋은 `folke/tokyonight.nvim @ 5909510`, `rebelot/kanagawa.nvim @ bb85e4b`, `rose-pine/palette`, `kepano/flexoki`다. 2026-12-26 사용자 결정으로 프로젝트 자체 디자인 토큰 기반의 `Affection/Dark`(26색, 외부 라이선스 없음)를 내장 컬러 스킴으로 추가했다. 5개 외부 스킴의 출처·라이선스 고지는 `BUILTIN_THEME_LICENSE_NOTICES`로 설정 화면(`/settings/appearance`)에 표시하며, Tokyo Night는 귀속 고지와 Apache-2.0 전문을 `themeLicenses.ts`의 `APACHE_2_0_LICENSE_TEXT`로 포함한다. `/licenses` 페이지의 전체 고지 표시(ADR-028)는 아직 준비 중이다.
+총 6개 스킴 20개 외부 프리셋과 프로젝트 자체 정의 `Affection/Dark`다. `Day of Seoul`은 2027-01-02 확인 기준이며 확인한 원본은 `CultrCamp/day_of_seoul`의 `seoul-colors.json`이다. 나머지 출처와 라이선스는 2027-01-01 확인 기준이며, 확인한 업스트림 커밋은 `folke/tokyonight.nvim @ 5909510`, `rebelot/kanagawa.nvim @ bb85e4b`, `rose-pine/palette`, `kepano/flexoki`다. 2026-12-26 사용자 결정으로 프로젝트 자체 디자인 토큰 기반의 `Affection/Dark`(26색, 외부 라이선스 없음)를 내장 컬러 스킴으로 추가했다. 6개 외부 스킴의 출처·라이선스 고지는 `BUILTIN_THEME_LICENSE_NOTICES`로 설정 화면(`/settings/appearance`)에 표시하며, Tokyo Night는 귀속 고지와 Apache-2.0 전문을 `themeLicenses.ts`의 `APACHE_2_0_LICENSE_TEXT`로 포함한다. `/licenses` 페이지의 전체 고지 표시(ADR-028)는 아직 준비 중이다.
 
 ### 6.2 매핑 원칙
 
 - 원본 팔레트의 의미와 대비 관계를 유지해 의미론적 토큰으로 직접 매핑한다. Catppuccin 26색을 경유하지 않는다.
 - 원본에 대응 색이 없는 토큰은 필수 토큰이나 다른 파생 토큰에서 계산한다. 임의의 새 원본 색을 만들지 않는다.
 - 주요 강조색을 특정 색조로 강제하지 않는다. 스킴마다 원본의 대표 강조색을 `primary`로 쓰고, 포커스·정보·상태 색은 원본의 역할에 맞춰 고른다.
-- 원본 색상이 WCAG 2.2 AA 기준을 충족하지 않으면 프리셋에서 조정하거나 명시적 오버라이드를 둔다. 조정한 색, 이유, 기준 대비를 프리셋 메타데이터와 문서에 기록한다.
+- 원본 색상이 WCAG 2.2 AA 기준을 충족하지 않으면 프리셋에서 조정하거나 명시적 오버라이드를 둔다. 조정한 색, 이유, 기준 대비를 프리셋 메타데이터와 문서에 기록한다. 다만 2027-01-02 사용자 추가 요청으로 `Day of Seoul`은 원본 16진수 값을 조정 없이 보존하며, 그 대비 미달은 §6.4와 §7.1처럼 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결해 §7.2 예외 승인 대기 중이다.
 - 내장 프리셋은 정적 번들 데이터로 제공하고 런타임 외부 API를 호출하지 않는다.
 - 라이선스 고지와 출처 링크를 설정 화면과 앱 내 라이선스·출처 고지 페이지(ADR-028)에 보존한다. Apache-2.0인 Tokyo Night는 라이선스 전문과 귀속 고지를 포함한다.
 
@@ -293,20 +294,22 @@ flowchart LR
 
 | 스킴 | 배경·표면 참고 | 텍스트 참고 | 강조·상태 참고 |
 | --- | --- | --- | --- |
+| Day of Seoul | `bg`/`base`/`surface`/`surface-2` | `text`/`text-muted` | `primary`, `focus`, `danger`, `warning`, `success`, `info` |
 | Catppuccin | `crust`/`mantle`/`base`/`surface0..2` | `text`/`subtext1` | `mauve`, `blue`, `red`, `yellow`, `green` |
 | Rosé Pine | `base`, `surface`, `overlay` | `text`, `subtle`, `muted` | `iris`, `foam`, `love`, `gold`, `pine`, `rose` |
 | Flexoki | `paper`/`base-50`/`base-100`/`base-150`/`base-200`/`base-300`, dark `black`/`base-950`/`base-900`/`base-850`/`base-800` | `black`/`base-600`/`base-500`/`base-300`, dark `base-200`/`base-500`/`base-700` | 600 계열(light), 400 계열(dark): `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `magenta` |
 | Tokyo Night | `bg`, `bg_dark`, `bg_highlight`, `bg_sidebar` | `fg`, `fg_dark`, `comment` | `blue`, `cyan`, `red`, `yellow`, `green`, `magenta`, `purple` |
 | Kanagawa | `sumiInk*`/`dragonBlack*`/`lotusWhite*` | `fujiWhite`/`dragonWhite`/`lotusInk*` | `oniViolet`, `crystalBlue`/`waveAqua*`, `waveRed`/`dragonRed`, `carpYellow`/`dragonYellow`, `springGreen`/`dragonGreen*` |
 
-위 표는 매핑 방향을 정하기 위한 참고이며, 실제 값은 2027-01-01 공식 팔레트 파일로 다시 확인해 확정했다. 라이트·다크 변형 모두에서 모든 필수 토큰이 채워지고 대비 검사를 통과해야 한다.
+위 표는 매핑 방향을 정하기 위한 참고이며, 실제 값은 2027-01-01 공식 팔레트 파일로 다시 확인해 확정했다. 라이트·다크 변형 모두에서 모든 필수 토큰이 채워지고 대비 검사를 통과해야 한다. 다만 `Day of Seoul`은 2027-01-02 사용자 추가 요청에 따라 `seoul-colors.json`의 16진수 값을 조정 없이 그대로 보존하므로, 원본에서 발생하는 필수 대비 미달(파생 상태 `*-bg` 쌍 `danger/danger-bg`, `warning/warning-bg`, `success/success-bg`, `info/info-bg`와 `text-subtle` 포함)을 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결하며 §7.2 예외 승인 대기 중이다.
 
 ### 6.4 WCAG 2.2 AA 조정 기록
 
-내장 외부 프리셋은 §7.1의 텍스트·상태·포커스 검사 쌍을 통과하도록 실패한 토큰만 원래 색상 계열 안에서 최소로 조정했다. 조정 근거와 조정 전후 대비는 `appearance.ts`의 프리셋 주석과 `appearance.test.ts`의 §7.1 검사 행렬에 기록되어 있다.
+내장 외부 프리셋은 §7.1의 텍스트·상태·포커스 검사 쌍을 통과하도록 실패한 토큰만 원래 색상 계열 안에서 최소로 조정했다. 조정 근거와 조정 전후 대비는 `appearance.ts`의 프리셋 주석과 `appearance.test.ts`의 §7.1 검사 행렬에 기록되어 있다. `Day of Seoul`은 2027-01-02 사용자 추가 요청에 따라 `seoul-colors.json`의 16진수 값을 그대로 보존하며 토큰을 조정하지 않는다(조정 토큰 0개). 원본에서 발생하는 필수 대비 미달(파생 상태 `*-bg` 쌍 `danger/danger-bg`, `warning/warning-bg`, `success/success-bg`, `info/info-bg`와 `text-subtle` 포함)은 정확한 검사 ID 목록으로 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결하며 §7.2 예외 승인 대기 중이다.
 
 | 스킴 | 조정 토큰 수 | 조정 요약 |
 | --- | --- | --- |
+| Day of Seoul | 0 | `seoul-colors.json` 16진수 값을 그대로 사용한다. 파생 상태 `*-bg` 쌍과 `text-subtle`을 포함한 원본 대비 미달 검사 ID는 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결하며 §7.2 예외 승인 대기 중이다 |
 | Rosé Pine | 11 | Dawn 7개(`text-muted`, `primary`, `focus`, `info`, `danger`, `warning`, `success`), Main 1개(`success`), Moon 3개(`text-muted`, `danger`, `success`) |
 | Flexoki | 10 | Light 5개(`text-muted`, `primary`, `danger`, `warning`, `success`), Dark 5개(`text-muted`, `danger`, `warning`, `success`, `info`)를 같은 계열의 공식 shade로 이동 |
 | Tokyo Night | 9 | Night는 공식 팔레트 그대로(0개), Day 7개(`text`, `text-muted`, `primary`, `danger`, `warning`, `success`, `info`), Storm 1개(`danger`), Moon 1개(`text-muted`) |
@@ -335,7 +338,7 @@ flowchart LR
 
 - 현행 구현의 `CONTRAST_CHECK_DEFINITIONS`는 이 표의 39개 검사에 v1 동등성 검사 `primary`/`base` 4.5:1을 더해 필수 40개 검사와 참고 검사 1개(`text-disabled`/`base`)를 고정한 41개 검사 행렬을 사용한다. 모든 검사는 전경·배경 토큰의 투명도를 불투명 배경(`effectiveBaseToken`) 위에 sRGB 알파 합성(`compositeColorOver`)한 결과로 WCAG 2.2 대비를 계산한다.
 - `themeContrastWarnings`는 필수 검사 실패만 경고로 노출하고 참고 검사(`text-disabled`/`base`)는 경고에서 제외한다.
-- 내장 프리셋과 `Affection/Dark`의 기존 대비 미달 항목(주로 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border`)은 `appearance.test.ts`의 동결된 기준선 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 정확한 검사 ID 목록으로 기록되어 있다. 이 기준선은 기존 동작을 회귀 방지용으로 고정한 것이며, §7.2의 내장 프리셋 예외 승인은 아직 완료되지 않아 승인 전까지 새 미달이나 기준선 변경을 허용하지 않는다.
+- 내장 프리셋과 `Affection/Dark`의 기존 대비 미달 항목(주로 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border`, 그리고 `Day of Seoul`의 파생 상태 `*-bg` 쌍 `danger/danger-bg`, `warning/warning-bg`, `success/success-bg`, `info/info-bg`와 `text-subtle` 미달)은 `appearance.test.ts`의 동결된 기준선 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 정확한 검사 ID 목록으로 기록되어 있다. `Day of Seoul`은 `seoul-colors.json`의 16진수 값을 그대로 보존하며(토큰 조정 0개), 원본에서 발생하는 필수 대비 미달을 같은 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결한다. 이 기준선은 기존 동작을 회귀 방지용으로 고정한 것이며, `Day of Seoul`을 포함한 §7.2의 내장 프리셋 예외 승인은 아직 완료되지 않아 §7.2 예외 승인 대기 중이며, 승인 전까지 새 미달이나 기준선 변경을 허용하지 않는다.
 - `text-disabled`는 비활성 컴포넌트의 전경이므로 WCAG 1.4.3·1.4.11의 필수 검사에서 제외한다. 필요하면 경고만 표시한다.
 - 큰 텍스트 3:1 예외는 글자 크기와 굵기가 WCAG의 큰 텍스트 조건을 충족할 때만 적용한다. 이 앱의 일반 본문은 4.5:1을 기준으로 한다.
 - 투명한 전경·배경은 실제 배경에 합성한 결과로 계산한다. 예를 들어 `overlay-bg`는 `base` 위에, `input-border`는 `input-bg`와 `base` 위에 합성한다.
@@ -375,7 +378,7 @@ flowchart LR
 - **해석기 결정론**: 같은 입력의 반복 계산이 같은 Resolved Theme를 만드는지, 의존 순서, 오버라이드 우선순위, 오버라이드된 토큰을 참조하는 하위 토큰 계산, 순환 방지.
 - **투명도**: `#rrggbbaa` 정규화, 알파 합성, `scrim-end` 계산, 대비 계산에서 합성 배경 사용.
 - **마이그레이션**: v1→v2 변환, 멱등성, 원본 백업, 변환 실패 시 롤백, 활성 컬러 스킴 삭제 폴백. Catppuccin 4종과 샘플 사용자 컬러 스킴의 기존 32개 토큰 값 스냅샷 비교.
-- **프리셋**: 16개 프리셋의 필수 토큰 완전성, 출처·라이선스 메타데이터, 필수 대비 검사 통과, 라이트·다크 변형의 토큰 의미 일관성.
+- **프리셋**: 20개 프리셋의 필수 토큰 완전성, 출처·라이선스 메타데이터, 필수 대비 검사 통과(`Day of Seoul`은 `BUILTIN_REQUIRED_CONTRAST_GAPS`에 동결한 미달 제외), 라이트·다크 변형의 토큰 의미 일관성.
 - **직렬화**: 컬러 스킴 정의와 저장 레코드의 저장·로드 왕복, 손상된 레코드에서 유효 항목 보존.
 - **UI/E2E**: 기본·고급 편집, 오버라이드 초기화, 미리보기, 대비 경고, 내장 컬러 스킴 복사, 키보드 조작, 서버 전역 저장·다중 기기 동기화, v1 저장 데이터 마이그레이션.
 - **시각 회귀**: 기존 Catppuccin 4종으로 주요 화면(대화, 이력, 기억, 지식, 설정, 인증)을 전환 전후 비교한다. 토큰 수준은 정확히 일치해야 한다. 스크린샷은 동적 아바타·애니메이션을 고정한 테스트 환경에서 비교하고 허용 오차는 구현 환경에서 확정한다(초안: 픽셀 차이 0.2% 이하, 색 차이 채널당 2/255 이하).
@@ -434,7 +437,7 @@ ADR-027은 2026-12-24 사용자 승인됐다. 구현 이슈는 승인된 결정�
 ## 11. 미해결 사항과 위험
 
 - 스크림 그라디언트 끝의 알파가 0인 현재 구조에서는 임의 이미지 위 텍스트 대비를 보장할 수 없다. 구현 시 텍스트 영역의 스크림 불투명도나 단색 배경을 조정해야 한다.
-- 외부 프리셋의 WCAG 2.2 AA 조정 값과 근거는 §6.4에 기록했다. 기존 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border` 미달은 `BUILTIN_REQUIRED_CONTRAST_GAPS` 기준선으로 동결되어 §7.2 예외 승인 대기 중이다.
+- 외부 프리셋의 WCAG 2.2 AA 조정 값과 근거는 §6.4에 기록했다. 기존 Catppuccin 계열의 `border`, `border-strong`, `text-subtle`, `*-border` 미달과 `Day of Seoul`의 파생 상태 `*-bg` 쌍(`danger/danger-bg`, `warning/warning-bg`, `success/success-bg`, `info/info-bg`)·`text-subtle` 미달을 포함한 내장 프리셋의 미달은 `BUILTIN_REQUIRED_CONTRAST_GAPS` 기준선으로 동결되어 §7.2 예외 승인 대기 중이다.
 - `index.html`의 `theme-color`는 런타임 갱신을 구현했으며 `public/manifest.webmanifest`의 색상은 정적 값이다. manifest 색상의 런타임 연동 방식은 별도 결정이 필요하다.
 - `secondary` 토큰이 정말 불필요한지는 UI 확장(위젯, 새 컴포넌트)에서 다시 검토할 수 있다.
 - 기기 간 동기화는 서버 전역 저장으로 포함한다(FR-13.15, ADR-018). 백업은 이번 범위 밖이다.
@@ -450,6 +453,7 @@ ADR-027은 2026-12-24 사용자 승인됐다. 구현 이슈는 승인된 결정�
 - WCAG 2.2: <https://www.w3.org/TR/WCAG22/> (2026-12-24 확인)
 - CSS Color 5: <https://www.w3.org/TR/css-color-5/> (2026-12-24 확인)
 - DTCG Format 2025.10: <https://www.designtokens.org/tr/2025.10/format/> (2026-12-24 확인)
+- Day of Seoul: <https://cultr.camp/day_of_seoul/>, <https://github.com/CultrCamp/day_of_seoul>
 - Catppuccin: <https://catppuccin.com/palette/>, <https://github.com/catppuccin/catppuccin>
 - Rosé Pine: <https://rosepinetheme.com/palette/>, <https://github.com/rose-pine/rose-pine-theme>
 - Flexoki: <https://stephango.com/flexoki>, <https://github.com/kepano/flexoki>

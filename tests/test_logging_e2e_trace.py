@@ -1013,7 +1013,7 @@ def test_single_request_reconstructs_full_trace_and_bidirectional_audit(
     assert '"result_sha256":' not in view_text
     for line in jsonl_text.splitlines():
         if "result_sha256" in line:
-            assert "result_sha256=<redacted-hash>" in line
+            assert "result_sha256=-" in line
             assert tool_digest not in line
 
     # Structured tool events and the audit view must not carry a

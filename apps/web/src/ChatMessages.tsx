@@ -1,7 +1,7 @@
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import type { Conversation, Message } from "./chat";
 import { replyFailureMessage } from "./chatTurn.ts";
-import { MathText } from "./MathRenderer";
+import { MarkdownText } from "./MarkdownText";
 import { MessageContent } from "./MessageContent";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatTimeInZone } from "./serverTimezoneFormat";
@@ -65,7 +65,7 @@ export function ChatMessages({
           </span>
           <div className="chat-bubble chat-bubble-user">
             <section className="user-caption" aria-label="내 발화" tabIndex={0}>
-              <MathText text={latestTurn.text} className="user-caption-text" />
+              <MarkdownText text={latestTurn.text} className="user-caption-text" />
             </section>
             {latestTurn.attachments && latestTurn.attachments.length > 0 && (
               <ul className="user-attachments" aria-label="내 첨부">

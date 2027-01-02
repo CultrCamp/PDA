@@ -6,8 +6,10 @@ import { RealtimeEventTracker, mergeMessages } from "../src/realtime.ts";
 import {
   WIDGET_TOKEN_CSS_VAR_NAMES,
   activeCompletedTurnSnapshot,
+  resolveWidgetRail,
   resolveWidgetRailParts,
   widgetParts,
+  widgetSetSignature,
   wrapWidgetDocument,
 } from "../src/widgets.ts";
 
@@ -222,6 +224,65 @@ test("resolveWidgetRailParts keeps a completed turn snapshot until its REST assi
   assert.equal(activeCompletedTurnSnapshot(snapshot, beforeMerge), snapshot);
   assert.equal(activeCompletedTurnSnapshot(snapshot, afterMerge), null);
   assert.equal(activeCompletedTurnSnapshot(null, beforeMerge), null);
+});
+
+test("widgetSetSignature distinguishes widget sets for fallback dismissal keys", () => {
+  const first = widget({ widget_id: "first", html: "<p>1</p>" });
+  const second = widget({ widget_id: "second", html: "<p>2</p>" });
+  assert.equal(
+    widgetSetSignature([first, second]),
+    widgetSetSignature([{ ...first }, { ...second }]),
+  );
+  assert.notEqual(widgetSetSignature([first, second]), widgetSetSignature([first]));
+  assert.notEqual(
+    widgetSetSignature([first]),
+    widgetSetSignature([{ ...first, html: "<p>changed</p>" }]),
+  );
+  assert.notEqual(widgetSetSignature([first, second]), widgetSetSignature([second, first]));
+});
+
+test("resolveWidgetRail keys the set by turn so a new turn resets manual dismissal", () => {
+  const first = widget({ widget_id: "first" });
+  const second = widget({ widget_id: "second" });
+  const messages = [
+    {
+      role: "assistant" as const,
+      state: "succeeded" as const,
+      turn_id: "t1",
+      parts: [first],
+    },
+  ];
+  const fromMessage = resolveWidgetRail(messages);
+  assert.equal(fromMessage.setKey, "turn:t1");
+  assert.deepEqual(fromMessage.parts, [first]);
+
+  const fromPartial = resolveWidgetRail(messages, [second], null, "t2");
+  assert.equal(fromPartial.setKey, "turn:t2");
+  assert.deepEqual(fromPartial.parts, [second]);
+
+  const snapshot = { turnId: "t3", text: "새 답변", widgetParts: [second] };
+  const fromSnapshot = resolveWidgetRail(messages, undefined, snapshot);
+  assert.equal(fromSnapshot.setKey, "turn:t3");
+  assert.deepEqual(fromSnapshot.parts, [second]);
+
+  const followUp = [
+    ...messages,
+    { role: "user" as const, state: "succeeded" as const, turn_id: "t4", parts: [] },
+    {
+      role: "assistant" as const,
+      state: "succeeded" as const,
+      turn_id: "t4",
+      parts: [{ type: "text" as const, text: "후속 답변" }],
+    },
+  ];
+  const sticky = resolveWidgetRail(followUp);
+  assert.equal(sticky.setKey, "turn:t1");
+  assert.deepEqual(sticky.parts, [first]);
+
+  const withoutTurnId = resolveWidgetRail([
+    { role: "assistant", state: "succeeded", parts: [first] },
+  ]);
+  assert.equal(withoutTurnId.setKey, widgetSetSignature([first]));
 });
 
 test("RealtimeEventTracker collects chat.part without placement and clears it on terminal", () => {

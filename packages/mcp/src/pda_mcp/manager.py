@@ -21,6 +21,7 @@ from weakref import WeakValueDictionary
 import httpx2
 from pydantic import JsonValue, ValidationError
 
+from pda_logging import LogLevel, get_logger
 from pda_logging.redaction import (
     classify_exception,
     redact_path,
@@ -162,16 +163,23 @@ def _tool_widget_id(tool_name: str) -> str:
 
 
 def _tool_widget_fingerprint(tool: IntegrationTool) -> str:
-    return canonical_hash(
-        {
-            "description": tool.description,
-            "input": tool.input_schema,
-            "output": tool.output_schema,
-        }
-    )
+    """Fingerprint the outputSchema signature a matched widget renders.
+
+    Regeneration depends only on the tool's outputSchema: the template
+    context is the validated output object, so description or inputSchema
+    changes keep the existing matched widget and its version.
+    """
+    return canonical_hash({"output": tool.output_schema})
 
 
 logger = logging.getLogger(__name__)
+_WIDGET_LOGGER = get_logger("widget")
+_WIDGET_TEMPLATE_CANDIDATES_EVENT = "widget.template.candidates"
+_WIDGET_TEMPLATE_RECEIVED_EVENT = "widget.template.received"
+_WIDGET_TEMPLATE_GENERATED_EVENT = "widget.template.generated"
+_WIDGET_TEMPLATE_FAILED_EVENT = "widget.template.generation_failed"
+_WIDGET_TEMPLATE_AUDIT_FAILED_EVENT = "widget.template.audit_failed"
+_TEMPLATE_HASH_LOG_CHARS = 12
 
 
 def _safe_exception_code(exc: BaseException) -> str:
@@ -224,6 +232,19 @@ def _normalize_auth_text(value: object) -> str | None:
     return cleaned or None
 
 
+_MAIL_TOOL_EFFECTS: dict[str, Effect] = {
+    "email_read": Effect.EMAIL_READ,
+    "email_write": Effect.EMAIL_WRITE,
+}
+_MAIL_ACCOUNT_SCOPED_TOOLS = frozenset(
+    {"mail_search", "mail_get", "mail_mark_read", "mail_send"}
+)
+
+
+def _is_mail_mcp(integration: Integration) -> bool:
+    return integration.config_schema.get("mail_mcp") is True
+
+
 def classify_tool_effect(
     integration: Integration,
     name: str,
@@ -232,14 +253,24 @@ def classify_tool_effect(
     """Resolve a tool's effective effect without trusting MCP metadata.
 
     Priority:
-    1. User-registered integrations always classify as ``Effect.USER_MCP``;
+    1. STDIO mail MCP integrations honor ``config_schema["tool_effects"]``
+       using only ``email_read``/``email_write``; unknown tools or values fail
+       closed to ``Effect.SERVER_WRITE``.
+    2. User-registered integrations always classify as ``Effect.USER_MCP``;
        MCP-reported effects, annotations, stored rows and
        ``config_schema["tool_effects"]`` are ignored.
-    2. Bundled (server-owned) ``config_schema["tool_effects"]`` entry;
+    3. Bundled (server-owned) ``config_schema["tool_effects"]`` entry;
        invalid values fail closed to ``Effect.SERVER_WRITE``.
-    3. Bundled (server-owned) integration's reported effect; invalid denies.
-    4. Everything else fails closed to ``Effect.SERVER_WRITE``.
+    4. Bundled (server-owned) integration's reported effect; invalid denies.
+    5. Everything else fails closed to ``Effect.SERVER_WRITE``.
     """
+    if _is_mail_mcp(integration) and integration.kind is IntegrationKind.MCP_STDIO:
+        configured = integration.config_schema.get("tool_effects")
+        if isinstance(configured, Mapping):
+            value = configured.get(name)
+            if isinstance(value, str):
+                return _MAIL_TOOL_EFFECTS.get(value, Effect.SERVER_WRITE)
+        return Effect.SERVER_WRITE
     if integration.source is IntegrationSource.USER:
         return Effect.USER_MCP
     if integration.source is IntegrationSource.BUNDLED:
@@ -259,6 +290,44 @@ def classify_tool_effect(
                 return Effect.SERVER_WRITE
         return Effect.SERVER_WRITE
     return Effect.SERVER_WRITE
+
+
+def _validate_mail_account_scope(
+    integration: Integration, name: str, arguments: Mapping[str, object]
+) -> None:
+    """Re-check the integration's stored mail account scope before dispatch."""
+    if not _is_mail_mcp(integration):
+        return
+    raw_scope = integration.config_schema.get("account_ids")
+    if not isinstance(raw_scope, list) or not raw_scope:
+        return
+    allowed: set[UUID] = set()
+    for item in raw_scope:
+        if not isinstance(item, str):
+            raise ToolError("mail_account_access_denied")
+        try:
+            allowed.add(UUID(item))
+        except (AttributeError, TypeError, ValueError):
+            raise ToolError("mail_account_access_denied") from None
+    if "account_id" not in arguments and name not in _MAIL_ACCOUNT_SCOPED_TOOLS:
+        return
+    raw_account = arguments.get("account_id")
+    if isinstance(raw_account, UUID):
+        account_id = raw_account
+    elif isinstance(raw_account, str):
+        try:
+            account_id = UUID(raw_account)
+        except (AttributeError, TypeError, ValueError):
+            raise ToolError("mail_account_access_denied") from None
+    else:
+        raise ToolError("mail_account_access_denied")
+    if account_id not in allowed:
+        raise ToolError("mail_account_access_denied")
+
+
+def _widgets_suppressed(integration: Integration) -> bool:
+    """Mail MCP integrations never generate widgets."""
+    return _is_mail_mcp(integration)
 
 
 class ToolDisabled(MCPServerUnavailable, ToolError):
@@ -824,6 +893,7 @@ class MCPManager:
             expected_tool.integration_id != integration_id or expected_tool.name != name
         ):
             raise ToolDefinitionChanged()
+        _validate_mail_account_scope(integration, name, arguments)
         slots = self._slots.get(integration_id)
         if slots is None:
             stdio = integration.kind is IntegrationKind.MCP_STDIO
@@ -857,6 +927,7 @@ class MCPManager:
                     expected_tool=expected_tool,
                     expected_effect=expected_effect,
                 )
+                _validate_mail_account_scope(integration, name, arguments)
             except ToolError, MCPServerUnavailable, IntegrationMissing:
                 raise
             except Exception as exc:  # noqa: BLE001 - pre-dispatch store outage.
@@ -1030,7 +1101,10 @@ class MCPManager:
         data: IntegrationCreate,
         *,
         source: IntegrationSource = IntegrationSource.USER,
+        allow_mail_managed: bool = False,
     ) -> Integration:
+        if not allow_mail_managed and "mail_mcp" in data.config_schema:
+            raise IntegrationTransportDenied("mail_mcp_managed_fields_immutable")
         auth_header = _normalize_auth_text(data.auth_header)
         auth_query_param = _normalize_auth_text(data.auth_query_param)
         oauth2_authorization_url = _normalize_auth_text(data.oauth2_authorization_url)
@@ -1160,8 +1234,36 @@ class MCPManager:
         patch: IntegrationUpdate,
         *,
         preserve_bundled: bool = False,
+        config_schema: dict[str, object] | None = None,
+        allow_mail_managed: bool = False,
     ) -> Integration:
         current = await self.repository.get_integration(owner_id, integration_id)
+        if _is_mail_mcp(current) and not allow_mail_managed:
+            managed_fields = {
+                "kind",
+                "endpoint",
+                "command",
+                "args",
+                "cwd",
+                "secret",
+                "clear_secret",
+                "auth_kind",
+                "auth_type",
+                "auth_header",
+                "auth_query_param",
+                "auth_scheme",
+                "oauth2_flow",
+                "oauth2_authorize_url",
+                "oauth2_authorization_url",
+                "oauth2_token_url",
+                "oauth2_client_id",
+                "oauth2_scopes",
+                "oauth2_scope",
+            }
+            if patch.model_fields_set & managed_fields:
+                raise IntegrationTransportDenied(
+                    "mail_mcp_managed_fields_immutable"
+                )
         updates = patch.model_dump(exclude_unset=True, exclude_none=True)
         secret_raw = updates.pop("secret", None)
         clear_secret = bool(updates.pop("clear_secret", False))
@@ -1180,10 +1282,18 @@ class MCPManager:
         ):
             if field in updates:
                 updates[field] = _normalize_auth_text(updates[field])
-        if not updates and secret is None and not clear_secret:
+        apply_config_schema = allow_mail_managed and config_schema is not None
+        if (
+            not updates
+            and secret is None
+            and not clear_secret
+            and not apply_config_schema
+        ):
             return current
         previous_secret = await self.repository.get_secret(owner_id, integration_id)
         changes: dict[str, object] = dict(updates)
+        if apply_config_schema:
+            changes["config_schema"] = config_schema
         if (
             not preserve_bundled
             and current.source is IntegrationSource.BUNDLED
@@ -1238,6 +1348,7 @@ class MCPManager:
         transport_changed = (
             should_write_secret
             or updated.enabled != current.enabled
+            or updated.config_schema != current.config_schema
             or any(
                 field in updates
                 and getattr(updated, field) != getattr(current, field)
@@ -1344,15 +1455,21 @@ class MCPManager:
 
     async def complete_oauth(
         self,
-        owner_id: UUID,
         state: str,
         code: str,
         *,
         issuer_claim: str | None = None,
     ) -> Integration:
+        """Finish a pending authorization from its single-use state.
+
+        The owner comes from the server-side pending authorization, not from a
+        request session: the callback is reached by a cross-site IdP redirect
+        that cannot carry the SameSite=strict owner session.
+        """
         pending = self._oauth_states.consume(state)
-        if pending is None or pending.owner_id != owner_id:
+        if pending is None:
             raise IntegrationTransportDenied("oauth_state_invalid")
+        owner_id = pending.owner_id
         if pending.issuer is not None:
             if pending.issuer_required and issuer_claim is None:
                 raise IntegrationTransportDenied("oauth_state_invalid")
@@ -1843,44 +1960,55 @@ class MCPManager:
             [_safe_log_text(tool.name) for tool in tools],
         )
         await self.repository.replace_tools(integration.owner_id, integration.id, tools)
-        existing = await self.repository.list_widgets(
-            integration.owner_id, integration.id
-        )
-        # Widget support is determined automatically: an MCP that does not
-        # implement widgets/list (or whose discovery fails) simply contributes
-        # no MCP-declared widgets and does not fail registration or update.
-        mcp_widgets: list[WidgetSpec] = []
-        try:
-            raw_widgets = await self.discover_widgets(
-                integration, integration.config_schema
-            )
-        except Exception as exc:  # noqa: BLE001 - optional MCP capability.
-            logger.info(
-                "mcp_widget_discovery_unavailable integration_id=%s code=%s",
-                integration.id,
-                _safe_exception_code(exc),
+        if _widgets_suppressed(integration):
+            await self.repository.replace_widgets(
+                integration.owner_id, integration.id, []
             )
         else:
-            for item in raw_widgets:
-                try:
-                    mcp_widgets.append(validate_widget_spec(item))
-                except ValueError as exc:
-                    exception_class, reason = classify_exception(exc)
-                    logger.warning(
-                        "mcp_widget_definition_rejected integration_id=%s "
-                        "exception_class=%s reason=%s",
-                        integration.id,
-                        exception_class,
-                        reason,
-                    )
-        neutral_widgets = await self._neutral_widgets(integration, tools, existing)
-        mcp_ids = {widget.widget_id for widget in mcp_widgets}
-        await self.repository.replace_widgets(
-            integration.owner_id,
-            integration.id,
-            mcp_widgets
-            + [widget for widget in neutral_widgets if widget.widget_id not in mcp_ids],
-        )
+            existing = await self.repository.list_widgets(
+                integration.owner_id, integration.id
+            )
+            # Widget support is determined automatically: an MCP that does not
+            # implement widgets/list (or whose discovery fails) simply contributes
+            # no MCP-declared widgets and does not fail registration or update.
+            mcp_widgets: list[WidgetSpec] = []
+            try:
+                raw_widgets = await self.discover_widgets(
+                    integration, integration.config_schema
+                )
+            except Exception as exc:  # noqa: BLE001 - optional MCP capability.
+                logger.info(
+                    "mcp_widget_discovery_unavailable integration_id=%s code=%s",
+                    integration.id,
+                    _safe_exception_code(exc),
+                )
+            else:
+                for item in raw_widgets:
+                    try:
+                        mcp_widgets.append(validate_widget_spec(item))
+                    except ValueError as exc:
+                        exception_class, reason = classify_exception(exc)
+                        logger.warning(
+                            "mcp_widget_definition_rejected integration_id=%s "
+                            "exception_class=%s reason=%s",
+                            integration.id,
+                            exception_class,
+                            reason,
+                        )
+            neutral_widgets = await self._neutral_widgets(
+                integration, tools, existing
+            )
+            mcp_ids = {widget.widget_id for widget in mcp_widgets}
+            await self.repository.replace_widgets(
+                integration.owner_id,
+                integration.id,
+                mcp_widgets
+                + [
+                    widget
+                    for widget in neutral_widgets
+                    if widget.widget_id not in mcp_ids
+                ],
+            )
         raw_prompts = await self.discover_prompts(
             integration, integration.config_schema
         )
@@ -2128,10 +2256,14 @@ class MCPManager:
             and tool.input_schema is not None
             and tool.output_schema is not None
         ]
-        logger.info(
-            "%s list of auto widget gerater available tools: %s",
-            _safe_log_text(integration.label),
-            [_safe_log_text(tool.name) for tool in eligible],
+        _WIDGET_LOGGER.emit(
+            _WIDGET_TEMPLATE_CANDIDATES_EVENT,
+            level=LogLevel.INFO,
+            message="list of auto widget generator available tools",
+            fields={
+                "integration": _safe_log_text(integration.label),
+                "tools": [_safe_log_text(tool.name) for tool in eligible],
+            },
         )
         result: list[WidgetSpec] = []
         for tool in tools:
@@ -2174,13 +2306,18 @@ class MCPManager:
             except Exception as exc:  # noqa: BLE001 - generation is best effort.
                 exception_class, reason = classify_exception(exc)
                 code = exception_class[:64]
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "exception_class=%s reason=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    exception_class,
-                    reason,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=reason,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                        "exception_class": exception_class,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2192,12 +2329,16 @@ class MCPManager:
                 continue
             template, usage = _widget_template_result(raw)
             if template is not None:
-                logger.info(
-                    "%s raw template tool=%r widget_id=%s template_len=%d",
-                    _safe_log_text(integration.label),
-                    _safe_log_text(tool.name),
-                    widget_id,
-                    len(template),
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_RECEIVED_EVENT,
+                    level=LogLevel.INFO,
+                    message="raw template received",
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "widget_id": widget_id,
+                        "template_len": len(template),
+                    },
                 )
             if template is None or not template.strip():
                 code = (
@@ -2207,12 +2348,17 @@ class MCPManager:
                     if isinstance(raw, str)
                     else "invalid_result"
                 )
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "code=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    code,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=code,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2253,13 +2399,19 @@ class MCPManager:
                     if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", message)
                     else reason
                 )
-                logger.warning(
-                    "mcp_tool_widget_generation_failed integration_id=%s tool=%r "
-                    "exception_class=%s reason=%s",
-                    integration.id,
-                    _safe_log_text(tool.name),
-                    exception_class,
-                    reason,
+                _WIDGET_LOGGER.emit(
+                    _WIDGET_TEMPLATE_FAILED_EVENT,
+                    level=LogLevel.WARNING,
+                    message="tool widget template generation failed",
+                    outcome="failed",
+                    reason=code,
+                    fields={
+                        "integration_id": str(integration.id),
+                        "tool": _safe_log_text(tool.name),
+                        "code": code,
+                        "exception_class": exception_class,
+                        "exception_reason": reason,
+                    },
                 )
                 await self._record_widget_audit(
                     integration,
@@ -2280,13 +2432,16 @@ class MCPManager:
                 template_hash=spec.template_hash,
                 usage=usage,
             )
-            logger.info(
-                "mcp_tool_widget_generated integration_id=%s tool=%r widget_id=%s "
-                "template_hash=%s",
-                integration.id,
-                _safe_log_text(tool.name),
-                spec.widget_id,
-                spec.template_hash,
+            _WIDGET_LOGGER.emit(
+                _WIDGET_TEMPLATE_GENERATED_EVENT,
+                level=LogLevel.INFO,
+                message="tool widget template generated",
+                fields={
+                    "integration_id": str(integration.id),
+                    "tool": _safe_log_text(tool.name),
+                    "widget_id": spec.widget_id,
+                    "template_hash": spec.template_hash[:_TEMPLATE_HASH_LOG_CHARS],
+                },
             )
         return result
 
@@ -2340,8 +2495,14 @@ class MCPManager:
             if inspect.isawaitable(recorded):
                 await recorded
         except Exception:  # noqa: BLE001 - audit failure must not fail refresh.
-            logger.warning(
-                "mcp_tool_widget_audit_failed integration_id=%s tool=%r",
-                integration.id,
-                _safe_log_text(tool.name),
+            _WIDGET_LOGGER.emit(
+                _WIDGET_TEMPLATE_AUDIT_FAILED_EVENT,
+                level=LogLevel.WARNING,
+                message="tool widget audit failed",
+                outcome="failed",
+                reason="audit_write_failed",
+                fields={
+                    "integration_id": str(integration.id),
+                    "tool": _safe_log_text(tool.name),
+                },
             )

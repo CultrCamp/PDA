@@ -122,7 +122,7 @@ MAX_TOOL_SCHEMA_BYTES = 8192
 # payload bound shared with MAX_SCHEMA_BYTES.
 MAX_MCP_TOOL_SCHEMA_BYTES = MAX_SCHEMA_BYTES
 MAX_TOOL_ARGUMENT_BYTES = 16384
-MAX_TOOL_RESULT_BYTES = 16384
+MAX_TOOL_RESULT_BYTES = 65536
 MAX_TURN_CONTEXT_ENTRY_CHARS = 1024
 MAX_TOOL_ERROR_REASON_CHARS = 1000
 MAX_DENIED_TOOLS_LOG_ITEMS = 20
@@ -222,7 +222,7 @@ class ChatToolEntry:
     audit_namespace: Literal["tool", "widget"]
     tool_class: str | None = None
     effect: str = ""
-    result_allowlist: frozenset[str] = frozenset()
+    result_allowlist: frozenset[str] | None = frozenset()
     matched_widget_id: str | None = None
 
 
@@ -255,7 +255,7 @@ class ChatToolSession:
     definitions: tuple[LLMToolDefinition, ...]
     denied: dict[str, ChatToolDenial] = field(default_factory=dict)
     rendered_widgets: list[RenderedWidget] = field(default_factory=list)
-    result_allowlists: Mapping[str, frozenset[str]] | None = None
+    result_allowlists: Mapping[str, frozenset[str] | None] | None = None
     revalidate_principal: _Revalidator | None = None
     temporary: bool = False
     widget_engine: WidgetEngine | None = None
@@ -320,6 +320,10 @@ class ChatToolSession:
     def _redact_result(
         self, entry: ChatToolEntry, result: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
+        if entry.result_allowlist is None:
+            # No fixed field-name allowlist (user-registered MCP): the result
+            # keeps its own shape and only sensitive keys are stripped.
+            return cast(dict[str, JsonValue], strip_sensitive_keys(result))
         # Always allowlist-redact first (fail-closed empty allowlist -> {}),
         # then strip sensitive keys even if an allowlist mistakenly named them.
         redacted = redact_allowlisted(result, entry.result_allowlist)
@@ -1376,7 +1380,10 @@ async def build_chat_tool_session(
         denied=denied,
         rendered_widgets=rendered_widgets,
         result_allowlists=(
-            {key: frozenset(value) for key, value in allowlist_source.items()}
+            {
+                key: (None if value is None else frozenset(value))
+                for key, value in allowlist_source.items()
+            }
             if isinstance(allowlist_source, Mapping)
             else None
         ),

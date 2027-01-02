@@ -2,7 +2,7 @@
 name = "pda"
 version = "1.0.28"
 requires-python = ">=3.15,<3.16"
-dependencies = ["pda-agent-runtime", "pda-agents", "pda-api", "pda-attachments", "pda-decision-providers", "pda-emotion", "pda-logging", "pda-mail", "pda-mail-mcp", "pda-mcp", "pda-memory", "pda-notifications", "pda-providers", "pda-request-queue", "pda-scheduler", "pda-speech", "pda-watchdog", "pda-worker"]
+dependencies = ["pda-agent-runtime", "pda-agents", "pda-api", "pda-attachments", "pda-decision-providers", "pda-emotion", "pda-file-storage", "pda-logging", "pda-mail", "pda-mail-mcp", "pda-mcp", "pda-memory", "pda-notifications", "pda-providers", "pda-request-queue", "pda-scheduler", "pda-speech", "pda-watchdog", "pda-worker"]
 
 [dependency-groups]
 dev = [
@@ -23,6 +23,7 @@ pda-api = { workspace = true }
 pda-attachments = { workspace = true }
 pda-decision-providers = { workspace = true }
 pda-emotion = { workspace = true }
+pda-file-storage = { workspace = true }
 pda-logging = { workspace = true }
 pda-mail = { workspace = true }
 pda-mail-mcp = { workspace = true }
@@ -37,14 +38,14 @@ pda-watchdog = { workspace = true }
 pda-worker = { workspace = true }
 
 [tool.uv.workspace]
-members = ["apps/api", "apps/watchdog", "apps/worker", "packages/agent-runtime", "packages/agents", "packages/attachments", "packages/decision-providers", "packages/emotion", "packages/logging", "packages/mail", "packages/mail-mcp", "packages/mcp", "packages/memory", "packages/notifications", "packages/persistence", "packages/providers", "packages/request-queue", "packages/scheduler", "packages/security", "packages/speech"]
+members = ["apps/api", "apps/watchdog", "apps/worker", "packages/agent-runtime", "packages/agents", "packages/attachments", "packages/decision-providers", "packages/emotion", "packages/file-storage", "packages/logging", "packages/mail", "packages/mail-mcp", "packages/mcp", "packages/memory", "packages/notifications", "packages/persistence", "packages/providers", "packages/request-queue", "packages/scheduler", "packages/security", "packages/speech"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src"]
+pythonpath = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/file-storage/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src"]
 
 [tool.ruff]
-src = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src", "tests"]
+src = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/file-storage/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src", "tests"]
 
 [tool.ty.environment]
-root = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src", "tests"]
+root = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/file-storage/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src", "tests"]

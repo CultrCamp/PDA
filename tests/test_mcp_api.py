@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import httpx2
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
 
@@ -586,6 +587,144 @@ def test_oauth2_authorization_code_start_and_invalid_callback() -> None:
         assert callback.status_code == 303
         assert "oauth=error" in callback.headers["location"]
         assert "oauth_state_invalid" in callback.headers["location"]
+
+
+def test_oauth2_callback_completes_cross_site_redirect_without_owner_session() -> None:
+    token_requests: list[httpx2.Request] = []
+
+    async def oauth_handler(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == "https://auth.example.test/token":
+            token_requests.append(request)
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "access-1",
+                    "refresh_token": "refresh-1",
+                    "expires_in": 3600,
+                },
+            )
+        return httpx2.Response(404)
+
+    client, owner_id, store, manager = _app_with_store(
+        oauth_transport=httpx2.MockTransport(oauth_handler)
+    )
+    with client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="oauth-code",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                enabled=False,
+            ),
+            headers=_headers(client),
+        )
+        assert created.status_code == 201
+        integration_id = created.json()["id"]
+        started = client.post(
+            f"/api/v1/integrations/{integration_id}/oauth/authorize",
+            headers=_headers(client),
+        )
+        assert started.status_code == 200
+        authorization = started.json()
+        state = parse_qs(urlsplit(authorization["authorization_url"]).query)["state"][0]
+
+    async def deny(request: Request):
+        del request
+        raise HTTPException(status_code=401)
+
+    anonymous_app = create_app(authorize=deny, origin=ORIGIN)
+    install_integrations(anonymous_app, deny, manager=manager)
+    with TestClient(anonymous_app, base_url=ORIGIN) as anonymous:
+        denied = anonymous.get(
+            "/api/v1/integrations/oauth/callback?error=access_denied&state=whatever",
+            headers={"Sec-Fetch-Site": "cross-site"},
+            follow_redirects=False,
+        )
+        assert denied.status_code == 303
+        assert denied.headers["location"] == "/settings/integrations?oauth=error"
+
+        invalid = anonymous.get(
+            "/api/v1/integrations/oauth/callback?code=code-1&state=unknown",
+            headers={"Sec-Fetch-Site": "cross-site"},
+            follow_redirects=False,
+        )
+        assert invalid.status_code == 303
+        assert "oauth=error" in invalid.headers["location"]
+        assert "oauth_state_invalid" in invalid.headers["location"]
+        assert token_requests == []
+
+        callback = anonymous.get(
+            f"/api/v1/integrations/oauth/callback?code=code-1&state={state}",
+            headers={
+                "Sec-Fetch-Site": "cross-site",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Dest": "document",
+            },
+            follow_redirects=False,
+        )
+        assert callback.status_code == 303
+        assert callback.headers["location"] == "/settings/integrations?oauth=success"
+
+    assert len(token_requests) == 1
+    blob = json.loads(
+        asyncio.run(store.get_secret(owner_id, UUID(integration_id))) or "{}"
+    )
+    assert blob["access_token"] == "access-1"
+    assert blob["refresh_token"] == "refresh-1"
+
+
+def test_oauth_authorize_redirect_uri_uses_configured_origin_and_matches_cimd() -> None:
+    owner_id = uuid4()
+
+    async def authorize(request: Request) -> UUID:
+        del request
+        return owner_id
+
+    async def oauth_handler(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(404)
+
+    store = InMemoryIntegrationStore()
+    manager = MCPManager(
+        store,
+        oauth_http_transport=httpx2.MockTransport(oauth_handler),
+        validator=_public_validator(),
+    )
+    app = FastAPI()
+    app.state.origin = "https://app.example.test"
+    install_integrations(app, authorize, manager=manager)
+    with TestClient(app, base_url="http://internal.test") as client:
+        created = client.post(
+            "/api/v1/integrations",
+            json=_http_body(
+                label="oauth-origin",
+                auth_type="oauth2",
+                oauth2_flow="authorization_code",
+                oauth2_authorization_url="https://auth.example.test/authorize",
+                oauth2_token_url="https://auth.example.test/token",
+                oauth2_client_id="client-id",
+                enabled=False,
+            ),
+            headers={"Origin": "https://other.example.test"},
+        )
+        assert created.status_code == 201
+        started = client.post(
+            f"/api/v1/integrations/{created.json()['id']}/oauth/authorize",
+            headers={"Origin": "https://other.example.test"},
+        )
+        assert started.status_code == 200
+        redirect_uri = started.json()["redirect_uri"]
+        assert (
+            redirect_uri
+            == "https://app.example.test/api/v1/integrations/oauth/callback"
+        )
+        metadata = client.get("/api/v1/integrations/oauth/client-metadata")
+        assert metadata.status_code == 200
+        assert metadata.json()["redirect_uris"] == [redirect_uri]
 
 
 def test_stdio_cwd_must_be_allowlisted() -> None:

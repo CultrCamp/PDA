@@ -78,6 +78,39 @@ test("WidgetScreen labels the widget rail without legacy screen wording", async 
     `WidgetScreen must not render legacy wording: ${markup.slice(0, 400)}`,
   );
   assert.match(markup, /class="widget-frame"/);
+  assert.ok(
+    !markup.includes("모두 닫기"),
+    "a single widget must not render a redundant close-all control",
+  );
+});
+
+test("WidgetScreen renders per-widget close and close-all controls for multiple widgets", async () => {
+  const { WidgetScreen } = await load("/src/MessageContent.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(WidgetScreen, {
+      parts: [
+        {
+          type: "widget",
+          widget_id: "card",
+          mode: "generated",
+          html: "<p>위젯 1</p>",
+          template_hash: "a".repeat(64),
+          widget_version: 1,
+        },
+        {
+          type: "widget",
+          widget_id: "clock",
+          mode: "generated",
+          html: "<p>위젯 2</p>",
+          template_hash: "b".repeat(64),
+          widget_version: 1,
+        },
+      ],
+    }),
+  );
+  assert.match(markup, /aria-label="위젯 card 닫기"/);
+  assert.match(markup, /aria-label="위젯 clock 닫기"/);
+  assert.match(markup, /모두 닫기/);
 });
 
 test("PWA status panel renders user-facing connection and server state copy", async () => {

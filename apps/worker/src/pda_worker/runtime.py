@@ -291,7 +291,7 @@ def build_chat_worker(
     chat_logging: bool = False,
     content_policy: ContentCapturePolicy | None = None,
     capture_writer: ContextCaptureWriter | None = None,
-    result_allowlists: Mapping[str, Collection[str]] | None = None,
+    result_allowlists: Mapping[str, Collection[str] | None] | None = None,
 ) -> ChatWorker:
     router = build_worker_router(
         config,
@@ -571,7 +571,7 @@ async def build_worker_from_provider_store(
     chat_logging: bool = False,
     content_policy: ContentCapturePolicy | None = None,
     capture_writer: ContextCaptureWriter | None = None,
-    result_allowlists: Mapping[str, Collection[str]] | None = None,
+    result_allowlists: Mapping[str, Collection[str] | None] | None = None,
 ) -> ChatWorker:
     router = await build_router_from_provider_store(
         provider_store,
@@ -624,7 +624,7 @@ class DynamicProviderChatWorker:
         chat_logging: bool = False,
         content_policy: ContentCapturePolicy | None = None,
         capture_writer: ContextCaptureWriter | None = None,
-        result_allowlists: Mapping[str, Collection[str]] | None = None,
+        result_allowlists: Mapping[str, Collection[str] | None] | None = None,
     ) -> None:
         self._chat_store = chat_store
         self._provider_store = provider_store
@@ -938,12 +938,12 @@ class DynamicAgentWorker:
 
     def _concrete_tool_policy(
         self, service: ToolService | None
-    ) -> tuple[dict[str, str], dict[str, frozenset[str]] | None]:
+    ) -> tuple[dict[str, str], dict[str, frozenset[str] | None] | None]:
         """Resolve server policy sources into concrete maps for SpecialistWorker."""
         if service is None:
             return {}, None
         tool_classes: dict[str, str] = {}
-        result_allowlists: dict[str, frozenset[str]] = {}
+        result_allowlists: dict[str, frozenset[str] | None] = {}
         for tool_id, registered in service.registry.tools.items():
             definition = registered.definition
             tool_class = resolve_tool_class(definition, self._tool_classes)

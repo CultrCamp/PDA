@@ -36,7 +36,7 @@ MCP 관리자가 프롬프트와 리소스(리소스 템플릿 포함)를 도구
 - `prompts/get`은 `params.name`과 `params.arguments`를 보내고, `resources/read`는 `params.uri`를 보낸다. 최신 요청에서는 `Mcp-Name` 헤더를 기존 Base64 센티널 인코딩 규칙으로 채운다.
 - `prompts/get` 결과는 `description`(선택)과 `messages`를 검증해 `role`이 `user`/`assistant`인지 확인한다. 텍스트는 길이를 제한하고 이미지·오디오는 `omitted: true`와 `mime_type`만 남기며, 임베드 리소스는 텍스트만 유지하고 blob은 생략한다. 리소스 링크는 URI·이름·설명·MIME 타입만 유지한다.
 - `resources/read` 결과는 `contents`의 `uri`·`mimeType`·`text`/`blob`을 검증한다. 텍스트는 길이를 제한하고 blob만 있는 항목은 `omitted: true`로 표시한다.
-- 두 결과 모두 `resultType`이 `input_required`이면 `MCPInputRequired`로 처리한다. 결과 페이로드는 12KB 이내로 제한해 기존 채팅 도구 결과 16KB 상한 안에 들어오게 한다.
+- 두 결과 모두 `resultType`이 `input_required`이면 `MCPInputRequired`로 처리한다. 결과 페이로드는 12KB 이내로 제한해 채팅 도구 결과 상한(2027-01-02 사용자 지시로 64KB, [MCP 스키마 소비와 사용자 MCP 결과 전달 스펙](mcp-schema-consume-result-delivery-spec.md)) 안에 들어오게 한다.
 - STDIO·Streamable HTTP 전송 모두 같은 메서드와 결과 파서를 구현한다. `MCPTransport` 프로토콜과 테스트용 `MockMCPTransport`도 같은 계약을 제공한다.
 
 ### 발견과 저장

@@ -51,6 +51,7 @@ from pda_api.logging_middleware import (
     RequestLoggingMiddleware,
     isolate_uvicorn_loggers,
 )
+from pda_api.mail_mcp import resolve_mail_mcp_executable
 from pda_api.mail_policy import MailPolicyBridge
 from pda_api.main import create_app
 from pda_api.provider_service import (
@@ -69,6 +70,11 @@ from pda_api.static_routes import install_pwa_static_routes
 from pda_api.tools import install_tools
 from pda_api.watchdog_heartbeat import build_watchdog_emitter, run_heartbeat_loop
 from pda_emotion import EmotionEngine
+from pda_file_storage import (
+    FileStorageConfig,
+    build_file_storage_provider,
+    default_file_storage_config,
+)
 from pda_logging import (
     ContentCaptureConfig,
     ContentCapturePolicy,
@@ -107,6 +113,10 @@ from pda_notifications.proactive import BriefingSource
 from pda_notifications.push import PushDispatcher
 from pda_notifications.service import NotificationService
 from pda_persistence.alembic_runner import apply_migrations
+from pda_persistence.attachments import (
+    backfill_legacy_attachment_blobs,
+    reap_pending_delete_blobs,
+)
 from pda_persistence.auth_store import PostgresNormalizedAuthStore
 from pda_persistence.character_speech import PostgresSpeechProfiles
 from pda_persistence.character_store import PostgresCharacters
@@ -219,6 +229,7 @@ POLL_INTERVAL_SECONDS = 1.0
 _TRANSIENT_REPLAY_FAILURES: frozenset[str] = frozenset(
     {"stabilization_failed", "target_state_unavailable"}
 )
+_ATTACHMENT_REAP_INTERVAL_SECONDS = 60.0
 
 
 def build_content_capture(
@@ -370,6 +381,48 @@ _SERVER_SAFE_RESULT_FIELDS: frozenset[str] = frozenset(
         "omitted",
     }
 )
+# Mail MCP and productivity mail tools return structured account/message fields
+# that the generic safe-field allowlist would otherwise strip. Sensitive keys
+# are still removed by ``strip_sensitive_keys`` after allowlist redaction.
+_MAIL_SAFE_RESULT_FIELDS: frozenset[str] = _SERVER_SAFE_RESULT_FIELDS | frozenset(
+    {
+        "accounts",
+        "account_id",
+        "id",
+        "label",
+        "mode",
+        "enabled",
+        "access",
+        "read",
+        "write",
+        "folder",
+        "messages",
+        "message",
+        "uid",
+        "uids",
+        "subject",
+        "sender",
+        "to",
+        "cc",
+        "date",
+        "snippet",
+        "body_text",
+        "attachments",
+        "filename",
+        "content_type",
+        "size",
+        "truncated",
+        "omitted",
+        "untrusted_data",
+        "marked_read",
+        "message_id",
+        "recipients",
+        "source",
+        "resource",
+        "data",
+        "text",
+    }
+)
 
 
 def server_tool_class(definition: ToolDefinition) -> str | None:
@@ -383,12 +436,21 @@ def server_tool_class(definition: ToolDefinition) -> str | None:
 
 def server_result_allowlist(
     definition: ToolDefinition, _tool_class: str | None
-) -> frozenset[str]:
-    """Resolve the server-owned result allowlist; unknown tools fail closed."""
+) -> frozenset[str] | None:
+    """Resolve the server-owned result allowlist; unknown tools fail closed.
+
+    ``None`` means no fixed field-name allowlist: user-registered MCP tools
+    define their own result shape, so the result keeps its fields and only
+    sensitive keys are stripped (ADR-017). It still travels as untrusted data.
+    """
     if definition.effect in IMMUTABLE_DENY or definition.effect not in ALLOW:
         return frozenset()
     if definition.tool_id == "widget.render":
         return WIDGET_RESULT_FIELDS
+    if definition.effect is Effect.USER_MCP:
+        return None
+    if definition.effect in {Effect.EMAIL_READ, Effect.EMAIL_WRITE}:
+        return _MAIL_SAFE_RESULT_FIELDS
     return _SERVER_SAFE_RESULT_FIELDS
 
 
@@ -521,11 +583,20 @@ def create_server_app(
     web_models_dir: Path | None = None,
     config_path: Path | None = None,
     boot_providers: tuple[InstallProviderConfig, ...] | None = None,
+    boot_file_storage: FileStorageConfig | None = None,
 ) -> FastAPI:
     migrations_path = migrations_dir or (ROOT / "migrations")
     dist_path = web_dist_dir or (ROOT / "apps/web/dist")
     models_path = web_models_dir or (ROOT / "apps/web/public/models")
     resolved_config_path = config_path or resolve_config_path()
+    install_config_path = resolved_config_path.expanduser().resolve()
+    bundled_command = resolve_bundled_command()
+    mail_mcp_command = resolve_mail_mcp_executable()
+    command_allowlist = frozenset(config.mcp_command_allowlist)
+    if bundled_command is not None:
+        command_allowlist = command_allowlist | {bundled_command}
+    if mail_mcp_command is not None:
+        command_allowlist = command_allowlist | {mail_mcp_command}
 
     auth_settings = AuthSettings(
         origin=config.origin,
@@ -620,7 +691,10 @@ def create_server_app(
                 ttl_seconds=config.ephemeral_ttl_seconds
             )
             chat_store = _AutoProvisionRoutingChat(
-                sessions, chat_cipher, ephemeral_store
+                sessions,
+                chat_cipher,
+                ephemeral_store,
+                file_storage=app.state.file_storage,
             )
             context_capture_store = PostgresContextCapture(
                 sessions,
@@ -711,11 +785,8 @@ def create_server_app(
             mail_accounts = MailAccountService(mail_store)
             app.state.mail = mail_store
             app.state.tools.mail_send = MailPolicyBridge(mail_accounts)
-            command_allowlist = frozenset(config.mcp_command_allowlist)
-            bundled_command = resolve_bundled_command()
-            if bundled_command is not None:
-                command_allowlist = command_allowlist | {bundled_command}
             app.state.bundled_mcp_command = bundled_command
+            app.state.mail_mcp_command = mail_mcp_command
             integration_store = PostgresIntegrationStore(sessions, chat_cipher)
             mcp_cwd_allowlist = frozenset(config.mcp_cwd_allowlist)
 
@@ -737,9 +808,14 @@ def create_server_app(
                         initialize_missing_slots=True,
                     )
                 except Exception:  # noqa: BLE001 - widget generation is optional.
-                    logger.info(
-                        "tool_widget_generator_unavailable integration_id=%s",
-                        integration.id,
+                    emit(
+                        "widget",
+                        "widget.template.generator_unavailable",
+                        level="warning",
+                        message="tool widget generator unavailable",
+                        outcome="failed",
+                        reason="generator_unavailable",
+                        fields={"integration_id": str(integration.id)},
                     )
                     return None
                 from pda_agent_runtime.tool_widget import (
@@ -1414,6 +1490,40 @@ def create_server_app(
                         )
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
+            async def attachment_reap_loop() -> None:
+                while True:
+                    try:
+                        await reap_pending_delete_blobs(
+                            sessions, getattr(app.state, "file_storage", None)
+                        )
+                    except Exception as exc:  # noqa: BLE001 - reaper stays alive.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "attachment_reap_error exception_class=%s reason=%s "
+                            "traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
+                    try:
+                        await backfill_legacy_attachment_blobs(
+                            sessions, getattr(app.state, "file_storage", None)
+                        )
+                    except Exception as exc:  # noqa: BLE001 - backfill stays isolated.
+                        exception_class, reason = classify_exception(exc)
+                        logger.error(
+                            "attachment_backfill_error exception_class=%s reason=%s "
+                            "traceback=%s",
+                            exception_class,
+                            reason,
+                            sanitize_traceback_text(
+                                "".join(traceback.format_exception(exc))
+                            ),
+                        )
+                    await asyncio.sleep(_ATTACHMENT_REAP_INTERVAL_SECONDS)
+
             async def source_loop(schedule: SourceSchedule) -> None:
                 async def scheduled_actor(*, revalidate: bool = False) -> Principal:
                     # The grant comes from server configuration. Recheck the owner
@@ -1462,6 +1572,7 @@ def create_server_app(
                         ),
                     )
                 )
+            reap_task = asyncio.create_task(attachment_reap_loop())
             emit(
                 "server",
                 "server.started",
@@ -1510,6 +1621,9 @@ def create_server_app(
                 app.state.emergency_journal = None
                 app.state.emergency_replay_report = None
                 app.state.backup_runtime = None
+                reap_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reap_task
                 with suppress(Exception):
                     await worker.aclose()
                 with suppress(Exception):
@@ -1542,6 +1656,7 @@ def create_server_app(
                 app.state.mail = None
                 app.state.mcp_manager = None
                 app.state.bundled_mcp_command = None
+                app.state.mail_mcp_command = None
                 app.state.widget_engine = None
                 app.state.notification_store = None
                 app.state.notification_channel_store = None
@@ -1576,6 +1691,11 @@ def create_server_app(
                 app.state.emergency_journal = None
                 app.state.emergency_replay_report = None
             app.state.backup_runtime = None
+            file_storage = getattr(app.state, "file_storage", None)
+            if file_storage is not None:
+                with suppress(Exception):
+                    await file_storage.aclose()
+            app.state.file_storage = None
             await engine.dispose()
             if redis_client is not None:
                 await redis_client.aclose()
@@ -1592,8 +1712,15 @@ def create_server_app(
     outbox_handlers: dict[str, Callable[[OutboxEvent], Awaitable[None]]] = {}
     app.state.outbox_handlers = outbox_handlers
     app.state.emergency_replay_report = None
+    app.state.install_config_path = install_config_path
+    app.state.bundled_mcp_command = bundled_command
+    app.state.mail_mcp_command = mail_mcp_command
+    app.state.mcp_command_allowlist = command_allowlist
     app.state.operational_log_ring_buffer = _OPERATIONAL_LOG_RING_BUFFER
     app.state.operational_log_file = config.resolved_logging.file
+    app.state.file_storage = build_file_storage_provider(
+        boot_file_storage or default_file_storage_config()
+    )
     # Keep request logging inside the existing request_context middleware so the
     # structured log trace_id matches the X-Trace-Id response/error contract.
     app.user_middleware.append(Middleware(RequestLoggingMiddleware))
@@ -1739,12 +1866,22 @@ def _handle_boot_config_error(exc: InstallConfigError, path: Path) -> None:
 
 
 LOCAL_TLS_DIR = ROOT / "deploy/.smoke-secrets/local-tls"
+DEFAULT_PORT = 9444
 
 
-def _listen_address(origin: str, bind_host: str | None = None) -> tuple[str, int]:
+def _listen_address(
+    origin: str,
+    bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
+) -> tuple[str, int]:
     parsed = urlsplit(origin)
-    host = "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
-    return host, 9444
+    if bind_host is not None:
+        host = bind_host
+    else:
+        host = (
+            "127.0.0.1" if parsed.hostname in ("localhost", "127.0.0.1") else "0.0.0.0"
+        )
+    return host, port
 
 
 def create_server_app_from_config() -> FastAPI:
@@ -1766,6 +1903,7 @@ def create_server_app_from_config() -> FastAPI:
         install.server,
         config_path=yaml_path,
         boot_providers=install.providers,
+        boot_file_storage=install.file_storage,
     )
 
 
@@ -1774,6 +1912,7 @@ def _run_bootstrap_setup(
     key_path: Path,
     cert_path: Path,
     bind_host: str | None = None,
+    port: int = DEFAULT_PORT,
 ) -> bool:
     """Serve the first-boot setup app; return True after the install YAML is saved."""
     _configure_bootstrap_logging()
@@ -1795,7 +1934,7 @@ def _run_bootstrap_setup(
     )
     if isinstance(app, FastAPI):
         app.user_middleware.append(Middleware(RequestLoggingMiddleware))
-    host, port = _listen_address(DEFAULT_ORIGIN, bind_host)
+    host, port = _listen_address(DEFAULT_ORIGIN, bind_host, port)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -1828,9 +1967,16 @@ def main(argv: list[str] | None = None) -> None:
             "Bind host (defaults to 127.0.0.1 for localhost origins, otherwise 0.0.0.0)"
         ),
     )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help="Bind port (default: 9444)",
+    )
     args = parser.parse_args(argv)
     yaml_path = resolve_config_path(args.config)
     bind_host = args.host
+    bind_port = args.port
     key_path, cert_path = _ensure_localhost_cert(LOCAL_TLS_DIR)
     while True:
         install: InstallConfig | None
@@ -1840,12 +1986,14 @@ def main(argv: list[str] | None = None) -> None:
             _handle_boot_config_error(exc, yaml_path)
             install = None
         if install is None:
-            if not _run_bootstrap_setup(yaml_path, key_path, cert_path, bind_host):
+            if not _run_bootstrap_setup(
+                yaml_path, key_path, cert_path, bind_host, bind_port
+            ):
                 return
             continue
         config = install.server
         debug = config.debug
-        host, port = _listen_address(config.origin, bind_host)
+        host, port = _listen_address(config.origin, bind_host, bind_port)
         if debug:
             # The reloader parent must not open the log file: the spawned
             # factory child owns the file writer. Two processes rotating
@@ -1869,6 +2017,7 @@ def main(argv: list[str] | None = None) -> None:
                     str(ROOT / "packages/agent-runtime/src"),
                     str(ROOT / "packages/attachments/src"),
                     str(ROOT / "packages/emotion/src"),
+                    str(ROOT / "packages/file-storage/src"),
                     str(ROOT / "packages/memory/src"),
                     str(ROOT / "packages/notifications/src"),
                     str(ROOT / "packages/persistence/src"),
@@ -1883,6 +2032,7 @@ def main(argv: list[str] | None = None) -> None:
             config,
             config_path=yaml_path,
             boot_providers=install.providers,
+            boot_file_storage=install.file_storage,
         )
         uvicorn.run(
             app,

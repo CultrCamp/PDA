@@ -74,6 +74,7 @@ from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     AttachmentGone,
+    AttachmentStorageUnavailable,
     ChatCapacity,
     ChatConflict,
     ChatDiagnostics,
@@ -610,6 +611,22 @@ def create_app(
             410,
             "attachment_unavailable",
             ATTACHMENT_ERROR_MESSAGES["attachment_unavailable"],
+        )
+
+    @app.exception_handler(AttachmentStorageUnavailable)
+    async def attachment_storage_unavailable(
+        request: Request, exc: AttachmentStorageUnavailable
+    ) -> Response:
+        logger.error(
+            "attachment_storage_unavailable trace_id=%s exception_class=%s",
+            request.state.trace_id,
+            type(exc).__name__,
+        )
+        return error(
+            request,
+            503,
+            "storage_unavailable",
+            "파일 저장소에 연결할 수 없습니다.",
         )
 
     @app.exception_handler(RetentionConflict)

@@ -45,6 +45,9 @@ from pda_security.tools import (
     unavailable_tool_error,
 )
 
+# Hard bound for one tool result before the model-facing bound applies.
+MAX_TOOL_RESULT_BYTES = 131072
+
 
 class ToolService:
     def __init__(
@@ -489,16 +492,52 @@ class ToolService:
         arguments: dict[str, JsonValue],
     ) -> ExecutionReceipt:
         principal = await reader()
-        failure = None
+        failure: ToolError | None = None
+        # Resolve the tool, revalidate the principal, and evaluate policy before
+        # opening the claim transaction. These callbacks may consult the
+        # session/lease or policy stores, and holding the claim lock across
+        # another database connection would deadlock single-connection test
+        # databases such as PGlite.
+        try:
+            if await reader(revalidate=True) != principal:
+                raise ToolError("principal_changed")
+            tool, validated, decision = await self.resolve_async(
+                tool_id, arguments, principal
+            )
+        except ToolError as exc:
+            failure = exc
+        except ToolUnavailable:
+            self._emit_audit_write_failed(action="execute_claim", stage="claim")
+            raise ToolError("tool_claim_unavailable", 503) from None
+        if failure is not None:
+            try:
+                async with self.store.transaction(
+                    call_id, principal.owner_id
+                ) as tx:
+                    tx.audit.append(
+                        self.audit(
+                            principal,
+                            tx.call.trace,
+                            tx.call.tool_id,
+                            "denied",
+                            failure.code,
+                            call=tx.call,
+                            namespace=self._namespace_of(tx.call.tool_id),
+                        )
+                    )
+            except ToolUnavailable:
+                self._emit_audit_write_failed(
+                    action="execute_claim", stage="claim"
+                )
+                raise ToolError("tool_claim_unavailable", 503) from None
+            raise failure
         try:
             async with self.store.transaction(call_id, principal.owner_id) as tx:
                 try:
-                    if await reader(revalidate=True) != principal:
-                        raise ToolError("principal_changed")
                     if tx.call.legacy_obsolete:
                         raise ToolError("legacy_approval_record_obsolete", 409)
-                    tool, validated = await self.check_async(
-                        tx.call, principal, tool_id, arguments
+                    self._check_binding(
+                        tx.call, principal, tool, validated, decision
                     )
                     if tx.call.status != "ready":
                         raise ToolError("tool_call_already_claimed", 409)
@@ -567,7 +606,7 @@ class ToolService:
                 encoded_result = canonical(result)
             except (TypeError, ValueError):
                 raise ValueError("Invalid tool result") from None
-            if len(encoded_result) > 32768:
+            if len(encoded_result) > MAX_TOOL_RESULT_BYTES:
                 raise ValueError("Invalid tool result")
         except asyncio.CancelledError:
             try:

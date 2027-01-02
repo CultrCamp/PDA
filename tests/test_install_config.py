@@ -14,6 +14,7 @@ import yaml
 from pydantic import ValidationError
 
 import pda_persistence.install_config as install_config_module
+from pda_file_storage import DEFAULT_ROOT_DIR, S3CompatibleConfig, SystemFileIOConfig
 from pda_persistence.env_config import (
     ServerEnvConfig,
     ServerLoggingConfig,
@@ -126,8 +127,12 @@ def test_install_config_round_trips_and_excludes_unrelated_data(tmp_path: Path) 
     loaded = load_install_config(path)
     assert loaded == config
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert set(raw) == {"schema_version", "server", "providers"}
+    assert set(raw) == {"schema_version", "server", "providers", "file_storage"}
     assert raw["schema_version"] == 1
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": DEFAULT_ROOT_DIR,
+    }
     assert raw["server"]["postgres_host"] == "db.example.test"
     assert raw["server"]["postgres_port"] == 5432
     assert raw["server"]["postgres_database"] == "pda"
@@ -1310,3 +1315,310 @@ def test_load_install_config_for_boot_legacy_log_file_populates_resolved_logging
     assert resolved.max_bytes == 4096
     assert resolved.backup_count == 3
     assert resolved.chat_logging is True
+
+
+def test_install_config_defaults_file_storage_when_missing(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.yaml"
+    path.write_text(
+        yaml.safe_dump(_raw_install_data(), sort_keys=False), encoding="utf-8"
+    )
+
+    loaded = load_install_config(path)
+
+    assert loaded.schema_version == 1
+    assert loaded.file_storage == SystemFileIOConfig()
+    assert isinstance(loaded.file_storage, SystemFileIOConfig)
+    assert loaded.file_storage.adapter_type == "system_file_io"
+    assert loaded.file_storage.root_dir == DEFAULT_ROOT_DIR
+
+
+def test_install_config_round_trips_file_storage(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    root = tmp_path / "files"
+    config = InstallConfig(
+        schema_version=1,
+        server=_server(),
+        providers=(),
+        file_storage=SystemFileIOConfig(root_dir=str(root)),
+    )
+
+    write_install_config(path, config)
+
+    loaded = load_install_config(path)
+    assert loaded == config
+    assert isinstance(loaded.file_storage, SystemFileIOConfig)
+    assert loaded.file_storage.root_dir == str(root)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": str(root),
+    }
+
+
+def test_normalized_install_yaml_preserves_file_storage() -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {
+        "adapter_type": "system_file_io",
+        "root_dir": "  ./data/files  ",
+    }
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    assert rendered_raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": "./data/files",
+    }
+
+    loaded = parse_normalized_install_yaml(rendered)
+    assert isinstance(loaded.file_storage, SystemFileIOConfig)
+    assert loaded.file_storage.root_dir == "./data/files"
+
+
+def test_boot_loader_backfill_records_default_file_storage(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    _write_legacy_install_config(path, log_max_bytes=4096)
+
+    loaded = load_install_config_for_boot(path)
+
+    assert loaded.file_storage == SystemFileIOConfig()
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "system_file_io",
+        "root_dir": DEFAULT_ROOT_DIR,
+    }
+
+
+@pytest.mark.parametrize(
+    "file_storage",
+    [
+        {"adapter_type": "s3_compatible"},
+        {"adapter_type": "unknown"},
+        {"adapter_type": "system_file_io", "endpoint": "https://s3.test"},
+        {"adapter_type": "system_file_io", "root_dir": ""},
+        {"adapter_type": "system_file_io", "root_dir": "   "},
+        {"adapter_type": "system_file_io", "root_dir": "a" * 4097},
+        {"root_dir": "files", "unknown_key": True},
+        [],
+    ],
+)
+def test_install_config_rejects_invalid_file_storage(file_storage: object) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = file_storage
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert any(item["field"].startswith("file_storage") for item in error.value.fields)
+
+
+def test_install_config_file_storage_error_never_echoes_input() -> None:
+    secret = "sk-file-storage-secret-value"
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {"adapter_type": secret}
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert secret not in str(error.value)
+    assert secret not in str(error.value.fields)
+    assert "file_storage" in {item["field"] for item in error.value.fields}
+
+
+@pytest.mark.parametrize("root_dir", ["files\x00dir", "files\ndir", "files\x7fdir"])
+def test_install_config_rejects_control_characters_in_file_storage_root_dir(
+    root_dir: str,
+) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {
+        "adapter_type": "system_file_io",
+        "root_dir": root_dir,
+    }
+
+    with pytest.raises(InstallConfigError) as error:
+        parse_normalized_install_yaml(yaml.safe_dump(raw_data, sort_keys=False))
+
+    assert error.value.code == "invalid_config"
+    assert [item["field"] for item in error.value.fields] == [
+        "file_storage.system_file_io.root_dir"
+    ]
+    assert all(root_dir not in item["message"] for item in error.value.fields)
+
+    with pytest.raises(ValidationError):
+        SystemFileIOConfig(root_dir=root_dir)
+
+
+def _s3_file_storage_data(**overrides: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "adapter_type": "s3_compatible",
+        "endpoint": "https://s3.example.test:9443",
+        "bucket": "pda-files",
+        "access_key_id": "access-key-id",
+        "secret_access_key": "s3-secret-value",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_install_config_loads_s3_file_storage_defaults_and_round_trips(
+    tmp_path: Path,
+) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = {
+        "adapter_type": "s3_compatible",
+        "endpoint": "https://s3.example.test:9443",
+        "bucket": "pda-files",
+        "access_key_id": "access-key-id",
+        "secret_access_key": "s3-secret-value",
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(raw_data, sort_keys=False), encoding="utf-8")
+
+    loaded = load_install_config(path)
+
+    file_storage = loaded.file_storage
+    assert isinstance(file_storage, S3CompatibleConfig)
+    assert file_storage.endpoint == "https://s3.example.test:9443"
+    assert file_storage.bucket == "pda-files"
+    assert file_storage.access_key_id == "access-key-id"
+    assert file_storage.secret_access_key == "s3-secret-value"
+    assert file_storage.region == "us-east-1"
+    assert file_storage.prefix == "pda"
+    assert file_storage.path_style is False
+    assert file_storage.timeout_seconds == 30.0
+    assert file_storage.connect_timeout_seconds == 5.0
+
+    output = tmp_path / "round-trip.yaml"
+    write_install_config(output, loaded)
+    assert load_install_config(output) == loaded
+    raw = yaml.safe_load(output.read_text(encoding="utf-8"))
+    assert raw["file_storage"] == {
+        "adapter_type": "s3_compatible",
+        "endpoint": "https://s3.example.test:9443",
+        "region": "us-east-1",
+        "bucket": "pda-files",
+        "prefix": "pda",
+        "access_key_id": "access-key-id",
+        "secret_access_key": "s3-secret-value",
+        "path_style": False,
+        "timeout_seconds": 30.0,
+        "connect_timeout_seconds": 5.0,
+    }
+
+
+def test_install_config_round_trips_s3_secret_with_yaml_special_characters(
+    tmp_path: Path,
+) -> None:
+    secret = "p@ss:word#1 & 'single' \"double\" [x] {y} %*!|>`\\?,"
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = _s3_file_storage_data(
+        secret_access_key=secret,
+        prefix="tenant/files",
+        path_style=True,
+        timeout_seconds=12.5,
+        connect_timeout_seconds=2.5,
+    )
+
+    rendered = render_normalized_install_yaml(raw_data)
+    rendered_raw = yaml.safe_load(rendered)
+    assert rendered_raw["file_storage"]["secret_access_key"] == secret
+
+    loaded = parse_normalized_install_yaml(rendered)
+    assert isinstance(loaded.file_storage, S3CompatibleConfig)
+    assert loaded.file_storage.secret_access_key == secret
+    assert loaded.file_storage.prefix == "tenant/files"
+    assert loaded.file_storage.path_style is True
+    assert loaded.file_storage.timeout_seconds == 12.5
+    assert loaded.file_storage.connect_timeout_seconds == 2.5
+
+    path = tmp_path / "config.yaml"
+    write_install_config(path, loaded)
+    reloaded = load_install_config(path)
+    assert reloaded == loaded
+    assert isinstance(reloaded.file_storage, S3CompatibleConfig)
+    assert reloaded.file_storage.secret_access_key == secret
+
+
+@pytest.mark.parametrize(
+    ("file_storage", "expected_field"),
+    [
+        (
+            _s3_file_storage_data(adapter_type="system_file_io"),
+            "file_storage.system_file_io.endpoint",
+        ),
+        (
+            _s3_file_storage_data(root_dir="/tmp/files"),
+            "file_storage.s3_compatible.root_dir",
+        ),
+        (
+            _s3_file_storage_data(allow_private_network=True),
+            "file_storage.s3_compatible.allow_private_network",
+        ),
+        (
+            _s3_file_storage_data(unknown_key=True),
+            "file_storage.s3_compatible.unknown_key",
+        ),
+        (
+            {k: v for k, v in _s3_file_storage_data().items() if k != "endpoint"},
+            "file_storage.s3_compatible.endpoint",
+        ),
+        (
+            {k: v for k, v in _s3_file_storage_data().items() if k != "bucket"},
+            "file_storage.s3_compatible.bucket",
+        ),
+        (
+            {k: v for k, v in _s3_file_storage_data().items() if k != "access_key_id"},
+            "file_storage.s3_compatible.access_key_id",
+        ),
+        (
+            {
+                k: v
+                for k, v in _s3_file_storage_data().items()
+                if k != "secret_access_key"
+            },
+            "file_storage.s3_compatible.secret_access_key",
+        ),
+        (
+            _s3_file_storage_data(endpoint="ftp://127.0.0.1:9000"),
+            "file_storage.s3_compatible.endpoint",
+        ),
+        (
+            _s3_file_storage_data(secret_access_key="s3-secret\x00value"),
+            "file_storage.s3_compatible.secret_access_key",
+        ),
+        (
+            {**_s3_file_storage_data(), "adapter_type": "unknown"},
+            "file_storage",
+        ),
+    ],
+)
+def test_install_config_rejects_invalid_s3_file_storage_without_echoing_secret(
+    tmp_path: Path,
+    file_storage: dict[str, object],
+    expected_field: str,
+) -> None:
+    raw_data = _raw_install_data()
+    raw_data["file_storage"] = file_storage
+    yaml_text = yaml.safe_dump(raw_data, sort_keys=False)
+
+    with pytest.raises(InstallConfigError) as parse_error:
+        parse_normalized_install_yaml(yaml_text)
+    with pytest.raises(InstallConfigError) as render_error:
+        render_normalized_install_yaml(raw_data)
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+    with pytest.raises(InstallConfigError) as load_error:
+        load_install_config(path)
+
+    secret_value = file_storage.get("secret_access_key")
+    for error in (parse_error.value, render_error.value, load_error.value):
+        assert error.code == "invalid_config"
+        fields = {item["field"] for item in error.fields}
+        assert any(
+            field == expected_field or field.startswith(f"{expected_field}.")
+            for field in fields
+        )
+        if isinstance(secret_value, str):
+            assert secret_value not in str(error)
+            assert secret_value not in str(error.fields)

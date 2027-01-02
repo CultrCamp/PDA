@@ -146,6 +146,60 @@ test("assistant reply renders LaTeX math while preserving surrounding plain text
   }
 });
 
+test("assistant reply renders markdown blocks with internal horizontal scrolling", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startOwnerPage(page);
+    child = harness.child;
+    meta = harness.meta;
+    await send(page, "/markdown");
+    await expect(page.locator("main")).toHaveAttribute("data-reply-state", "final");
+    const caption = page.getByRole("region", { name: "에이전트 응답" });
+
+    await expect(caption.locator(".markdown-body h1")).toHaveText("점검 결과");
+    await expect(caption.locator(".markdown-body h2")).toHaveText("요약");
+    await expect(caption.locator(".markdown-body ul li")).toHaveCount(3);
+    await expect(caption.locator(".markdown-body hr")).toHaveCount(1);
+    await expect(caption.locator(".markdown-body strong")).toHaveText("굵게");
+    await expect(caption.locator(".markdown-inline-code")).toHaveText("인라인 코드");
+
+    const tableScroll = caption.locator(".markdown-table-scroll");
+    await expect(tableScroll.locator("table th")).toHaveCount(7);
+    await expect(tableScroll.locator("tbody tr")).toHaveCount(3);
+    expect(
+      await tableScroll.evaluate((node) => node.scrollWidth > node.clientWidth),
+    ).toBe(true);
+
+    await expect(caption.locator(".markdown-code-scroll .hljs-keyword").first()).toBeVisible();
+    await expect(caption.locator(".markdown-code-scroll .hljs-string").first()).toBeVisible();
+
+    const mermaid = caption.locator(".markdown-mermaid");
+    await expect(mermaid).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
+    await expect(mermaid.locator("svg")).toBeVisible();
+    const mermaidScroll = mermaid.locator(".markdown-mermaid-scroll");
+    expect(
+      await mermaidScroll.evaluate((node) => node.scrollWidth > node.clientWidth),
+    ).toBe(true);
+
+    const bubble = caption.locator(".chat-bubble-assistant");
+    expect(
+      await bubble.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+    ).toBe(true);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      ),
+    ).toBe(true);
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 test("cancelled slow widget turn leaves no widget in WidgetRail or bubble (US-14.20)", async ({
   page,
 }) => {
@@ -287,6 +341,57 @@ test("single placement-free generated widget renders only in WidgetRail", async 
     const rail = page.locator(".widget-rail .widget-screen");
     await expect(rail.locator(".widget-frame")).toHaveCount(1);
     await expect(page.locator(".widget-frame")).toHaveCount(1);
+    await expect(
+      page
+        .frameLocator(".widget-rail .widget-screen .widget-frame iframe")
+        .locator(".single-widget"),
+    ).toHaveText("단일 위젯 데이터");
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
+test("manual widget close hides one or all widgets until a new widget set arrives", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startOwnerPage(page);
+    child = harness.child;
+    meta = harness.meta;
+    await send(page, "/widget");
+    const rail = page.locator(".widget-rail .widget-screen");
+    await expect(rail.locator(".widget-frame")).toHaveCount(2);
+
+    await page.getByRole("button", { name: "모두 닫기" }).click();
+    await expect(page.locator(".widget-rail .widget-frame")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "모두 닫기" })).toHaveCount(0);
+
+    // A new turn is a new widget set even when the rendered widgets are identical.
+    await send(page, "/widget");
+    await expect(rail.locator(".widget-frame")).toHaveCount(2);
+
+    await page.getByRole("button", { name: "위젯 1 닫기" }).click();
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
+    await expect(
+      page
+        .frameLocator(".widget-rail .widget-screen .widget-frame iframe")
+        .locator(".screen-widget"),
+    ).toHaveText("전용 화면 데이터");
+
+    // A text-only follow-up keeps the sticky widget set and its dismissed state.
+    await send(page, "후속 메시지");
+    await expect(
+      page.getByText("모의 응답입니다. 메시지를 받았어요.", { exact: true }),
+    ).toBeVisible();
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
+
+    // A newer widget set replaces the rail and clears manual dismissal.
+    await send(page, "/widget-single");
+    await expect(rail.locator(".widget-frame")).toHaveCount(1);
     await expect(
       page
         .frameLocator(".widget-rail .widget-screen .widget-frame iframe")

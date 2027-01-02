@@ -13,6 +13,7 @@ from pda_logging.redaction import (
     enforce_line_bytes,
     filter_allowed_fields,
     redact_path,
+    redact_sensitive_text,
     sanitize_control_chars,
     sanitize_fields,
 )
@@ -431,6 +432,8 @@ def test_redact_path_redacts_urls_with_query_tokens() -> None:
         "logging_content_sink_unavailable",
         "tool_outcome_unknown",
         "some-kebab-case-tool-identifier",
+        "Context7-get-upgrade-guide",
+        "Context7-resolve-library-id",
         "UPPERCASE_IDENTIFIER_WITHOUT_LOWERCASE",
     ],
 )
@@ -454,6 +457,17 @@ def test_sanitize_fields_still_redacts_real_base64_blobs() -> None:
     result = sanitize_fields({"payload": payload})
 
     assert result["payload"] == "<redacted-base64>"
+
+
+def test_hash_placeholder_stays_readable_while_real_hashes_are_redacted() -> None:
+    placeholder = redact_sensitive_text(
+        "chat_tool_call tool_id=x outcome=succeeded result_sha256=-"
+    )
+    assert placeholder.endswith("result_sha256=-")
+
+    real = redact_sensitive_text("chat_tool_call result_sha256=" + "a" * 64)
+    assert "a" * 64 not in real
+    assert "result_sha256=<redacted-hash>" in real
 
 
 def test_sanitize_control_chars_escapes_lone_surrogates() -> None:

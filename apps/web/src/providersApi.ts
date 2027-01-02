@@ -1,5 +1,19 @@
-import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { authenticatedFetch, csrfToken, passkey } from "./authApi.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
+
+const STEP_UP_CODES: ReadonlySet<string> = new Set([
+  "step_up_required",
+  "reauth_required",
+]);
+
+type ProviderReauth = () => Promise<void>;
+
+let providerReauth: ProviderReauth = () => passkey("reauth-options");
+
+/** Test hook: replace the Passkey step-up callback used after a 403 challenge. */
+export function setProviderReauthHandler(handler: ProviderReauth | null): void {
+  providerReauth = handler ?? (() => passkey("reauth-options"));
+}
 
 export type AICapability = "llm" | "stt" | "tts" | "embedding" | "vision";
 export type DecisionProviderCapability = "decision";
@@ -252,20 +266,23 @@ export const ERROR_LABELS: Record<string, string> = {
   duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
   provider_disabled:
     "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요.",
+  step_up_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
+  reauth_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
 };
 
 export class ProviderRequestError extends Error {
-  constructor(
-    public readonly code: string,
-    message: string,
-    public readonly status: number,
-  ) {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
     super(message);
     this.name = "ProviderRequestError";
+    this.code = code;
+    this.status = status;
   }
 }
 
-export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function sendProviderRequest(path: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (method !== "GET" && method !== "HEAD") {
@@ -281,18 +298,46 @@ export async function providerApiFetch<T>(path: string, init: RequestInit = {}):
     headers,
   });
   if (isSessionExpiredStatus(response.status)) expireSession();
-  if (!response.ok) {
-    let message = "Provider 요청을 처리할 수 없습니다.";
-    let code = "provider_request_failed";
-    try {
-      const payload = (await response.json()) as { code?: string; message?: string };
-      if (payload.code) code = payload.code;
-      message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new ProviderRequestError(code, message, response.status);
+  return response;
+}
+
+async function providerFailure(response: Response): Promise<{
+  code: string;
+  message: string;
+}> {
+  let message = "Provider 요청을 처리할 수 없습니다.";
+  let code = "provider_request_failed";
+  try {
+    const payload = (await response.json()) as { code?: string; message?: string };
+    if (payload.code) code = payload.code;
+    message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
+  } catch {
+    // ignore non-JSON error body
   }
+  return { code, message };
+}
+
+async function readProviderResponse<T>(response: Response): Promise<T> {
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+export async function providerApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const isMutation = method !== "GET" && method !== "HEAD";
+  let response = await sendProviderRequest(path, init);
+  if (!response.ok) {
+    let failure = await providerFailure(response);
+    if (isMutation && response.status === 403 && STEP_UP_CODES.has(failure.code)) {
+      // Provider mutations are sensitive routes: the server answers
+      // step_up_required when recent WebAuthn UV is missing. Ask for the
+      // Passkey step-up once, then retry with the rotated CSRF token.
+      await providerReauth();
+      response = await sendProviderRequest(path, init);
+      if (response.ok) return readProviderResponse<T>(response);
+      failure = await providerFailure(response);
+    }
+    throw new ProviderRequestError(failure.code, failure.message, response.status);
+  }
+  return readProviderResponse<T>(response);
 }
