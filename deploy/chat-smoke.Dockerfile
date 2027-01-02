@@ -14,6 +14,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY apps/api/ apps/api/
+COPY apps/watchdog/ apps/watchdog/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 RUN uv sync --locked --no-dev --no-editable --no-python-downloads \
