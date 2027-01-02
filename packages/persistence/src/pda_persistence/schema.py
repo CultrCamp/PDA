@@ -433,6 +433,7 @@ character_bundle = Table(
     Column("provider_id", _uuid(), nullable=True),
     Column("voice", Text, nullable=True),
     Column("voice_style", Text, nullable=True),
+    Column("voice_style_description", Text, nullable=True),
     UniqueConstraint("id", "persona_id", name="character_bundle_id_persona_id_key"),
     UniqueConstraint("id", "owner_id", name="character_bundle_id_owner_unique"),
     ForeignKeyConstraint(
@@ -464,6 +465,12 @@ character_bundle = Table(
     CheckConstraint(
         "voice_style IS NULL OR length(voice_style) BETWEEN 1 AND 200",
         name="character_bundle_voice_style_check",
+    ),
+    CheckConstraint(
+        "voice_style_description IS NULL OR "
+        "(voice_style_description = btrim(voice_style_description, E' \\t\\r\\n') "
+        "AND length(voice_style_description) BETWEEN 1 AND 2000)",
+        name="character_bundle_voice_style_description_check",
     ),
     CheckConstraint(
         "(voice IS NULL AND voice_style IS NULL) OR provider_id IS NOT NULL",

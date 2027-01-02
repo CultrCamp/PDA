@@ -176,6 +176,7 @@ class PostgresCharacters:
                         character_bundle.c.provider_id,
                         character_bundle.c.voice,
                         character_bundle.c.voice_style,
+                        character_bundle.c.voice_style_description,
                         persona.c.core_version,
                         persona_traits.c.tone,
                         persona_traits.c.base_system_prompt_cipher,
@@ -463,6 +464,7 @@ class PostgresCharacters:
                     provider_id=body.provider_id,
                     voice=body.voice,
                     voice_style=body.style,
+                    voice_style_description=body.voice_style_description,
                 )
             )
             if body.legacy_persona_id is not None:
@@ -600,11 +602,19 @@ class PostgresCharacters:
                 .with_for_update()
             )
             current = await self._get(session, owner_id, character_id)
+            has_voice_style_description = (
+                "voice_style_description" in body.model_fields_set
+            )
             if current.version != body.expected_version:
                 if (
                     current.version == body.expected_version + 1
                     and current.personality.tone == body.tone
                     and current.personality.system_prompt == body.system_prompt
+                    and (
+                        not has_voice_style_description
+                        or current.voice.voice_style_description
+                        == body.voice_style_description
+                    )
                 ):
                     return current
                 raise CharacterConflict("character_version_conflict")
@@ -651,13 +661,20 @@ class PostgresCharacters:
                     reason="user edit",
                 )
             )
+            personality_values: dict[str, object] = {
+                "version": character_bundle.c.version + 1
+            }
+            if has_voice_style_description:
+                personality_values["voice_style_description"] = (
+                    body.voice_style_description
+                )
             await session.execute(
                 update(character_bundle)
                 .where(
                     character_bundle.c.id == character_id,
                     character_bundle.c.owner_id == owner_id,
                 )
-                .values(version=character_bundle.c.version + 1)
+                .values(**personality_values)
             )
             await self._sync_active_bundle_version(
                 session, owner_id, character_id, current.version + 1
@@ -702,12 +719,20 @@ class PostgresCharacters:
                 .with_for_update()
             )
             current = await self._get(session, owner_id, character_id)
+            has_voice_style_description = (
+                "voice_style_description" in body.model_fields_set
+            )
             if current.version != body.expected_version:
                 if (
                     current.version == body.expected_version + 1
                     and current.voice.provider_id == body.provider_id
                     and current.voice.voice == body.voice
                     and current.voice.style == body.style
+                    and (
+                        not has_voice_style_description
+                        or current.voice.voice_style_description
+                        == body.voice_style_description
+                    )
                 ):
                     return current
                 raise CharacterConflict("character_version_conflict")
@@ -734,18 +759,21 @@ class PostgresCharacters:
                     raise CharacterConflict("voice_source_unavailable")
             elif body.voice is not None or body.style is not None:
                 raise CharacterConflict("voice_source_required")
+            voice_values: dict[str, object] = {
+                "provider_id": body.provider_id,
+                "voice": body.voice,
+                "voice_style": body.style,
+                "version": character_bundle.c.version + 1,
+            }
+            if has_voice_style_description:
+                voice_values["voice_style_description"] = body.voice_style_description
             await session.execute(
                 update(character_bundle)
                 .where(
                     character_bundle.c.id == character_id,
                     character_bundle.c.owner_id == owner_id,
                 )
-                .values(
-                    provider_id=body.provider_id,
-                    voice=body.voice,
-                    voice_style=body.style,
-                    version=character_bundle.c.version + 1,
-                )
+                .values(**voice_values)
             )
             await self._sync_active_bundle_version(
                 session, owner_id, character_id, current.version + 1

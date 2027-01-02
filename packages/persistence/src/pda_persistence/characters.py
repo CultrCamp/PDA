@@ -17,6 +17,9 @@ type ShortText = Annotated[
 type VoiceText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
+type VoiceStyleDescription = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+]
 type ModelId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 type RigPath = Annotated[
     str,
@@ -86,6 +89,7 @@ class CharacterCreate(StrictModel):
     provider_id: UUID | None = None
     voice: VoiceText | None = None
     style: VoiceText | None = None
+    voice_style_description: VoiceStyleDescription | None = None
     legacy_persona_id: UUID | None = None
 
 
@@ -109,6 +113,7 @@ class VoiceConfiguration(StrictModel):
     provider_id: UUID | None = None
     voice: VoiceText | None = None
     style: VoiceText | None = None
+    voice_style_description: VoiceStyleDescription | None = None
 
 
 class CharacterBundle(StrictModel):
@@ -142,6 +147,7 @@ class PersonalityUpdate(StrictModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
     ]
     system_prompt: Annotated[str, Field(max_length=16000)]
+    voice_style_description: VoiceStyleDescription | None = None
 
 
 class VoiceUpdate(StrictModel):
@@ -149,6 +155,7 @@ class VoiceUpdate(StrictModel):
     provider_id: UUID | None = None
     voice: VoiceText | None = None
     style: VoiceText | None = None
+    voice_style_description: VoiceStyleDescription | None = None
 
 
 def bundle_from_row(
@@ -176,5 +183,6 @@ def bundle_from_row(
             "provider_id": row["provider_id"],
             "voice": row["voice"],
             "style": row["voice_style"],
+            "voice_style_description": row.get("voice_style_description"),
         },
     )

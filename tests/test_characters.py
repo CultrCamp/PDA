@@ -9,7 +9,10 @@ from pda_persistence.characters import (
     CharacterBundle,
     CharacterCreate,
     ModelUpdate,
+    PersonalityUpdate,
+    VoiceConfiguration,
     VoiceUpdate,
+    bundle_from_row,
 )
 
 
@@ -115,6 +118,84 @@ def test_character_voice_options_are_character_owned_and_bounded():
             CharacterCreate(name="초과", model_id="iruka", style=bad)
         with pytest.raises(ValidationError):
             VoiceUpdate(expected_version=1, style=bad)
+
+
+def test_character_voice_style_description_is_optional_and_bounded():
+    description = "  A calm, mature voice with a warm timbre and steady pace.  "
+    character = CharacterCreate(
+        name="음성 캐릭터",
+        model_id="iruka",
+        voice_style_description=description,
+    )
+    assert character.voice_style_description == description.strip()
+    assert (
+        CharacterCreate(name="기본", model_id="iruka").voice_style_description is None
+    )
+
+    omitted = PersonalityUpdate(expected_version=1, tone="kind", system_prompt="")
+    assert omitted.voice_style_description is None
+    assert "voice_style_description" not in omitted.model_fields_set
+    updated = PersonalityUpdate(
+        expected_version=1,
+        tone="kind",
+        system_prompt="",
+        voice_style_description=description,
+    )
+    assert updated.voice_style_description == description.strip()
+    assert "voice_style_description" in updated.model_fields_set
+    cleared = PersonalityUpdate(
+        expected_version=1,
+        tone="kind",
+        system_prompt="",
+        voice_style_description=None,
+    )
+    assert "voice_style_description" in cleared.model_fields_set
+    assert cleared.voice_style_description is None
+
+    voice = VoiceUpdate(
+        expected_version=1, voice_style_description="A soft, clear voice."
+    )
+    assert voice.voice_style_description == "A soft, clear voice."
+    assert VoiceUpdate(expected_version=1).voice_style_description is None
+
+    for bad in ("", "   ", "x" * 2001):
+        with pytest.raises(ValidationError):
+            CharacterCreate(name="초과", model_id="iruka", voice_style_description=bad)
+        with pytest.raises(ValidationError):
+            PersonalityUpdate(
+                expected_version=1,
+                tone="kind",
+                system_prompt="",
+                voice_style_description=bad,
+            )
+        with pytest.raises(ValidationError):
+            VoiceUpdate(expected_version=1, voice_style_description=bad)
+        with pytest.raises(ValidationError):
+            VoiceConfiguration(character_id=uuid4(), voice_style_description=bad)
+
+
+def test_bundle_from_row_reads_optional_voice_style_description():
+    character_id = uuid4()
+    row = {
+        "id": character_id,
+        "name": "Synthetic",
+        "version": 1,
+        "persona_id": uuid4(),
+        "model_id": "iruka",
+        "rig_path": "/models/iruka/rig.json",
+        "provider_id": None,
+        "voice": None,
+        "voice_style": None,
+        "core_version": 1,
+        "tone": "kind",
+    }
+    assert bundle_from_row(row).voice.voice_style_description is None
+    assert (
+        bundle_from_row(
+            {**row, "voice_style_description": "A calm, low voice."}
+        ).voice.voice_style_description
+        == "A calm, low voice."
+    )
 
 
 @pytest.mark.parametrize(

@@ -2,9 +2,10 @@
 
 The character card is user-authored data. It is the only character-specific
 context sent to the model; no conversation, persona state, or emotion state is
-included. The speaking-style field stays out of the fill until the
-per-provider style research is settled (ADR-020, issue #87); only the tone
-field is suggested.
+included. The fill suggests the conversational ``tone`` and an independent
+``voice_style_description`` for voice pack design. The TTS provider ``style``
+field stays out of the fill until the per-provider style research is settled
+(ADR-020, issue #87).
 """
 
 import json
@@ -19,7 +20,8 @@ from pda_providers.llm import LLMMessage, LLMRequest
 
 MAX_CHARACTER_CARD_LENGTH = 16000
 MAX_TONE_LENGTH = 500
-MAX_FILL_RESPONSE_LENGTH = 4000
+MAX_VOICE_STYLE_DESCRIPTION_LENGTH = 2000
+MAX_FILL_RESPONSE_LENGTH = 8000
 
 
 def load_fill_prompt_bundle(
@@ -58,6 +60,7 @@ class CharacterCardFillInput:
 @dataclass(frozen=True, slots=True)
 class CharacterCardFill:
     tone: str
+    voice_style_description: str
 
 
 def build_character_card_fill_request(
@@ -92,12 +95,26 @@ def parse_character_card_fill(text: str) -> CharacterCardFill:
         payload = json.loads(raw)
     except ValueError as exc:
         raise CharacterCardFillError("Model response is not valid JSON") from exc
-    if not isinstance(payload, dict) or set(payload) != {"tone"}:
-        raise CharacterCardFillError("Model response must contain tone only")
+    if not isinstance(payload, dict) or set(payload) != {
+        "tone",
+        "voice_style_description",
+    }:
+        raise CharacterCardFillError(
+            "Model response must contain tone and voice_style_description only"
+        )
     tone = payload["tone"]
-    if not isinstance(tone, str):
+    voice_style_description = payload["voice_style_description"]
+    if not isinstance(tone, str) or not isinstance(voice_style_description, str):
         raise CharacterCardFillError("Model response fields must be strings")
     tone = tone.strip()
     if not tone or len(tone) > MAX_TONE_LENGTH:
         raise CharacterCardFillError("Model tone is empty or too long")
-    return CharacterCardFill(tone=tone)
+    voice_style_description = voice_style_description.strip()
+    if (
+        not voice_style_description
+        or len(voice_style_description) > MAX_VOICE_STYLE_DESCRIPTION_LENGTH
+    ):
+        raise CharacterCardFillError(
+            "Model voice_style_description is empty or too long"
+        )
+    return CharacterCardFill(tone=tone, voice_style_description=voice_style_description)

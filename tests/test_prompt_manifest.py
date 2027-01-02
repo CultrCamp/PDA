@@ -66,6 +66,7 @@ def _bundle_dir(
         "role",
         "input_schema",
         "output_schema",
+        "prompt_version",
     ),
     [
         (
@@ -74,6 +75,7 @@ def _bundle_dir(
             "character_card_fill",
             "CharacterCardFillInput",
             "CharacterCardFill",
+            2,
         ),
         (
             load_neutral_prompt_bundle,
@@ -81,6 +83,7 @@ def _bundle_dir(
             "neutral_calibration",
             "NeutralCalibrationRequest",
             "NeutralCalibrationProposal",
+            1,
         ),
         (
             load_vision_prompt_bundle,
@@ -88,6 +91,7 @@ def _bundle_dir(
             "vision",
             "VisionRequest",
             "VisionResult",
+            1,
         ),
     ],
 )
@@ -97,12 +101,13 @@ def test_packaged_prompt_bundles_expose_validated_metadata(
     role: str,
     input_schema: str,
     output_schema: str,
+    prompt_version: int,
 ) -> None:
     loaded = loader()
     assert isinstance(loaded, PromptBundle)
     assert loaded == bundle
     assert loaded.role == role
-    assert loaded.prompt_version == 1
+    assert loaded.prompt_version == prompt_version
     assert loaded.prompt_file == "prompt.md"
     assert (
         loaded.prompt_sha256

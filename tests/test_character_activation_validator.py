@@ -26,6 +26,7 @@ def _bundle(
     provider_id: UUID | None = None,
     voice: str | None = None,
     style: str | None = None,
+    voice_style_description: str | None = None,
 ) -> CharacterBundle:
     character_id = uuid4()
     return CharacterBundle(
@@ -44,6 +45,7 @@ def _bundle(
             "provider_id": provider_id,
             "voice": voice,
             "style": style,
+            "voice_style_description": voice_style_description,
         },
     )
 
@@ -136,6 +138,18 @@ def test_validator_accepts_a_valid_bundle(tmp_path: Path) -> None:
     )
     import asyncio
 
+    asyncio.run(validator.validate(OWNER_ID, target))
+
+
+def test_validator_accepts_voice_style_description_without_provider(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    target = _bundle(
+        voice_style_description="A calm, low voice with a steady pace.",
+    )
+    validator = _validator(_models(tmp_path), target=target)
     asyncio.run(validator.validate(OWNER_ID, target))
 
 

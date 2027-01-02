@@ -54,9 +54,7 @@ def _clean_logging_state() -> Iterator[None]:
 
 def _configure_capture() -> MemoryCaptureSink:
     capture = MemoryCaptureSink()
-    configure_logging(
-        LoggingRuntimeConfig(stream=io.StringIO(), extra_sinks=[capture])
-    )
+    configure_logging(LoggingRuntimeConfig(stream=io.StringIO(), extra_sinks=[capture]))
     return capture
 
 
@@ -330,7 +328,9 @@ def test_character_switch_audit_and_bridge_event_share_transition() -> None:
     assert bridge.write_failure_count == 0
 
 
-def test_character_switch_generation_uses_epoch_and_policy_version_is_consistent() -> None:
+def test_character_switch_generation_uses_epoch_and_policy_version_is_consistent() -> (
+    None
+):
     _configure_capture()
     target = _bundle("Target")
     bridge = CharacterAuditBridge()
@@ -549,7 +549,11 @@ def test_character_core_edit_and_binding_routes_audit_without_raw_content() -> N
         assert record.metadata["new_version"] == "2"
         assert record.metadata["generation"] == 2
         assert isinstance(record.metadata["generation"], int)
-    assert records[0].metadata["changed_fields"] == ["tone", "system_prompt"]
+    assert records[0].metadata["changed_fields"] == [
+        "tone",
+        "system_prompt",
+        "voice_style_description",
+    ]
     assert "bundle_version" not in records[0].metadata
     assert records[1].metadata["changed_fields"] == ["model_id", "rig_path"]
     assert records[1].metadata["bundle_version"] == "2"
@@ -557,6 +561,7 @@ def test_character_core_edit_and_binding_routes_audit_without_raw_content() -> N
         "provider_id",
         "voice",
         "style",
+        "voice_style_description",
     ]
     assert records[2].metadata["bundle_version"] == "2"
 
@@ -573,9 +578,7 @@ def test_character_core_edit_and_binding_routes_audit_without_raw_content() -> N
         assert should_ignore_for_audit_write(event) is True
     assert all("bundle_version" not in event.fields for event in core_events)
     assert all(event.fields["bundle_version"] == "2" for event in binding_events)
-    _assert_no_secret_values(
-        json.dumps([record.metadata for record in records])
-    )
+    _assert_no_secret_values(json.dumps([record.metadata for record in records]))
     _assert_no_secret_values(
         json.dumps([event.to_dict() for event in (*core_events, *binding_events)])
     )

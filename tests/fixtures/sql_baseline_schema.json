@@ -703,6 +703,10 @@
    "character_bundle"
   ],
   [
+   "character_bundle_voice_style_description_check",
+   "character_bundle"
+  ],
+  [
    "character_registration_character_id_fkey",
    "character_registration"
   ],
@@ -7343,6 +7347,12 @@
    "YES"
   ],
   [
+   "character_bundle",
+   "voice_style_description",
+   "text",
+   "YES"
+  ],
+  [
    "character_registration",
    "character_id",
    "uuid",
@@ -12683,5 +12693,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "bdaa219a57b8e8492a030bf2d6d64721752e97ee62b80cdd6a90bfdf35127565"
+ "definitions_digest": "a3456f375fc8aefd70fd6ec9641b356f068262ffc16e2c0e3082e5375c47473d"
 }

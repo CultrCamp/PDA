@@ -220,6 +220,55 @@ async def _exercise_initial_active(dsn: str) -> None:
         await engine.dispose()
 
 
+def test_activate_character_with_voice_style_description_without_provider(
+    postgres_dsn: str,
+) -> None:
+    asyncio.run(_exercise_activate_voice_style_description(postgres_dsn))
+
+
+async def _exercise_activate_voice_style_description(dsn: str) -> None:
+    engine, sessions, cipher = await _database(dsn)
+    try:
+        owner_id = uuid4()
+        await _owner(sessions, owner_id)
+        chat = PostgresChat(sessions, cipher)
+        store = PostgresCharacters(chat)
+        first = await store.create(
+            owner_id, CharacterCreate(name="First", model_id="iruka")
+        )
+        description = "A calm, low voice with a steady pace."
+        target = await store.create(
+            owner_id,
+            CharacterCreate(
+                name="Described",
+                model_id="hanaka-haru",
+                voice_style_description=f"  {description}  ",
+            ),
+        )
+        assert target.voice.provider_id is None
+        assert target.voice.voice_style_description == description
+        switched = await store.activate(
+            owner_id,
+            target.id,
+            CharacterActivate(
+                expected_version=1,
+                expected_epoch=1,
+                expected_bundle_version=1,
+            ),
+            idempotency_key=uuid4(),
+        )
+        assert switched.character.id == target.id
+        assert switched.character.voice.provider_id is None
+        assert switched.character.voice.voice_style_description == description
+        active = await store.active(owner_id)
+        assert active.id == target.id
+        assert active.voice.provider_id is None
+        assert active.voice.voice_style_description == description
+        assert first.voice.voice_style_description is None
+    finally:
+        await engine.dispose()
+
+
 def test_activate_switches_atomically_with_events_outbox_audit_and_idempotency(
     postgres_dsn: str,
 ) -> None:

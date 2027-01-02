@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -7,6 +8,8 @@ import pytest
 from sqlalchemy import event, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from pda_agent_runtime.provider_router import compute_key_scope_hash
+from pda_api.character_card import CharacterCardService
 from pda_api.main import create_app
 from pda_persistence.alembic_runner import apply_migrations
 from pda_persistence.character_store import PostgresCharacters
@@ -22,6 +25,11 @@ from pda_persistence.db import (
     is_foreign_key_violation,
 )
 from pda_persistence.postgres import PostgresChat
+from pda_persistence.providers import (
+    InMemoryProviderStore,
+    ProviderCreateRecord,
+    UsagePolicyConfig,
+)
 from pda_persistence.schema import auth_audit, owner, provider
 from pda_persistence.schema import conversation as conversation_table
 from pda_persistence.settings import ChatCipher
@@ -543,3 +551,267 @@ async def _exercise_list_query_count(dsn: str) -> None:
         assert "JOIN persona" in statements[0]
     finally:
         await engine.dispose()
+
+
+def test_character_voice_style_description_persistence_and_patch_rules(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    asyncio.run(_exercise_voice_style_description(postgres_dsn, tmp_path))
+
+
+async def _exercise_voice_style_description(dsn: str, tmp_path: Path) -> None:
+    url = dsn
+    await apply_migrations(url, Path("migrations"))
+    owner_id = uuid4()
+    cipher = ChatCipher({1: b"x" * 32}, 1)
+    engine = create_engine(url, pool_size=4, pool_timeout=3.0, command_timeout=3.0)
+    sessions = create_sessionmaker(engine)
+    try:
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        chat = PostgresChat(sessions, cipher)
+        await chat.ensure_owner_conversation(owner_id)
+        store = PostgresCharacters(chat)
+
+        # Existing/omitted values stay NULL and load as None.
+        legacy = await store.create(
+            owner_id, CharacterCreate(name="Legacy", model_id="iruka")
+        )
+        assert legacy.voice.voice_style_description is None
+
+        # The description is stored even without a TTS provider binding.
+        created = await store.create(
+            owner_id,
+            CharacterCreate(
+                name="Described",
+                model_id="iruka",
+                voice_style_description="  A calm, low voice.  ",
+            ),
+        )
+        assert created.voice.provider_id is None
+        assert created.voice.voice_style_description == "A calm, low voice."
+        assert (
+            await store.get(owner_id, created.id)
+        ).voice.voice_style_description == "A calm, low voice."
+
+        async def authorize(_request):
+            return owner_id
+
+        app = create_app(authorize=authorize, origin="http://testserver")
+        app.state.characters = store
+        app.state.chat = chat
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            registration = await client.post(
+                "/api/v1/characters",
+                headers={
+                    "Origin": "http://testserver",
+                    "Idempotency-Key": str(uuid4()),
+                },
+                json={
+                    "name": "HTTP described",
+                    "model_id": "iruka",
+                    "voice_style_description": "A gentle, clear voice.",
+                },
+            )
+            assert registration.status_code == 201
+            assert (
+                registration.json()["voice"]["voice_style_description"]
+                == "A gentle, clear voice."
+            )
+            assert registration.json()["voice"]["provider_id"] is None
+
+            personality = await client.patch(
+                f"/api/v1/characters/{created.id}/personality",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 1,
+                    "tone": "Warm and precise",
+                    "system_prompt": "",
+                    "voice_style_description": "A brighter, warmer voice.",
+                },
+            )
+            assert personality.status_code == 200
+            assert personality.json()["version"] == 2
+            assert (
+                personality.json()["voice"]["voice_style_description"]
+                == "A brighter, warmer voice."
+            )
+
+            # Omitting the field preserves the saved value.
+            preserved = await client.patch(
+                f"/api/v1/characters/{created.id}/personality",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 2,
+                    "tone": "Warm and precise",
+                    "system_prompt": "",
+                },
+            )
+            assert preserved.status_code == 200
+            assert preserved.json()["version"] == 3
+            assert (
+                preserved.json()["voice"]["voice_style_description"]
+                == "A brighter, warmer voice."
+            )
+
+            # Explicit null clears it.
+            cleared = await client.patch(
+                f"/api/v1/characters/{created.id}/personality",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 3,
+                    "tone": "Warm and precise",
+                    "system_prompt": "",
+                    "voice_style_description": None,
+                },
+            )
+            assert cleared.status_code == 200
+            assert cleared.json()["version"] == 4
+            assert cleared.json()["voice"]["voice_style_description"] is None
+
+            voice_set = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 4,
+                    "provider_id": None,
+                    "voice": None,
+                    "style": None,
+                    "voice_style_description": "A soft, breathy voice.",
+                },
+            )
+            assert voice_set.status_code == 200
+            assert voice_set.json()["version"] == 5
+            assert (
+                voice_set.json()["voice"]["voice_style_description"]
+                == "A soft, breathy voice."
+            )
+
+            # Omitting the field on /voice preserves the saved value.
+            voice_preserved = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 5,
+                    "provider_id": None,
+                    "voice": None,
+                    "style": None,
+                },
+            )
+            assert voice_preserved.status_code == 200
+            assert voice_preserved.json()["version"] == 6
+            assert (
+                voice_preserved.json()["voice"]["voice_style_description"]
+                == "A soft, breathy voice."
+            )
+
+            voice_cleared = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json={
+                    "expected_version": 6,
+                    "provider_id": None,
+                    "voice": None,
+                    "style": None,
+                    "voice_style_description": None,
+                },
+            )
+            assert voice_cleared.status_code == 200
+            assert voice_cleared.json()["version"] == 7
+            assert voice_cleared.json()["voice"]["voice_style_description"] is None
+
+            voice_body = {
+                "expected_version": 7,
+                "provider_id": None,
+                "voice": None,
+                "style": None,
+                "voice_style_description": "A clear, steady voice.",
+            }
+            voice_final = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json=voice_body,
+            )
+            assert voice_final.status_code == 200
+            assert voice_final.json()["version"] == 8
+            replay = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json=voice_body,
+            )
+            assert replay.json() == voice_final.json()
+            mismatch = await client.patch(
+                f"/api/v1/characters/{created.id}/voice",
+                headers={"Origin": "http://testserver"},
+                json={**voice_body, "voice_style_description": "Different voice."},
+            )
+            assert mismatch.status_code == 409
+            assert mismatch.json()["code"] == "character_version_conflict"
+
+            # A failed card-fill leaves saved tone and description untouched.
+            provider_store = InMemoryProviderStore(_cipher())
+            endpoint = "https://llm.example.test/v1"
+            secret = "sk-synthetic"
+            await provider_store.create_provider(
+                owner_id,
+                ProviderCreateRecord(
+                    provider_key="neutral-llm",
+                    adapter_type="openai_compatible",
+                    endpoint=endpoint,
+                    capabilities=["llm"],
+                    capability_models={"llm": "neutral-model"},
+                    api_key=secret,
+                    key_scope_hash=compute_key_scope_hash(endpoint, secret),
+                    timeout_seconds=10.0,
+                    is_default=True,
+                    enabled=True,
+                    allow_fallback=False,
+                    fallback_order=0,
+                    usage_policy=UsagePolicyConfig(),
+                ),
+            )
+
+            slot_root = tmp_path / "slots"
+            slot_root.mkdir()
+            before = await store.get(owner_id, created.id)
+            for content in ("not-json", '{"tone": "차분한 말투"}'):
+                app.state.character_card_service = CharacterCardService(
+                    provider_store,
+                    slot_root=slot_root,
+                    transport=httpx2.MockTransport(
+                        lambda _request, content=content: httpx2.Response(
+                            200,
+                            headers={"content-type": "text/event-stream"},
+                            content=(
+                                "data: "
+                                + json.dumps(
+                                    {"choices": [{"delta": {"content": content}}]},
+                                    ensure_ascii=False,
+                                )
+                                + "\n\ndata: [DONE]\n\n"
+                            ),
+                        )
+                    ),
+                )
+                failed = await client.post(
+                    "/api/v1/characters/card-fill",
+                    headers={"Origin": "http://testserver"},
+                    json={"character_card": "기록관"},
+                )
+                assert failed.status_code == 502
+                assert failed.json()["code"] == "invalid_model_output"
+                after = await store.get(owner_id, created.id)
+                assert after.version == before.version
+                assert after.personality.tone == before.personality.tone
+                assert (
+                    after.voice.voice_style_description
+                    == before.voice.voice_style_description
+                )
+    finally:
+        await engine.dispose()
+
+
+def _cipher() -> ChatCipher:
+    return ChatCipher({1: b"x" * 32}, active_version=1)

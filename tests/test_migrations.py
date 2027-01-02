@@ -85,6 +85,7 @@ EXPECTED_ORDER = [
     "0047_migrate_auth_state.sql",
     "0048_notification_audit_append_only.sql",
     "0049_attachment_file_storage.sql",
+    "0050_character_voice_style_description.sql",
 ]
 
 # Revision 0047 irreversibly drops auth_state, so round-trip migration tests
@@ -1102,9 +1103,7 @@ def test_attachment_file_storage_migration_round_trip_and_constraints(
                     fingerprint=None,
                 )
                 # A row without either ciphertext or a storage pointer is rejected.
-                await reject_blob(
-                    cipher=None, adapter=None, key=None, fingerprint=None
-                )
+                await reject_blob(cipher=None, adapter=None, key=None, fingerprint=None)
                 # pending / pending_delete require complete storage fields.
                 await reject_blob(
                     cipher=b"x",
@@ -1136,10 +1135,7 @@ def test_attachment_file_storage_migration_round_trip_and_constraints(
 
             async with engine.begin() as connection:
                 await connection.execute(
-                    text(
-                        "DELETE FROM attachment_blob "
-                        "WHERE content_cipher IS NULL"
-                    )
+                    text("DELETE FROM attachment_blob WHERE content_cipher IS NULL")
                 )
 
             async with engine.connect() as connection:
@@ -2744,12 +2740,15 @@ def test_mcp_schema_widget_migration_round_trips_and_drops_widget_flag(
             assert not {"tool_name", "origin", "schema_fingerprint"} & (
                 downgraded_widget_columns
             )
-            assert not {
-                "widget_registry_origin_check",
-                "widget_registry_tool_name_check",
-                "widget_registry_origin_tool_check",
-                "widget_registry_integration_tool_key",
-            } & downgraded_constraints
+            assert (
+                not {
+                    "widget_registry_origin_check",
+                    "widget_registry_tool_name_check",
+                    "widget_registry_origin_tool_check",
+                    "widget_registry_integration_tool_key",
+                }
+                & downgraded_constraints
+            )
             assert flag is False
             assert tool_count == 1
             assert widget_count == 2
@@ -2808,11 +2807,14 @@ def test_mcp_prompts_resources_migration_creates_and_drops_tables(
                     .scalars()
                     .all()
                 )
-            assert not {
-                "integration_prompt",
-                "integration_resource",
-                "integration_resource_template",
-            } & downgraded
+            assert (
+                not {
+                    "integration_prompt",
+                    "integration_resource",
+                    "integration_resource_template",
+                }
+                & downgraded
+            )
         finally:
             await engine.dispose()
 
@@ -2964,9 +2966,7 @@ def test_memory_encryption_migration_encrypts_legacy_rows_and_rolls_back(
                         "deleted_content": deleted_content,
                     },
                 )
-            await _upgrade_database(
-                postgres_dsn, REVERSIBLE_HEAD, cipher=cipher
-            )
+            await _upgrade_database(postgres_dsn, REVERSIBLE_HEAD, cipher=cipher)
 
             async with engine.connect() as connection:
                 memory_columns = set(
@@ -3603,3 +3603,198 @@ def test_data_model_matches_schema_and_migration_defaults() -> None:
         for index in metadata.tables["chat_outbox"].indexes
     }
     assert outbox_indexes["chat_outbox_stream_seq"] == ["stream_id", "seq"]
+
+
+def test_character_voice_style_description_migration_round_trip_and_constraints(
+    postgres_dsn: str,
+) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b6e2f4a8c1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                persona_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO persona (id, owner_id, name, core_version) "
+                            "VALUES (gen_random_uuid(), :owner, 'Main', 1) RETURNING id"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+                legacy_character_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO character_bundle "
+                            "(id, owner_id, persona_id, name, model_id, rig_path) "
+                            "VALUES (gen_random_uuid(), :owner, :persona, 'Legacy', "
+                            "'iruka', '/models/iruka/rig.json') RETURNING id"
+                        ),
+                        {"owner": owner_id, "persona": persona_id},
+                    )
+                ).scalar_one()
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.begin() as connection:
+                legacy = (
+                    await connection.execute(
+                        text(
+                            "SELECT voice_style_description FROM character_bundle "
+                            "WHERE id = :character"
+                        ),
+                        {"character": legacy_character_id},
+                    )
+                ).one()
+                assert legacy.voice_style_description is None
+
+                async def insert_bundle(
+                    description: str | None,
+                    *,
+                    provider_id: UUID | None = None,
+                ) -> None:
+                    new_persona = uuid4()
+                    await connection.execute(
+                        text(
+                            "INSERT INTO persona (id, owner_id, name, core_version) "
+                            "VALUES (:persona, :owner, 'Synthetic', 1)"
+                        ),
+                        {"persona": new_persona, "owner": owner_id},
+                    )
+                    await connection.execute(
+                        text(
+                            "INSERT INTO character_bundle "
+                            "(id, owner_id, persona_id, name, model_id, rig_path, "
+                            "provider_id, voice_style_description) VALUES "
+                            "(gen_random_uuid(), :owner, :persona, 'Synthetic', "
+                            "'iruka', '/models/iruka/rig.json', :provider, "
+                            ":description)"
+                        ),
+                        {
+                            "owner": owner_id,
+                            "persona": new_persona,
+                            "provider": provider_id,
+                            "description": description,
+                        },
+                    )
+
+                async def reject_bundle(description: str | None) -> None:
+                    savepoint = await connection.begin_nested()
+                    try:
+                        with pytest.raises(IntegrityError):
+                            await insert_bundle(description)
+                    finally:
+                        await savepoint.rollback()
+
+                constraints = {
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid = 'character_bundle'::regclass"
+                            )
+                        )
+                    ).all()
+                }
+                assert "character_bundle_voice_style_description_check" in constraints
+                assert (
+                    "character_bundle_voice_style_description_bounds" not in constraints
+                )
+
+                # The description is independent of the TTS provider binding.
+                await insert_bundle(None)
+                await insert_bundle("A calm, mature voice with a low timbre.")
+                await insert_bundle("a" * 2000)
+
+                await reject_bundle("")
+                await reject_bundle("   ")
+                await reject_bundle("a" * 2001)
+                await reject_bundle(" " + "a" * 2000)
+                await reject_bundle("  padded but valid  ")
+                await reject_bundle("A calm, mature voice with a low timbre.\n")
+                await reject_bundle("A calm, mature voice with a low timbre.\t")
+
+                await connection.execute(
+                    text(
+                        "UPDATE character_bundle SET voice_style_description = "
+                        ":description WHERE id = :character"
+                    ),
+                    {
+                        "description": "A soft, clear voice.",
+                        "character": legacy_character_id,
+                    },
+                )
+                updated = (
+                    await connection.execute(
+                        text(
+                            "SELECT voice_style_description FROM character_bundle "
+                            "WHERE id = :character"
+                        ),
+                        {"character": legacy_character_id},
+                    )
+                ).one()
+                assert updated.voice_style_description == "A soft, clear voice."
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "b6e2f4a8c1d3")
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                columns = {
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name "
+                                "FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'character_bundle'"
+                            )
+                        )
+                    ).all()
+                }
+                assert "voice_style_description" not in columns
+                constraints = {
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT conname FROM pg_constraint "
+                                "WHERE conrelid = 'character_bundle'::regclass"
+                            )
+                        )
+                    ).all()
+                }
+                assert (
+                    "character_bundle_voice_style_description_check" not in constraints
+                )
+                assert (
+                    "character_bundle_voice_style_description_bounds" not in constraints
+                )
+                preserved = (
+                    await connection.execute(
+                        text("SELECT count(*) FROM character_bundle")
+                    )
+                ).scalar_one()
+                assert int(preserved) >= 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

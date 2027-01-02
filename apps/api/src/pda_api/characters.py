@@ -23,6 +23,7 @@ from pda_persistence.characters import (
     CharacterCreate,
     ModelUpdate,
     PersonalityUpdate,
+    StrictModel,
     VoiceUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
@@ -103,10 +104,9 @@ class CharacterCardFillRequest(BaseModel):
     ]
 
 
-class CharacterCardFillResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class CharacterCardFillResponse(StrictModel):
     tone: str
+    voice_style_description: str
 
 
 def install_characters(
@@ -149,7 +149,10 @@ def install_characters(
             request_id=request.state.trace_id,
             locale=current_locale(request.app),
         )
-        return CharacterCardFillResponse(tone=result.tone)
+        return CharacterCardFillResponse(
+            tone=result.tone,
+            voice_style_description=result.voice_style_description,
+        )
 
     @app.get("/api/v1/characters/{character_id}")
     async def detail(
@@ -261,7 +264,7 @@ def install_characters(
                 previous_version=body.expected_version,
                 new_version=None,
                 generation=body.expected_version,
-                changed_fields=("tone", "system_prompt"),
+                changed_fields=("tone", "system_prompt", "voice_style_description"),
                 reason=safe_character_audit_reason(exc),
                 denied=denied,
             )
@@ -275,7 +278,7 @@ def install_characters(
             previous_version=body.expected_version,
             new_version=result.version,
             generation=result.version,
-            changed_fields=("tone", "system_prompt"),
+            changed_fields=("tone", "system_prompt", "voice_style_description"),
         )
         return result
 
@@ -302,7 +305,12 @@ def install_characters(
                 new_version=None,
                 generation=body.expected_version,
                 bundle_version=body.expected_version,
-                changed_fields=("provider_id", "voice", "style"),
+                changed_fields=(
+                    "provider_id",
+                    "voice",
+                    "style",
+                    "voice_style_description",
+                ),
                 reason=safe_character_audit_reason(exc),
                 denied=denied,
             )
@@ -317,7 +325,12 @@ def install_characters(
             new_version=result.version,
             generation=result.version,
             bundle_version=result.version,
-            changed_fields=("provider_id", "voice", "style"),
+            changed_fields=(
+                "provider_id",
+                "voice",
+                "style",
+                "voice_style_description",
+            ),
         )
         from pda_api.voice_providers import invalidate_speech_providers
 
