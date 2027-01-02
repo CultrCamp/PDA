@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import { ChatRequestError } from "./chat.ts";
 import {
   describeError,
@@ -26,23 +28,23 @@ import type {
 } from "./proactive.ts";
 import { Button } from "./ui/primitives";
 
-const CATEGORY_LABEL: Record<ProactiveSettingCategory, string> = {
-  schedule: "일정",
-  interest: "관심 정보",
-  greeting: "안부",
-  suggestion: "제안",
+const CATEGORY_KEYS: Record<ProactiveSettingCategory, MessageKey> = {
+  schedule: "automation.category.schedule",
+  interest: "automation.category.interest",
+  greeting: "automation.category.greeting",
+  suggestion: "automation.category.suggestion",
 };
 
-const SOURCE_LABEL: Record<BriefingSource, string> = {
-  calendar: "일정",
-  weather: "날씨",
-  mail: "메일",
-  server: "서버",
+const SOURCE_KEYS: Record<BriefingSource, MessageKey> = {
+  calendar: "automation.source.calendar",
+  weather: "automation.source.weather",
+  mail: "automation.source.mail",
+  server: "automation.source.server",
 };
 
-const CHANNEL_LABEL: Record<ProactiveChannel, string> = {
-  inbox: "인박스",
-  push: "푸시",
+const CHANNEL_KEYS: Record<ProactiveChannel, MessageKey> = {
+  inbox: "automation.channel.inbox",
+  push: "automation.channel.push",
 };
 
 function parseCount(value: string): number {
@@ -52,6 +54,7 @@ function parseCount(value: string): number {
 
 /** Proactive message settings (`/settings/automation`). */
 export function AutomationSettings() {
+  const { t } = useI18n();
   const [policy, setPolicy] = useState<ProactivePolicyView | null>(null);
   const [notificationPolicy, setNotificationPolicy] =
     useState<NotificationPolicyView | null>(null);
@@ -94,7 +97,7 @@ export function AutomationSettings() {
   function handleActionFailure(reason: unknown) {
     if (reason instanceof ChatRequestError && reason.status === 409) {
       setConflict(true);
-      setFeedback("다른 곳에서 설정이 변경되었습니다");
+      setFeedback(t("automation.conflict"));
       return;
     }
     setFeedback(describeError(reason));
@@ -156,7 +159,7 @@ export function AutomationSettings() {
     try {
       const saved = await saveProactivePolicy(buildProactivePolicyInput(policy));
       setPolicy(saved);
-      setFeedback("저장됨");
+      setFeedback(t("automation.saved"));
     } catch (reason) {
       handleActionFailure(reason);
     } finally {
@@ -172,7 +175,7 @@ export function AutomationSettings() {
     try {
       const saved = await stopProactive(policy.version);
       setPolicy(saved);
-      setFeedback("중지됨");
+      setFeedback(t("automation.stopped"));
     } catch (reason) {
       handleActionFailure(reason);
     } finally {
@@ -199,7 +202,7 @@ export function AutomationSettings() {
         push_opt_in: notificationPolicy.push_opt_in,
       });
       setNotificationPolicy(saved);
-      setFeedback("방해 금지 저장됨");
+      setFeedback(t("automation.quietSaved"));
     } catch (reason) {
       handleActionFailure(reason);
     } finally {
@@ -216,7 +219,7 @@ export function AutomationSettings() {
       )}
       {loading && (
         <p className="settings-grid-span" role="status">
-          불러오는 중
+          {t("automation.loading")}
         </p>
       )}
       {feedback && (
@@ -231,7 +234,7 @@ export function AutomationSettings() {
               disabled={busy || loading}
               onClick={() => void load()}
             >
-              다시 불러오기
+              {t("automation.reload")}
             </Button>
           )}
         </div>
@@ -239,8 +242,8 @@ export function AutomationSettings() {
 
       {policy && (
         <>
-          <section className="ui-card settings-card" aria-label="전역">
-            <h2>전역</h2>
+          <section className="ui-card settings-card" aria-label={t("automation.global.title")}>
+            <h2>{t("automation.global.title")}</h2>
             <label className="settings-check-row">
               <input
                 type="checkbox"
@@ -248,10 +251,10 @@ export function AutomationSettings() {
                 disabled={busy}
                 onChange={(event) => updatePolicy({ enabled: event.target.checked })}
               />
-              <span>능동 메시지</span>
+              <span>{t("automation.global.enabled")}</span>
             </label>
             <label className="settings-field-row">
-              <span>전체 일일 상한</span>
+              <span>{t("automation.global.dailyCap")}</span>
               <input
                 type="number"
                 min="0"
@@ -262,7 +265,7 @@ export function AutomationSettings() {
               />
             </label>
             <label className="settings-field-row">
-              <span>최근 활동 기준(분)</span>
+              <span>{t("automation.global.recentActivity")}</span>
               <input
                 type="number"
                 min="0"
@@ -276,16 +279,16 @@ export function AutomationSettings() {
             </label>
             <div className="settings-actions-row">
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void onSave()}>
-                저장
+                {t("automation.save")}
               </Button>
               <Button size="sm" disabled={busy} onClick={() => void onStop()}>
-                즉시 중지
+                {t("automation.stopNow")}
               </Button>
             </div>
           </section>
 
-          <section className="ui-card settings-card" aria-label="브리핑">
-            <h2>브리핑</h2>
+          <section className="ui-card settings-card" aria-label={t("automation.briefing.title")}>
+            <h2>{t("automation.briefing.title")}</h2>
             <div className="settings-field-row">
               <label className="settings-check-row">
                 <input
@@ -296,11 +299,11 @@ export function AutomationSettings() {
                     updateBriefing({ morning_enabled: event.target.checked })
                   }
                 />
-                <span>아침 브리핑</span>
+                <span>{t("automation.briefing.morning")}</span>
               </label>
               <input
                 type="time"
-                aria-label="아침 브리핑 시각"
+                aria-label={t("automation.briefing.morningAria")}
                 value={timeInputValue(policy.briefings.morning_time)}
                 disabled={busy}
                 onChange={(event) => updateBriefing({ morning_time: event.target.value })}
@@ -316,18 +319,18 @@ export function AutomationSettings() {
                     updateBriefing({ evening_enabled: event.target.checked })
                   }
                 />
-                <span>저녁 브리핑</span>
+                <span>{t("automation.briefing.evening")}</span>
               </label>
               <input
                 type="time"
-                aria-label="저녁 브리핑 시각"
+                aria-label={t("automation.briefing.eveningAria")}
                 value={timeInputValue(policy.briefings.evening_time)}
                 disabled={busy}
                 onChange={(event) => updateBriefing({ evening_time: event.target.value })}
               />
             </div>
             <fieldset className="provider-cap-fieldset">
-              <legend>소스</legend>
+              <legend>{t("automation.briefing.sources")}</legend>
               <div className="provider-checkboxes">
                 {BRIEFING_SOURCES.map((source) => (
                   <label key={source}>
@@ -337,7 +340,7 @@ export function AutomationSettings() {
                       disabled={busy}
                       onChange={() => toggleSource(source)}
                     />
-                    {SOURCE_LABEL[source]}
+                    {t(SOURCE_KEYS[source])}
                   </label>
                 ))}
               </div>
@@ -350,7 +353,7 @@ export function AutomationSettings() {
                   disabled={busy}
                   onChange={(event) => updateBriefing({ consent: event.target.checked })}
                 />
-                수신 동의
+                {t("automation.briefing.consent")}
               </label>
               <label>
                 <input
@@ -359,14 +362,14 @@ export function AutomationSettings() {
                   disabled={busy}
                   onChange={(event) => updateBriefing({ opt_out: event.target.checked })}
                 />
-                수신 거부
+                {t("automation.briefing.optOut")}
               </label>
             </div>
           </section>
 
           {PROACTIVE_SETTING_CATEGORIES.map((category) => {
             const entry = policy.categories[category];
-            const label = CATEGORY_LABEL[category];
+            const label = t(CATEGORY_KEYS[category]);
             return (
               <section
                 key={category}
@@ -383,10 +386,10 @@ export function AutomationSettings() {
                       updateCategory(category, { enabled: event.target.checked })
                     }
                   />
-                  <span>사용</span>
+                  <span>{t("automation.category.enabled")}</span>
                 </label>
                 <label className="settings-field-row">
-                  <span>채널</span>
+                  <span>{t("automation.category.channel")}</span>
                   <select
                     value={entry.channel}
                     disabled={busy}
@@ -396,12 +399,12 @@ export function AutomationSettings() {
                       })
                     }
                   >
-                    <option value="inbox">{CHANNEL_LABEL.inbox}</option>
-                    <option value="push">{CHANNEL_LABEL.push}</option>
+                    <option value="inbox">{t(CHANNEL_KEYS.inbox)}</option>
+                    <option value="push">{t(CHANNEL_KEYS.push)}</option>
                   </select>
                 </label>
                 <label className="settings-field-row">
-                  <span>일일 상한</span>
+                  <span>{t("automation.category.dailyCap")}</span>
                   <input
                     type="number"
                     min="0"
@@ -414,7 +417,7 @@ export function AutomationSettings() {
                   />
                 </label>
                 <label className="settings-field-row">
-                  <span>쿨다운(분)</span>
+                  <span>{t("automation.category.cooldown")}</span>
                   <input
                     type="number"
                     min="0"
@@ -438,7 +441,7 @@ export function AutomationSettings() {
                         updateCategory(category, { consent: event.target.checked })
                       }
                     />
-                    수신 동의
+                    {t("automation.category.consent")}
                   </label>
                   <label>
                     <input
@@ -449,7 +452,7 @@ export function AutomationSettings() {
                         updateCategory(category, { opt_out: event.target.checked })
                       }
                     />
-                    수신 거부
+                    {t("automation.category.optOut")}
                   </label>
                 </div>
               </section>
@@ -459,7 +462,7 @@ export function AutomationSettings() {
       )}
 
       {notificationPolicy && (
-        <section className="ui-card settings-card" aria-label="방해 금지">
+        <section className="ui-card settings-card" aria-label={t("automation.quiet.title")}>
           <label className="settings-check-row">
             <input
               type="checkbox"
@@ -467,10 +470,10 @@ export function AutomationSettings() {
               disabled={busy}
               onChange={(event) => updateQuietHours({ enabled: event.target.checked })}
             />
-            <span>방해 금지</span>
+            <span>{t("automation.quiet.title")}</span>
           </label>
           <label className="settings-field-row">
-            <span>시작</span>
+            <span>{t("automation.quiet.start")}</span>
             <input
               type="time"
               value={timeInputValue(notificationPolicy.quiet_hours.start)}
@@ -479,7 +482,7 @@ export function AutomationSettings() {
             />
           </label>
           <label className="settings-field-row">
-            <span>종료</span>
+            <span>{t("automation.quiet.end")}</span>
             <input
               type="time"
               value={timeInputValue(notificationPolicy.quiet_hours.end)}
@@ -489,7 +492,7 @@ export function AutomationSettings() {
           </label>
           <div className="settings-actions-row">
             <Button size="sm" disabled={busy} onClick={() => void onSaveQuiet()}>
-              방해 금지 저장
+              {t("automation.quiet.save")}
             </Button>
           </div>
         </section>

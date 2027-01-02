@@ -8,6 +8,8 @@ import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
 import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
 import { appearanceCatalogs } from "./domains/appearance.ts";
 import { integrationsCatalogs } from "./domains/integrations.ts";
+import { tasksAutomationCatalogs } from "./domains/tasksAutomation.ts";
+import { operationsDiagnosticsCatalogs } from "./domains/operationsDiagnostics.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const en: Record<MessageKey, string> = {
@@ -155,4 +157,6 @@ export const en: Record<MessageKey, string> = {
   ...providerSecurityCatalogs.en,
   ...appearanceCatalogs.en,
   ...integrationsCatalogs.en,
+  ...tasksAutomationCatalogs.en,
+  ...operationsDiagnosticsCatalogs.en,
 };

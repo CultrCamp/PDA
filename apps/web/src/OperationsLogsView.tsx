@@ -21,10 +21,12 @@ import type { OperationsFailure, OperationsLogEvent } from "./operations";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Badge, Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 const PAGE_LIMIT = 100;
 
 export function OperationsLogsView() {
+  const { t, locale } = useI18n();
   const timeZone = useDisplayTimezone();
   const [knownComponents, setKnownComponents] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>(() =>
@@ -47,7 +49,10 @@ export function OperationsLogsView() {
   const touchedRef = useRef(false);
   const moreControllerRef = useRef<AbortController | null>(null);
 
-  const options = useMemo(() => operationsComponentOptions(knownComponents), [knownComponents]);
+  const options = useMemo(
+    () => operationsComponentOptions(knownComponents),
+    [knownComponents, locale],
+  );
 
   const applyKnownComponents = useCallback(
     (known: readonly string[] | null | undefined) => {
@@ -104,7 +109,7 @@ export function OperationsLogsView() {
       },
       (reason: unknown) => {
         if (controller.signal.aborted) return;
-        setFailure(classifyOperationsFailure(reason, "로그를 불러올 수 없습니다."));
+        setFailure(classifyOperationsFailure(reason, t("operations.error.loadLogs")));
         setLoading(false);
       },
     );
@@ -171,7 +176,10 @@ export function OperationsLogsView() {
         setUnavailable(response.unavailable === true);
       } catch (reason: unknown) {
         if (cancelled || active.signal.aborted) return;
-        const nextFailure = classifyOperationsFailure(reason, "로그를 불러올 수 없습니다.");
+        const nextFailure = classifyOperationsFailure(
+          reason,
+          t("operations.error.loadLogs"),
+        );
         if (nextFailure.kind === "denied") {
           stopped = true;
           setFailure(nextFailure);
@@ -264,7 +272,7 @@ export function OperationsLogsView() {
       setUnavailable(response.unavailable === true);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setFailure(classifyOperationsFailure(reason, "로그를 불러올 수 없습니다."));
+      setFailure(classifyOperationsFailure(reason, t("operations.error.loadLogs")));
     } finally {
       if (!controller.signal.aborted) setLoadingMore(false);
     }
@@ -276,21 +284,21 @@ export function OperationsLogsView() {
       <div className="settings-grid operations-settings">
         <section className="ui-card settings-card settings-grid-span operations-component-card">
           <div className="settings-card-head">
-            <h2>로그 필터</h2>
+            <h2>{t("operations.logs.filterTitle")}</h2>
             <div className="operations-filter-actions">
               <Button size="sm" variant="ghost" onClick={selectAll}>
-                전체 선택
+                {t("operations.logs.selectAll")}
               </Button>
               <Button size="sm" variant="ghost" onClick={clearSelection}>
-                선택 해제
+                {t("operations.logs.clearSelection")}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setReloadKey((key) => key + 1)}>
-                새로고침
+                {t("operations.common.refresh")}
               </Button>
             </div>
           </div>
           <fieldset className="operations-component-filter">
-            <legend>구성 요소</legend>
+            <legend>{t("operations.logs.components")}</legend>
             <div className="operations-component-grid">
               {options.map((option) => (
                 <label key={option.id} className="operations-component-option">
@@ -306,9 +314,9 @@ export function OperationsLogsView() {
           </fieldset>
           <div className="operations-log-filters">
             <label className="operations-filter-field">
-              <span>레벨</span>
+              <span>{t("operations.logs.level")}</span>
               <select value={level} onChange={(event) => setLevel(event.target.value)}>
-                <option value="">전체</option>
+                <option value="">{t("operations.common.all")}</option>
                 <option value="debug">DEBUG</option>
                 <option value="info">INFO</option>
                 <option value="warning">WARNING</option>
@@ -317,7 +325,7 @@ export function OperationsLogsView() {
             </label>
             <form className="operations-trace-form" onSubmit={submitTraceFilter}>
               <label className="operations-filter-field">
-                <span>추적 ID</span>
+                <span>{t("operations.common.traceId")}</span>
                 <input
                   type="search"
                   value={traceInput}
@@ -325,7 +333,7 @@ export function OperationsLogsView() {
                 />
               </label>
               <Button type="submit" size="sm" variant="secondary">
-                조회
+                {t("operations.common.search")}
               </Button>
             </form>
           </div>
@@ -333,12 +341,12 @@ export function OperationsLogsView() {
 
         <section className="ui-card settings-card settings-grid-span operations-log-card">
           <div className="settings-card-head">
-            <h2>로그 목록</h2>
+            <h2>{t("operations.logs.listTitle")}</h2>
             <label className="operations-follow-toggle">
               <input
                 type="checkbox"
                 role="switch"
-                aria-label="로그 Follow"
+                aria-label={t("operations.logs.followAria")}
                 checked={follow}
                 onChange={(event) => setFollow(event.target.checked)}
               />
@@ -348,22 +356,22 @@ export function OperationsLogsView() {
           {failure && <OperationsFailureNotice failure={failure} />}
           {selected.length === 0 ? (
             <p role="status" data-state="empty">
-              구성 요소를 선택하세요.
+              {t("operations.logs.selectComponent")}
             </p>
           ) : loading && visibleItems.length === 0 && !failure ? (
             <p role="status" data-state="loading">
-              로그 불러오는 중
+              {t("operations.logs.loading")}
             </p>
           ) : (
             <>
               {unavailable && (
                 <p role="status" className="operations-unavailable" data-state="unavailable">
-                  운영 로그를 사용할 수 없습니다.
+                  {t("operations.logs.unavailable")}
                 </p>
               )}
               {!loading && !failure && !unavailable && visibleItems.length === 0 && (
                 <p role="status" data-state="empty">
-                  로그가 없습니다.
+                  {t("operations.logs.empty")}
                 </p>
               )}
               {visibleItems.length > 0 && (
@@ -397,16 +405,28 @@ export function OperationsLogsView() {
                           </summary>
                           <dl className="operations-definition operations-log-detail">
                             <div>
-                              <dt>추적 ID</dt>
-                              <dd>{traceId ? <code>{traceId}</code> : "없음"}</dd>
+                              <dt>{t("operations.common.traceId")}</dt>
+                              <dd>
+                                {traceId ? (
+                                  <code>{traceId}</code>
+                                ) : (
+                                  t("operations.common.none")
+                                )}
+                              </dd>
                             </div>
                             <div>
-                              <dt>사유</dt>
-                              <dd>{item.reason ? <code>{item.reason}</code> : "없음"}</dd>
+                              <dt>{t("operations.logs.reason")}</dt>
+                              <dd>
+                                {item.reason ? (
+                                  <code>{item.reason}</code>
+                                ) : (
+                                  t("operations.common.none")
+                                )}
+                              </dd>
                             </div>
                             {fieldsText && (
                               <div>
-                                <dt>필드</dt>
+                                <dt>{t("operations.logs.fields")}</dt>
                                 <dd>
                                   <pre className="operations-log-fields">{fieldsText}</pre>
                                 </dd>
@@ -429,7 +449,9 @@ export function OperationsLogsView() {
                 disabled={loadingMore}
                 onClick={() => void loadMore()}
               >
-                {loadingMore ? "불러오는 중" : "더 보기"}
+                {loadingMore
+                  ? t("operations.logs.loadingMore")
+                  : t("operations.logs.loadMore")}
               </Button>
             </div>
           )}

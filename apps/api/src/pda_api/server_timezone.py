@@ -12,8 +12,10 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception
 from pda_persistence.env_config import validate_timezone
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import InstallConfigError
 from pda_persistence.server_timezone import (
     ServerTimezoneConflict,
@@ -55,12 +57,17 @@ class ServerTimezoneError(Exception):
         code: str,
         message: str,
         fields: list[ServerTimezoneFieldError] | None = None,
+        *,
+        message_key: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.fields = fields or []
+        self.message_key = (
+            message_key if message_key is not None else f"timezone.{code}"
+        )
 
 
 def _invalid_timezone_error() -> ServerTimezoneError:
@@ -104,7 +111,14 @@ def _install_config_error(exc: InstallConfigError) -> ServerTimezoneError:
         exc.code, (500, "설치용 설정을 처리할 수 없습니다.")
     )
     logger.error("server_timezone_install_config_error code=%s", exc.code)
-    return ServerTimezoneError(status_code, exc.code, message)
+    message_key = (
+        f"timezone.{exc.code}"
+        if exc.code in _INSTALL_CONFIG_ERRORS
+        else "timezone.install_config_failed"
+    )
+    return ServerTimezoneError(
+        status_code, exc.code, message, message_key=message_key
+    )
 
 
 class ServerTimezoneService:
@@ -237,13 +251,25 @@ def install_server_timezone(
     async def handle_timezone_error(
         request: Request, exc: ServerTimezoneError
     ) -> JSONResponse:
+        locale = current_locale(request.app)
+        message = translate_server_message(exc.message_key, locale)
+        if message == exc.message_key:
+            message = exc.message
         payload: dict[str, object] = {
             "code": exc.code,
-            "message": exc.message,
+            "message": message,
             "trace_id": str(getattr(request.state, "trace_id", "")),
         }
         if exc.fields:
-            payload["fields"] = [item.model_dump() for item in exc.fields]
+            fields: list[dict[str, str]] = []
+            for item in exc.fields:
+                data = item.model_dump()
+                key = f"timezone.{item.code}"
+                translated = translate_server_message(key, locale)
+                if translated != key:
+                    data["message"] = translated
+                fields.append(data)
+            payload["fields"] = fields
         return JSONResponse(payload, status_code=exc.status_code)
 
     Owner = Annotated[UUID, Depends(authorize)]

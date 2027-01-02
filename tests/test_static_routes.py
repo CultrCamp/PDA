@@ -60,7 +60,7 @@ def test_static_assets_are_served_with_cache_headers(tmp_path: Path) -> None:
         assert model.headers["cache-control"] == "public, max-age=86400"
 
         manifest = client.get("/manifest.webmanifest")
-        assert manifest.headers["cache-control"] == "no-cache"
+        assert manifest.headers["cache-control"] == "no-store"
         worker = client.get("/sw.js")
         assert worker.headers["cache-control"] == "no-store"
         shell = client.get("/")

@@ -569,6 +569,54 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "mail.conflict": "같은 이름의 메일 계정이 이미 있습니다.",
         "mail.storage_unavailable": "메일 저장소에 연결할 수 없습니다.",
         "mail.policy_fallback": "메일 정책상 허용되지 않은 작업입니다.",
+        "frames.invalid_request": "프레임 요청 형식을 확인해 주세요.",
+        "frames.invalid_frame": "프레임 이미지를 해석할 수 없습니다.",
+        "frames.frame_too_large": "프레임 크기가 제한을 초과했습니다.",
+        "frames.frame_dimensions_too_large": "프레임 해상도가 제한을 초과했습니다.",
+        "frames.unsupported_frame_type": "지원하지 않는 프레임 형식입니다.",
+        "frames.frame_type_mismatch": (
+            "선언한 형식과 실제 프레임 내용이 일치하지 않습니다."
+        ),
+        "frames.frame_rate_limited": "프레임 분석 요청이 너무 잦습니다.",
+        "frames.frame_out_of_order": "프레임 순서가 올바르지 않습니다.",
+        "frames.frame_in_progress": "이전 프레임을 분석하고 있습니다.",
+        "frames.capture_cancelled": "종료된 캡처 세션입니다.",
+        "frames.vision_unavailable": "Vision 분석 기능을 사용할 수 없습니다.",
+        "frames.vision_busy": "Vision 분석 대기열이 가득 찼습니다.",
+        "frames.vision_timeout": "Vision 분석 시간이 초과되었습니다.",
+        "frames.vision_rate_limited": "Vision 제공자가 요청을 제한했습니다.",
+        "frames.vision_auth_failed": "Vision 제공자 인증에 실패했습니다.",
+        "frames.vision_failed": "Vision 분석에 실패했습니다.",
+        "frames.client_disconnected": "클라이언트 연결이 종료되었습니다.",
+        "frames.fallback": "프레임 요청을 처리할 수 없습니다.",
+        "timezone.invalid_timezone": "유효한 IANA 시간대를 입력해 주세요.",
+        "timezone.storage_unavailable": "서버 시간대 저장소에 연결할 수 없습니다.",
+        "timezone.server_timezone_conflict": (
+            "서버 시간대가 변경되었습니다. 최신 값을 확인해 주세요."
+        ),
+        "timezone.config_missing": "설치용 설정 파일을 찾을 수 없습니다.",
+        "timezone.config_unreadable": "설치용 설정 파일을 읽을 수 없습니다.",
+        "timezone.config_corrupt": "설치용 설정 파일 형식이 올바르지 않습니다.",
+        "timezone.invalid_config": "설치용 설정 값이 올바르지 않습니다.",
+        "timezone.unsupported_schema_version": (
+            "지원하지 않는 설치용 설정 스키마 버전입니다."
+        ),
+        "timezone.install_config_failed": "설치용 설정을 처리할 수 없습니다.",
+        "timezone.install_config_write_failed": (
+            "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다."
+        ),
+        "jobs.not_found": "요청한 항목을 찾을 수 없습니다.",
+        "jobs.conflict": "작업 상태가 변경되어 처리할 수 없습니다.",
+        "jobs.unavailable": "현재 상태에서는 작업을 처리할 수 없습니다.",
+        "jobs.storage_unavailable": "작업 저장소에 연결할 수 없습니다.",
+        "proactive.policy_conflict": "능동 알림 설정 버전을 확인해 주세요.",
+        "proactive.unavailable": "능동 알림 설정 저장소에 연결할 수 없습니다.",
+        "operations.audit_unavailable": "감사 기록 저장소에 연결할 수 없습니다.",
+        "briefing.title": "서버 상태",
+        "briefing.readiness_ready": "정상",
+        "briefing.readiness_blocked": "차단됨",
+        "briefing.readiness_stale": "응답 지연",
+        "briefing.readiness_missing": "상태 없음",
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -1183,6 +1231,65 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "mail.conflict": "同じ名前のメールアカウントがすでにあります。",
         "mail.storage_unavailable": "メールストレージに接続できません。",
         "mail.policy_fallback": "メールポリシー上許可されていない操作です。",
+        "frames.invalid_request": "フレームリクエストの形式を確認してください。",
+        "frames.invalid_frame": "フレーム画像を解析できません。",
+        "frames.frame_too_large": "フレームのサイズが制限を超えました。",
+        "frames.frame_dimensions_too_large": "フレームの解像度が制限を超えました。",
+        "frames.unsupported_frame_type": "サポートされていないフレーム形式です。",
+        "frames.frame_type_mismatch": (
+            "宣言された形式と実際のフレーム内容が一致しません。"
+        ),
+        "frames.frame_rate_limited": "フレーム分析のリクエストが頻繁すぎます。",
+        "frames.frame_out_of_order": "フレームの順序が正しくありません。",
+        "frames.frame_in_progress": "前のフレームを分析しています。",
+        "frames.capture_cancelled": "終了したキャプチャセッションです。",
+        "frames.vision_unavailable": "Vision 分析機能を使用できません。",
+        "frames.vision_busy": "Vision 分析のキューが満杯です。",
+        "frames.vision_timeout": "Vision 分析がタイムアウトしました。",
+        "frames.vision_rate_limited": (
+            "Vision プロバイダーがリクエストを制限しました。"
+        ),
+        "frames.vision_auth_failed": "Vision プロバイダーの認証に失敗しました。",
+        "frames.vision_failed": "Vision 分析に失敗しました。",
+        "frames.client_disconnected": "クライアント接続が終了しました。",
+        "frames.fallback": "フレームリクエストを処理できません。",
+        "timezone.invalid_timezone": "有効な IANA タイムゾーンを入力してください。",
+        "timezone.storage_unavailable": (
+            "サーバータイムゾーンの保存先に接続できません。"
+        ),
+        "timezone.server_timezone_conflict": (
+            "サーバーのタイムゾーンが変更されました。最新の値を確認してください。"
+        ),
+        "timezone.config_missing": "インストール設定ファイルが見つかりません。",
+        "timezone.config_unreadable": "インストール設定ファイルを読み込めません。",
+        "timezone.config_corrupt": (
+            "インストール設定ファイルの形式が正しくありません。"
+        ),
+        "timezone.invalid_config": "インストール設定の値が正しくありません。",
+        "timezone.unsupported_schema_version": (
+            "サポートされていないインストール設定スキーマバージョンです。"
+        ),
+        "timezone.install_config_failed": "インストール設定を処理できません。",
+        "timezone.install_config_write_failed": (
+            "インストール設定ファイルを保存できません。"
+            "既存のファイルは変更されていません。"
+        ),
+        "jobs.not_found": "要求された項目が見つかりません。",
+        "jobs.conflict": "ジョブの状態が変更されたため処理できません。",
+        "jobs.unavailable": "現在の状態ではジョブを処理できません。",
+        "jobs.storage_unavailable": "ジョブストレージに接続できません。",
+        "proactive.policy_conflict": (
+            "プロアクティブ通知設定のバージョンを確認してください。"
+        ),
+        "proactive.unavailable": (
+            "プロアクティブ通知設定の保存先に接続できません。"
+        ),
+        "operations.audit_unavailable": "監査記録の保存先に接続できません。",
+        "briefing.title": "サーバー状態",
+        "briefing.readiness_ready": "正常",
+        "briefing.readiness_blocked": "ブロック",
+        "briefing.readiness_stale": "応答遅延",
+        "briefing.readiness_missing": "状態なし",
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -1603,6 +1710,48 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "mail.conflict": "已存在同名的邮件账户。",
         "mail.storage_unavailable": "无法连接到邮件存储。",
         "mail.policy_fallback": "邮件策略不允许该操作。",
+        "frames.invalid_request": "请确认帧请求格式。",
+        "frames.invalid_frame": "无法解析帧图像。",
+        "frames.frame_too_large": "帧大小超出限制。",
+        "frames.frame_dimensions_too_large": "帧分辨率超出限制。",
+        "frames.unsupported_frame_type": "不支持的帧格式。",
+        "frames.frame_type_mismatch": "声明的格式与实际帧内容不一致。",
+        "frames.frame_rate_limited": "帧分析请求过于频繁。",
+        "frames.frame_out_of_order": "帧顺序不正确。",
+        "frames.frame_in_progress": "正在分析上一帧。",
+        "frames.capture_cancelled": "已结束的捕获会话。",
+        "frames.vision_unavailable": "无法使用 Vision 分析功能。",
+        "frames.vision_busy": "Vision 分析队列已满。",
+        "frames.vision_timeout": "Vision 分析超时。",
+        "frames.vision_rate_limited": "Vision 提供者限制了请求。",
+        "frames.vision_auth_failed": "Vision 提供者认证失败。",
+        "frames.vision_failed": "Vision 分析失败。",
+        "frames.client_disconnected": "客户端连接已结束。",
+        "frames.fallback": "无法处理帧请求。",
+        "timezone.invalid_timezone": "请输入有效的 IANA 时区。",
+        "timezone.storage_unavailable": "无法连接到服务器时区存储。",
+        "timezone.server_timezone_conflict": "服务器时区已更改。请确认最新值。",
+        "timezone.config_missing": "找不到安装配置文件。",
+        "timezone.config_unreadable": "无法读取安装配置文件。",
+        "timezone.config_corrupt": "安装配置文件格式不正确。",
+        "timezone.invalid_config": "安装配置值不正确。",
+        "timezone.unsupported_schema_version": "不支持的安装配置架构版本。",
+        "timezone.install_config_failed": "无法处理安装配置。",
+        "timezone.install_config_write_failed": (
+            "无法保存安装配置文件。现有文件未被更改。"
+        ),
+        "jobs.not_found": "找不到请求的项目。",
+        "jobs.conflict": "作业状态已更改，无法处理。",
+        "jobs.unavailable": "当前状态无法处理该作业。",
+        "jobs.storage_unavailable": "无法连接到作业存储。",
+        "proactive.policy_conflict": "请确认主动通知设置版本。",
+        "proactive.unavailable": "无法连接到主动通知设置存储。",
+        "operations.audit_unavailable": "无法连接到审计记录存储。",
+        "briefing.title": "服务器状态",
+        "briefing.readiness_ready": "正常",
+        "briefing.readiness_blocked": "已阻断",
+        "briefing.readiness_stale": "响应延迟",
+        "briefing.readiness_missing": "无状态",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -2023,6 +2172,48 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "mail.conflict": "已存在同名的郵件帳戶。",
         "mail.storage_unavailable": "無法連線到郵件儲存庫。",
         "mail.policy_fallback": "郵件政策不允許該操作。",
+        "frames.invalid_request": "請確認影格請求格式。",
+        "frames.invalid_frame": "無法解析影格影像。",
+        "frames.frame_too_large": "影格大小超出限制。",
+        "frames.frame_dimensions_too_large": "影格解析度超出限制。",
+        "frames.unsupported_frame_type": "不支援的影格格式。",
+        "frames.frame_type_mismatch": "宣告的格式與實際影格內容不一致。",
+        "frames.frame_rate_limited": "影格分析請求過於頻繁。",
+        "frames.frame_out_of_order": "影格順序不正確。",
+        "frames.frame_in_progress": "正在分析上一個影格。",
+        "frames.capture_cancelled": "已結束的擷取工作階段。",
+        "frames.vision_unavailable": "無法使用 Vision 分析功能。",
+        "frames.vision_busy": "Vision 分析佇列已滿。",
+        "frames.vision_timeout": "Vision 分析逾時。",
+        "frames.vision_rate_limited": "Vision 提供者限制了請求。",
+        "frames.vision_auth_failed": "Vision 提供者驗證失敗。",
+        "frames.vision_failed": "Vision 分析失敗。",
+        "frames.client_disconnected": "用戶端連線已結束。",
+        "frames.fallback": "無法處理影格請求。",
+        "timezone.invalid_timezone": "請輸入有效的 IANA 時區。",
+        "timezone.storage_unavailable": "無法連線到伺服器時區儲存庫。",
+        "timezone.server_timezone_conflict": "伺服器時區已變更。請確認最新值。",
+        "timezone.config_missing": "找不到安裝設定檔。",
+        "timezone.config_unreadable": "無法讀取安裝設定檔。",
+        "timezone.config_corrupt": "安裝設定檔格式不正確。",
+        "timezone.invalid_config": "安裝設定值不正確。",
+        "timezone.unsupported_schema_version": "不支援的安裝設定結構版本。",
+        "timezone.install_config_failed": "無法處理安裝設定。",
+        "timezone.install_config_write_failed": (
+            "無法儲存安裝設定檔。現有檔案未被變更。"
+        ),
+        "jobs.not_found": "找不到請求的項目。",
+        "jobs.conflict": "作業狀態已變更，無法處理。",
+        "jobs.unavailable": "目前狀態無法處理該作業。",
+        "jobs.storage_unavailable": "無法連線到作業儲存庫。",
+        "proactive.policy_conflict": "請確認主動通知設定版本。",
+        "proactive.unavailable": "無法連線到主動通知設定儲存庫。",
+        "operations.audit_unavailable": "無法連線到稽核記錄儲存庫。",
+        "briefing.title": "伺服器狀態",
+        "briefing.readiness_ready": "正常",
+        "briefing.readiness_blocked": "已阻斷",
+        "briefing.readiness_stale": "回應延遲",
+        "briefing.readiness_missing": "無狀態",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -2646,6 +2837,79 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "mail.conflict": "A mail account with the same name already exists.",
         "mail.storage_unavailable": "Cannot connect to the mail store.",
         "mail.policy_fallback": "This operation is not allowed by mail policy.",
+        "frames.invalid_request": "Check the frame request format.",
+        "frames.invalid_frame": "The frame image could not be decoded.",
+        "frames.frame_too_large": "The frame size exceeds the limit.",
+        "frames.frame_dimensions_too_large": (
+            "The frame resolution exceeds the limit."
+        ),
+        "frames.unsupported_frame_type": "This frame format is not supported.",
+        "frames.frame_type_mismatch": (
+            "The declared format does not match the actual frame content."
+        ),
+        "frames.frame_rate_limited": "Frame analysis requests are too frequent.",
+        "frames.frame_out_of_order": "The frame order is invalid.",
+        "frames.frame_in_progress": "The previous frame is still being analyzed.",
+        "frames.capture_cancelled": "This capture session has ended.",
+        "frames.vision_unavailable": "Vision analysis is unavailable.",
+        "frames.vision_busy": "The Vision analysis queue is full.",
+        "frames.vision_timeout": "Vision analysis timed out.",
+        "frames.vision_rate_limited": (
+            "The Vision provider rate-limited the request."
+        ),
+        "frames.vision_auth_failed": "Vision provider authentication failed.",
+        "frames.vision_failed": "Vision analysis failed.",
+        "frames.client_disconnected": "The client connection was closed.",
+        "frames.fallback": "The frame request could not be processed.",
+        "timezone.invalid_timezone": "Enter a valid IANA timezone.",
+        "timezone.storage_unavailable": (
+            "Cannot connect to the server timezone store."
+        ),
+        "timezone.server_timezone_conflict": (
+            "The server timezone has changed. Please check the latest value."
+        ),
+        "timezone.config_missing": (
+            "The install configuration file was not found."
+        ),
+        "timezone.config_unreadable": (
+            "The install configuration file cannot be read."
+        ),
+        "timezone.config_corrupt": (
+            "The install configuration file format is invalid."
+        ),
+        "timezone.invalid_config": "The install configuration values are invalid.",
+        "timezone.unsupported_schema_version": (
+            "Unsupported install configuration schema version."
+        ),
+        "timezone.install_config_failed": (
+            "Cannot process the install configuration."
+        ),
+        "timezone.install_config_write_failed": (
+            "Cannot save the install configuration file. "
+            "The existing file was not changed."
+        ),
+        "jobs.not_found": "The requested item was not found.",
+        "jobs.conflict": (
+            "The job state changed, so the request cannot be processed."
+        ),
+        "jobs.unavailable": (
+            "The job cannot be processed in its current state."
+        ),
+        "jobs.storage_unavailable": "Cannot connect to the job store.",
+        "proactive.policy_conflict": (
+            "Check the proactive notification settings version."
+        ),
+        "proactive.unavailable": (
+            "Cannot connect to the proactive notification settings store."
+        ),
+        "operations.audit_unavailable": (
+            "Cannot connect to the audit record store."
+        ),
+        "briefing.title": "Server status",
+        "briefing.readiness_ready": "Healthy",
+        "briefing.readiness_blocked": "Blocked",
+        "briefing.readiness_stale": "Delayed",
+        "briefing.readiness_missing": "No status",
     },
 }
 

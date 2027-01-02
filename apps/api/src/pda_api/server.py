@@ -204,6 +204,21 @@ ROOT = Path(__file__).resolve().parents[4]
 _OPERATIONAL_LOG_RING_BUFFER = OperationalLogRingBuffer(maxlen=2000)
 
 
+def build_server_briefing_item(readiness_state: str, locale: str) -> BriefingItem:
+    """Build the localized server status briefing item for the active locale."""
+    readiness = {
+        "ready": translate_server_message("briefing.readiness_ready", locale),
+        "blocked": translate_server_message("briefing.readiness_blocked", locale),
+        "stale": translate_server_message("briefing.readiness_stale", locale),
+        "missing": translate_server_message("briefing.readiness_missing", locale),
+    }.get(readiness_state, readiness_state)
+    return BriefingItem(
+        kind="server",
+        title=translate_server_message("briefing.title", locale),
+        detail=readiness,
+    )
+
+
 def build_content_capture(
     config: ServerEnvConfig,
 ) -> tuple[ContentCapturePolicy, ContentFileSink | None]:
@@ -873,17 +888,9 @@ def create_server_app(
                     return []
                 if health.status is None:
                     return []
-                readiness = {
-                    "ready": "정상",
-                    "blocked": "차단됨",
-                    "stale": "응답 지연",
-                    "missing": "상태 없음",
-                }.get(health.readiness_state, health.readiness_state)
                 return [
-                    BriefingItem(
-                        kind="server",
-                        title="서버 상태",
-                        detail=readiness,
+                    build_server_briefing_item(
+                        health.readiness_state, locale_resolver.locale
                     )
                 ]
 

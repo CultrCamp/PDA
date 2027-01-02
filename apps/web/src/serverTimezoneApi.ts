@@ -1,4 +1,5 @@
 import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { t } from "./i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type ServerTimezoneView = {
@@ -69,14 +70,14 @@ async function parseView(response: Response): Promise<ServerTimezoneView> {
   } catch {
     throw new ServerTimezoneRequestError(
       "invalid_response",
-      "서버 시간대 응답을 해석할 수 없습니다.",
+      t("server.timezone.api.invalidResponse"),
       response.status,
     );
   }
   if (payload === null || typeof payload !== "object") {
     throw new ServerTimezoneRequestError(
       "invalid_response",
-      "서버 시간대 응답을 해석할 수 없습니다.",
+      t("server.timezone.api.invalidResponse"),
       response.status,
     );
   }
@@ -88,7 +89,7 @@ async function parseView(response: Response): Promise<ServerTimezoneView> {
   ) {
     throw new ServerTimezoneRequestError(
       "invalid_response",
-      "서버 시간대 응답을 해석할 수 없습니다.",
+      t("server.timezone.api.invalidResponse"),
       response.status,
     );
   }
@@ -107,7 +108,7 @@ async function request(
     if (signal?.aborted || isAbortError(error)) throw error;
     throw new ServerTimezoneRequestError(
       "network_error",
-      "서버에 연결할 수 없습니다.",
+      t("server.timezone.api.networkError"),
       0,
     );
   }
@@ -115,7 +116,7 @@ async function request(
   if (isSessionExpiredStatus(response.status)) expireSession();
   if (!response.ok) {
     let code = "server_timezone_request_failed";
-    let message = "서버 시간대 요청을 처리할 수 없습니다.";
+    let message = t("server.timezone.api.requestFailed");
     let fields: ServerTimezoneFieldError[] = [];
     try {
       const payload = (await response.json()) as {

@@ -5,6 +5,7 @@ import {
   retryExpiredSession,
 } from "./authApi.ts";
 import { ChatRequestError, chatRequest } from "./chat.ts";
+import { t } from "./i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type CaptureStreamKind = "conversation" | "agentic_task_run";
@@ -134,21 +135,45 @@ export type DiagnosticsFailure =
   | { kind: "error"; message: string };
 
 export const CAPTURE_KIND_LABELS: Record<CaptureKind, string> = {
-  core_prompt: "핵심 프롬프트",
-  tone: "말투",
-  character_card: "캐릭터 카드",
-  personality_expression: "성격 표현",
-  memory_recall: "기억 회상",
-  conversation_history: "대화 이력",
-  tool_definition: "도구 정의",
-  tool_call: "도구 호출",
-  tool_result: "도구 결과",
+  get core_prompt() {
+    return t("diagnostics.kind.corePrompt");
+  },
+  get tone() {
+    return t("diagnostics.kind.tone");
+  },
+  get character_card() {
+    return t("diagnostics.kind.characterCard");
+  },
+  get personality_expression() {
+    return t("diagnostics.kind.personalityExpression");
+  },
+  get memory_recall() {
+    return t("diagnostics.kind.memoryRecall");
+  },
+  get conversation_history() {
+    return t("diagnostics.kind.conversationHistory");
+  },
+  get tool_definition() {
+    return t("diagnostics.kind.toolDefinition");
+  },
+  get tool_call() {
+    return t("diagnostics.kind.toolCall");
+  },
+  get tool_result() {
+    return t("diagnostics.kind.toolResult");
+  },
 };
 
 export const CAPTURE_OUTCOME_LABELS: Record<CaptureOutcome, string> = {
-  succeeded: "성공",
-  failed: "실패",
-  cancelled: "취소",
+  get succeeded() {
+    return t("diagnostics.outcome.succeeded");
+  },
+  get failed() {
+    return t("diagnostics.outcome.failed");
+  },
+  get cancelled() {
+    return t("diagnostics.outcome.cancelled");
+  },
 };
 
 export function captureKindLabel(kind: string): string {
@@ -160,36 +185,56 @@ export function captureOutcomeLabel(outcome: string): string {
 }
 
 export const CAPTURE_MISSING_REASON_LABELS: Record<CaptureMissingReason, string> = {
-  write_failed: "기록 실패",
-  store_unavailable: "저장소 사용 불가",
+  get write_failed() {
+    return t("diagnostics.missingReason.writeFailed");
+  },
+  get store_unavailable() {
+    return t("diagnostics.missingReason.storeUnavailable");
+  },
 };
 
 export const CAPTURE_TRUNCATION_REASON_LABELS: Record<CaptureTruncationReason, string> = {
-  step_size_limit: "단계 크기 상한",
+  get step_size_limit() {
+    return t("diagnostics.truncationReason.stepSizeLimit");
+  },
 };
 
 export const CAPTURE_UNAVAILABLE_REASON_LABELS: Record<CaptureUnavailableReason, string> = {
-  store_not_configured: "저장소 설정 없음",
-  database_unavailable: "데이터베이스 연결 불가",
-  encryption_unavailable: "암호화 키 사용 불가",
-  corrupt_payload: "저장 데이터 손상",
+  get store_not_configured() {
+    return t("diagnostics.unavailableReason.storeNotConfigured");
+  },
+  get database_unavailable() {
+    return t("diagnostics.unavailableReason.databaseUnavailable");
+  },
+  get encryption_unavailable() {
+    return t("diagnostics.unavailableReason.encryptionUnavailable");
+  },
+  get corrupt_payload() {
+    return t("diagnostics.unavailableReason.corruptPayload");
+  },
 };
 
 export function captureMissingReasonLabel(reason: string | null): string {
-  if (reason === null) return "사유 미상";
-  return CAPTURE_MISSING_REASON_LABELS[reason as CaptureMissingReason] ?? "사유 미상";
+  if (reason === null) return t("diagnostics.missingReason.unknown");
+  return (
+    CAPTURE_MISSING_REASON_LABELS[reason as CaptureMissingReason] ??
+    t("diagnostics.missingReason.unknown")
+  );
 }
 
 export function captureTruncationReasonLabel(reason: string | null): string {
-  if (reason === null) return "크기 상한";
-  return CAPTURE_TRUNCATION_REASON_LABELS[reason as CaptureTruncationReason] ?? "크기 상한";
+  if (reason === null) return t("diagnostics.truncationReason.unknown");
+  return (
+    CAPTURE_TRUNCATION_REASON_LABELS[reason as CaptureTruncationReason] ??
+    t("diagnostics.truncationReason.unknown")
+  );
 }
 
 export function captureUnavailableReasonLabel(reason: string | null): string {
-  if (reason === null) return "저장소 사용 불가";
+  if (reason === null) return t("diagnostics.unavailableReason.storeUnavailable");
   return (
     CAPTURE_UNAVAILABLE_REASON_LABELS[reason as CaptureUnavailableReason] ??
-    "저장소 사용 불가"
+    t("diagnostics.unavailableReason.storeUnavailable")
   );
 }
 
@@ -206,14 +251,18 @@ export function captureStepStatus(
 ): { primary: string; truncation: string | null } {
   if (step.capture_status === "missing") {
     return {
-      primary: `캡처 없음 · ${captureMissingReasonLabel(step.missing_reason)}`,
+      primary: t("diagnostics.step.missing", {
+        reason: captureMissingReasonLabel(step.missing_reason),
+      }),
       truncation: null,
     };
   }
   const outcome = captureOutcomeLabel(step.outcome);
   const primary = step.error_code ? `${outcome} · ${step.error_code}` : outcome;
   const truncation = step.truncated
-    ? `잘림 · ${captureTruncationReasonLabel(step.truncation_reason)}`
+    ? t("diagnostics.step.truncated", {
+        reason: captureTruncationReasonLabel(step.truncation_reason),
+      })
     : null;
   return { primary, truncation };
 }
@@ -376,7 +425,7 @@ export async function downloadCaptureExport(
     };
     throw new ChatRequestError(
       response.status,
-      error.message ?? "내보내기에 실패했습니다.",
+      error.message ?? t("diagnostics.error.exportFailed"),
       error.code ?? "request_error",
       typeof error.reason === "string" ? error.reason : null,
     );
