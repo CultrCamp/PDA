@@ -64,6 +64,8 @@ npm ci --prefix tests
 uv run --locked pytest -v
 ```
 
+`pytest`는 `pyproject.toml`의 `addopts`(`-n 4 --dist worksteal`)로 기본 4워커 병렬 실행됩니다. 직렬이 필요하면 `-n 0`, 워커 수 조정은 `-n <개수>`로 덮어씁니다. `-n auto`는 기본값으로 쓰지 않습니다. 8코어에서 서브프로세스·타임아웃 민감 테스트(MCP stdio, 번들 시딩, s3 provider, 메일 MCP transport, chat postgres restart)가 CPU 경합으로 불안정해집니다. 전체 스위트는 4워커 기준 약 12분, 직렬 기준 약 34분 걸립니다.
+
 Python 워크스페이스 린트와 타입 검사:
 
 ```bash
@@ -369,8 +371,10 @@ Python 테스트는 PGlite와 `fakeredis`를 사용합니다. PGlite는 연결�
 
 ```bash
 uv run --locked pytest -v
-uv run --locked pytest -v tests/test_chat_postgres.py
+uv run --locked pytest -v -n 0 tests/test_chat_postgres.py
 ```
+
+기본 `addopts`(`-n 4 --dist worksteal`)는 단일 파일 실행에도 적용됩니다. 직렬 실행이 필요하면 `-n 0`을 지정합니다.
 
 브라우저 기반 엔드투엔드 테스트에는 Playwright를 사용합니다. 아바타 테스트 스위트는 저장소에 포함된 사용자 제공 Live2D 모델을 사용하여 실행합니다.
 
