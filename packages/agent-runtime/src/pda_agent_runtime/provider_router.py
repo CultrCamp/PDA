@@ -89,8 +89,10 @@ _LLM_OUTPUT_TPS = _metric_summary(
     "pda_llm_output_tokens_per_second",
     "LLM output token generation speed in tokens per second by provider.",
 )
+# Named ``..._by_kind_total`` on purpose: the Preflight/Reasoning Effort
+# ticket (#416) owns ``pda_llm_tokens_total`` with request_kind labels.
 _LLM_TOKENS_TOTAL = _metric_counter(
-    "pda_llm_tokens_total",
+    "pda_llm_tokens_by_kind_total",
     "LLM tokens by provider and kind (input, output, reasoning).",
 )
 
@@ -445,6 +447,8 @@ class UsagePolicy:
         else:
             if self.threshold is None or self.threshold < 0:
                 raise ValueError("Soft or hard usage policy requires threshold >= 0")
+        if self.version is not None and self.version < 1:
+            raise ValueError("Usage policy version must be >= 1")
 
 
 @dataclass(frozen=True, slots=True)

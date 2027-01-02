@@ -382,6 +382,7 @@ class UsageLedgerEntry(BaseModel):
     pricing_version: int | None = None
     unit: Literal["tokens", "audio_seconds"] = "tokens"
     audio_seconds: float | None = None
+    period_utc: date | None = None
 
 
 class UsageSummary(BaseModel):
@@ -1074,6 +1075,7 @@ class InMemoryProviderStore:
             pricing_version=record.pricing_version,
             unit=record.unit,
             audio_seconds=record.audio_seconds,
+            period_utc=_period_utc(record.occurred_at),
         )
         self._usage.setdefault(owner_id, []).insert(0, entry)
         return entry
@@ -1790,6 +1792,7 @@ class PostgresProviderStore:
             pricing_version=record.pricing_version,
             unit=record.unit,
             audio_seconds=record.audio_seconds,
+            period_utc=_period_utc(record.occurred_at),
         )
 
     async def windowed_usage(
@@ -1967,6 +1970,7 @@ class PostgresProviderStore:
                 pricing_version=row["pricing_version"],
                 unit=row["unit"],
                 audio_seconds=row["audio_seconds"],
+                period_utc=row["period_utc"],
             )
             for row in rows[:limit]
         ]

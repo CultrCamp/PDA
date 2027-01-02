@@ -159,8 +159,14 @@ def test_llm_router_records_low_cardinality_prometheus_metrics(
             'pda_llm_requests_total{outcome="ok",provider_key="primary",'
             'reason="none"} 1' in rendered
         )
-        assert 'pda_llm_tokens_total{kind="input",provider_key="primary"} 10' in rendered
-        assert 'pda_llm_tokens_total{kind="output",provider_key="primary"} 5' in rendered
+        assert (
+            'pda_llm_tokens_by_kind_total{kind="input",provider_key="primary"} 10'
+            in rendered
+        )
+        assert (
+            'pda_llm_tokens_by_kind_total{kind="output",provider_key="primary"} 5'
+            in rendered
+        )
         assert 'pda_llm_ttft_seconds_count{provider_key="primary"} 1' in rendered
         assert 'pda_llm_duration_seconds_count{provider_key="primary"} 1' in rendered
         assert (

@@ -129,7 +129,7 @@
       "title": "LLM tokens by kind",
       "targets": [
         {
-          "expr": "sum by (kind) (rate(pda_llm_tokens_total[5m]))",
+          "expr": "sum by (kind) (rate(pda_llm_tokens_by_kind_total[5m]))",
           "legendFormat": "{{kind}} tokens/s",
           "refId": "A"
         }

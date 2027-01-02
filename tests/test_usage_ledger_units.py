@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from sqlalchemy import insert, select, text
@@ -138,6 +138,7 @@ def test_in_memory_usage_ledger_tracks_units_pricing_and_period() -> None:
         assert token_entry.unit == "tokens"
         assert token_entry.pricing_version == 2
         assert token_entry.audio_seconds is None
+        assert token_entry.period_utc == date(2027, 1, 2)
         assert audio_entry.unit == "audio_seconds"
         assert audio_entry.audio_seconds == 1.5
         assert audio_entry.pricing_version == 3
