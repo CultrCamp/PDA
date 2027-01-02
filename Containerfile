@@ -33,6 +33,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY apps/api/ apps/api/
+COPY apps/watchdog/ apps/watchdog/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 
@@ -55,6 +56,7 @@ WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
 COPY apps/api/ apps/api/
+COPY apps/watchdog/ apps/watchdog/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 COPY migrations/ migrations/
