@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
 import httpx2
 
+from pda_logging.metrics import counter as _metric_counter
 from pda_notifications.channels.safe_destination import (
     PinnedTransport,
     SafeDestinationValidator,
@@ -32,6 +34,12 @@ from pda_notifications.webpush import (
 logger = logging.getLogger(__name__)
 
 _DNS_TRANSIENT_CODES = frozenset({"dns_resolution_failed", "dns_no_addresses"})
+
+# Low-cardinality push family (#41): bounded delivery status only.
+_PUSH_DELIVERIES_TOTAL = _metric_counter(
+    "pda_notification_deliveries_total",
+    "Notification channel deliveries by channel and outcome.",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +154,10 @@ class PushDispatcher:
                         timeout += 1
                     if error == "dns_resolution_failed":
                         transient += 1
+                with suppress(Exception):
+                    _PUSH_DELIVERIES_TOTAL.inc(
+                        {"channel": "push", "outcome": status}
+                    )
                 await self._service.record_delivery(
                     owner_id,
                     notification_id,

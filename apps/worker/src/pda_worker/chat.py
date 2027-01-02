@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import re
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
@@ -47,6 +48,8 @@ from pda_logging.context import (
     start_trace,
     trace_scope,
 )
+from pda_logging.metrics import counter as _metric_counter
+from pda_logging.metrics import summary as _metric_summary
 from pda_mcp.manager import MCPManager
 from pda_mcp.widgets import (
     RenderedWidget,
@@ -97,6 +100,26 @@ from pda_worker.chat_tools import ChatToolSession, build_chat_tool_session
 
 logger = logging.getLogger(__name__)
 _CHAT_EVENT_LOGGER = get_logger("chat")
+
+# Low-cardinality memory recall families (#41): bounded outcome only.
+_MEMORY_RECALLS_TOTAL = _metric_counter(
+    "pda_memory_recalls_total",
+    "Memory recall operations by outcome.",
+)
+_MEMORY_RECALL_DURATION_SECONDS = _metric_summary(
+    "pda_memory_recall_duration_seconds",
+    "Memory recall duration in seconds by outcome.",
+)
+
+
+def _observe_memory_recall(outcome: str, started: float) -> None:
+    try:
+        _MEMORY_RECALLS_TOTAL.inc({"outcome": outcome})
+        _MEMORY_RECALL_DURATION_SECONDS.observe(
+            {"outcome": outcome}, max(0.0, time.monotonic() - started)
+        )
+    except Exception:  # noqa: BLE001 - metrics must never break chat
+        return
 
 
 def _persisted_queue_wait_ms(claim: Claim) -> int:
@@ -1173,6 +1196,7 @@ class ChatWorker:
             claim.temporary and not claim.recall_existing_memories
         ):
             return "", ()
+        started = time.monotonic()
         try:
             records = await self._memory.search(
                 self._owner_id,
@@ -1180,12 +1204,14 @@ class ChatWorker:
                 allowed_character_id=claim.character_id,
             )
         except Exception:  # noqa: BLE001 - recall failure must not break chat.
+            _observe_memory_recall("failed", started)
             logging.getLogger(__name__).warning(
                 "memory_recall_failed trace_id=%s job_id=%s",
                 claim.turn.trace_id,
                 claim.turn.id,
             )
             return "", ()
+        _observe_memory_recall("ok", started)
         memory_ids = tuple(
             record_id
             for record in records

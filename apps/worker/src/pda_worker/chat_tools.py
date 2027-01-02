@@ -9,7 +9,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -43,6 +43,8 @@ from pda_agent_runtime.tool_outcomes import (
 from pda_agents import AgentManifest, AgentRole
 from pda_logging.content import ContentCapturePolicy, ContentCategory
 from pda_logging.context import child_span, get_trace
+from pda_logging.metrics import counter as _metric_counter
+from pda_logging.metrics import summary as _metric_summary
 from pda_logging.timing import elapsed_ms
 from pda_mcp.catalog import build_owner_tools, owner_tool_widgets
 from pda_mcp.manager import MCPManager
@@ -233,6 +235,21 @@ class ChatToolDenial:
     audit_namespace: Literal["tool", "widget"]
 
 
+# Low-cardinality tool families (#41): bounded outcome and filter verdict only.
+_TOOL_CALLS_TOTAL = _metric_counter(
+    "pda_tool_calls_total",
+    "Chat tool calls by terminal outcome.",
+)
+_TOOL_CALL_DURATION_SECONDS = _metric_summary(
+    "pda_tool_call_duration_seconds",
+    "Chat tool call duration in seconds by terminal outcome.",
+)
+_TOOL_PERMISSION_FILTER_TOTAL = _metric_counter(
+    "pda_tool_permission_filter_total",
+    "User MCP permission filter verdicts by outcome.",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ChatToolSession:
     """Per-turn policy-wrapped tool session.
@@ -393,6 +410,13 @@ class ChatToolSession:
                 **filter_fields,
             )
             return
+        with suppress(Exception):
+            _TOOL_CALLS_TOTAL.inc({"outcome": outcome.value})
+            _TOOL_CALL_DURATION_SECONDS.observe(
+                {"outcome": outcome.value}, safe_duration / 1000.0
+            )
+            if verdict is not None:
+                _TOOL_PERMISSION_FILTER_TOTAL.inc({"verdict": verdict})
         if outcome is ToolOutcome.DENIED:
             emit_tool_call_denied(
                 tool_call_id=tool_call_id,

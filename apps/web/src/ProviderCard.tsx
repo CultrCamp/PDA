@@ -585,6 +585,7 @@ export function ProviderCard({
                 >
                   <option value="requests">{t("providers.limit.metricRequests")}</option>
                   <option value="tokens">{t("providers.limit.metricTokens")}</option>
+                  <option value="audio_seconds">{t("providers.limit.metricAudioSeconds")}</option>
                   <option value="cost">{t("providers.limit.metricCost")}</option>
                 </select>
               </div>

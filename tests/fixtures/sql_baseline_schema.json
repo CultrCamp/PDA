@@ -5279,6 +5279,10 @@
    "tool_call"
   ],
   [
+   "usage_ledger_audio_seconds_check",
+   "usage_ledger"
+  ],
+  [
    "usage_ledger_completion_tokens_check",
    "usage_ledger"
   ],
@@ -5327,6 +5331,10 @@
    "usage_ledger"
   ],
   [
+   "usage_ledger_period_utc_not_null",
+   "usage_ledger"
+  ],
+  [
    "usage_ledger_pkey",
    "usage_ledger"
   ],
@@ -5364,6 +5372,14 @@
   ],
   [
    "usage_ledger_total_tokens_not_null",
+   "usage_ledger"
+  ],
+  [
+   "usage_ledger_unit_check",
+   "usage_ledger"
+  ],
+  [
+   "usage_ledger_unit_not_null",
    "usage_ledger"
   ],
   [
@@ -12174,6 +12190,12 @@
   ],
   [
    "usage_ledger",
+   "audio_seconds",
+   "double precision",
+   "YES"
+  ],
+  [
+   "usage_ledger",
    "completion_tokens",
    "integer",
    "NO"
@@ -12240,6 +12262,18 @@
   ],
   [
    "usage_ledger",
+   "period_utc",
+   "date",
+   "NO"
+  ],
+  [
+   "usage_ledger",
+   "pricing_version",
+   "integer",
+   "YES"
+  ],
+  [
+   "usage_ledger",
    "prompt_tokens",
    "integer",
    "NO"
@@ -12279,6 +12313,12 @@
    "ttft_ms",
    "integer",
    "YES"
+  ],
+  [
+   "usage_ledger",
+   "unit",
+   "text",
+   "NO"
   ],
   [
    "usage_policy",
@@ -12683,5 +12723,5 @@
    "NO"
   ]
  ],
- "definitions_digest": "bdaa219a57b8e8492a030bf2d6d64721752e97ee62b80cdd6a90bfdf35127565"
+ "definitions_digest": "9d2df726b3e706ce6c8b5b28ac034115749d49e7a2d2219664913a890a2e580e"
 }

@@ -9,6 +9,7 @@ dev = [
     "fakeredis>=2.42.0",
     "httpx2>=2,<3",
     "pytest>=9,<10",
+    "pytest-xdist>=3.8,<4",
     "ruff>=0.15,<1",
     "ty>=1.5.0",
 ]
@@ -41,6 +42,7 @@ pda-worker = { workspace = true }
 members = ["apps/api", "apps/watchdog", "apps/worker", "packages/agent-runtime", "packages/agents", "packages/attachments", "packages/decision-providers", "packages/emotion", "packages/file-storage", "packages/logging", "packages/mail", "packages/mail-mcp", "packages/mcp", "packages/memory", "packages/notifications", "packages/persistence", "packages/providers", "packages/request-queue", "packages/scheduler", "packages/security", "packages/speech"]
 
 [tool.pytest.ini_options]
+addopts = "-n 4 --dist worksteal"
 testpaths = ["tests"]
 pythonpath = ["apps/api/src", "apps/watchdog/src", "apps/worker/src", "packages/agent-runtime/src", "packages/agents/src", "packages/attachments/src", "packages/decision-providers/src", "packages/emotion/src", "packages/file-storage/src", "packages/logging/src", "packages/mail/src", "packages/mail-mcp/src", "packages/mcp/src", "packages/memory/src", "packages/notifications/src", "packages/persistence/src", "packages/providers/src", "packages/request-queue/src", "packages/scheduler/src", "packages/security/src", "packages/speech/src"]
 

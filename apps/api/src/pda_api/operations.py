@@ -501,6 +501,25 @@ def install_operations(app: FastAPI, owner: Authorize) -> None:
             "operational_log_unavailable": logs.unavailable,
         }
 
+    @app.get("/api/v1/ops/audit/integrity")
+    async def ops_audit_integrity(
+        request: Request,
+        response: Response,
+        owner_id: Owner,
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        reader = _audit_reader(request, owner_id)
+        integrity = getattr(reader, "audit_integrity", None)
+        if reader is None or not callable(integrity):
+            return {"append_only": None, "tables": [], "unavailable": True}
+        report = await _call_maybe_async(integrity)
+        payload = (
+            report.as_dict()
+            if callable(getattr(report, "as_dict", None))
+            else dict(report)
+        )
+        return {**payload, "unavailable": False}
+
     @app.get("/api/v1/ops/logs")
     async def ops_logs(
         request: Request,

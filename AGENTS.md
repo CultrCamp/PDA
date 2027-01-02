@@ -593,6 +593,7 @@ ai-companion/
 ## 5. 테스트 및 실행
 실제 개발 명령은 첫 bootstrap에서 기록한다. 임의 스크립트가 존재한다고 가정하지 않는다. 구성 후 다음 목표를 충족:
 - 테스트 환경: 유닛테스트용 PostgreSQL은 `pglite`, Redis는 `fakeredis`를 사용하며, 테스트 실행마다 각각 랜덤한 포트를 배정한다.
+- 병렬 테스트: `pytest`는 `pytest-xdist`로 기본 4워커(`pyproject.toml` `addopts = "-n 4 --dist worksteal"`) 병렬 실행한다. 직렬이 필요하면 `pytest -n 0`, 워커 수 조정은 `-n N`으로 덮어쓴다. `-n auto`(8코어=8워커)는 서브프로세스·타임아웃 민감 테스트(MCP stdio, 번들 시딩, S3 provider, 메일 MCP transport, chat postgres restart)를 CPU 경합으로 불안정하게 만들므로 기본값으로 쓰지 않는다. 전체 스위트는 8코어 기준 약 12분, 직렬 기준 약 34분 걸린다.
 - 테스트중 API 서버를 실행할때는 랜덤한 포트를 배정한다.
 - Python unit/async integration, types/lint, schema migrations; TS lint/typecheck/build/unit; Playwright E2E.
 - mock provider contract: streaming, timeout, rate-limit, cancellation, unsupported model, costs, quota, fallback.

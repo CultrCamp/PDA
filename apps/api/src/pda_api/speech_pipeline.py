@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
+from time import monotonic
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -23,6 +24,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
+from pda_api.speech_usage import record_speech_usage
 from pda_api.voice_providers import (
     SpeechProviderTarget,
     resolve_speech_binding_target,
@@ -892,8 +894,43 @@ def _initial_failure_code(
 class PhraseSynthesizer:
     """Resolve, compile and synthesize one planned phrase with same-character fallback."""
 
-    def __init__(self, snapshot: UtteranceSnapshot) -> None:
+    def __init__(
+        self, snapshot: UtteranceSnapshot, *, app: FastAPI | None = None
+    ) -> None:
         self._snapshot = snapshot
+        self._app = app
+
+    async def _record_usage(
+        self,
+        *,
+        target: SpeechProviderTarget,
+        request_id: UUID,
+        sample_rate: int,
+        emitted: int,
+        started: float,
+        first_chunk_ms: int | None,
+        outcome: str,
+        error_code: str | None,
+    ) -> None:
+        app = self._app
+        if app is None or target.provider_id is None:
+            return
+        measured = emitted > 0
+        audio_seconds = round(emitted / (sample_rate * 2), 6) if measured else 0.0
+        await record_speech_usage(
+            app,
+            self._snapshot.owner_id,
+            capability="tts",
+            target=target,
+            request_id=request_id,
+            outcome=outcome,
+            error_code=error_code,
+            audio_seconds=audio_seconds,
+            measured=measured,
+            latency_ms=int((monotonic() - started) * 1000),
+            ttft_ms=first_chunk_ms,
+            model=target.model or None,
+        )
 
     async def synthesize(
         self,
@@ -1104,6 +1141,8 @@ class PhraseSynthesizer:
         max_audio_bytes = capabilities.sample_rate * 2 * 60
         emitted = 0
         plan_emitted = False
+        started = monotonic()
+        first_chunk_ms: int | None = None
         provider = cast(TTSProvider, target.provider)
         estimated_audio_duration_ms = int(plan_payload["plan"]["duration_ms"])
         tracker = TTSRequestTracker(
@@ -1120,13 +1159,15 @@ class PhraseSynthesizer:
             return estimated_audio_duration_ms
 
         async def attempt() -> str:
-            nonlocal emitted, plan_emitted
+            nonlocal emitted, plan_emitted, first_chunk_ms
             async with aclosing(provider.synthesize(request)) as stream:
                 async for audio in stream:
                     if cancelled is not None and cancelled():
                         return "cancelled"
                     if not audio or len(audio) % 2:
                         raise SpeechProviderError("invalid_audio")
+                    if first_chunk_ms is None:
+                        first_chunk_ms = int((monotonic() - started) * 1000)
                     emitted += len(audio)
                     if emitted > max_audio_bytes:
                         raise SpeechProviderError("audio_limit")
@@ -1163,10 +1204,30 @@ class PhraseSynthesizer:
         except asyncio.CancelledError:
             tracker.set_audio_duration_ms(actual_audio_duration_ms())
             tracker.failed(reason="cancelled")
+            await self._record_usage(
+                target=target,
+                request_id=request.request_id,
+                sample_rate=capabilities.sample_rate,
+                emitted=emitted,
+                started=started,
+                first_chunk_ms=first_chunk_ms,
+                outcome="cancelled",
+                error_code=None,
+            )
             raise
         except Exception as exc:
             tracker.set_audio_duration_ms(actual_audio_duration_ms())
             record_request_failure(tracker, exc)
+            await self._record_usage(
+                target=target,
+                request_id=request.request_id,
+                sample_rate=capabilities.sample_rate,
+                emitted=emitted,
+                started=started,
+                first_chunk_ms=first_chunk_ms,
+                outcome="timeout" if isinstance(exc, TimeoutError) else "failed",
+                error_code=error_code(exc),
+            )
             raise
         tracker.set_audio_duration_ms(actual_audio_duration_ms())
         if result == "ok":
@@ -1175,6 +1236,16 @@ class PhraseSynthesizer:
             )
         else:
             tracker.failed(reason="cancelled")
+        await self._record_usage(
+            target=target,
+            request_id=request.request_id,
+            sample_rate=capabilities.sample_rate,
+            emitted=emitted,
+            started=started,
+            first_chunk_ms=first_chunk_ms,
+            outcome="succeeded" if result == "ok" else "cancelled",
+            error_code=None,
+        )
         return result
 
 
@@ -1464,7 +1535,7 @@ class SpeechUtteranceRunner:
                         ),
                     )
                 if synthesizer is None:
-                    synthesizer = PhraseSynthesizer(snapshot)
+                    synthesizer = PhraseSynthesizer(snapshot, app=self._app)
                 return snapshot, synthesizer
 
             if self._is_speech_enabled():

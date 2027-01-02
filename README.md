@@ -64,6 +64,8 @@ npm ci --prefix tests
 uv run --locked pytest -v
 ```
 
+`pytest` runs in parallel by default through pytest-xdist (`-n 4 --dist worksteal`, configured in `pyproject.toml`). Override the worker count per run with `-n 0` for serial or `-n <count>` for more workers. Do not use `-n auto` as the default: on 8-core machines it makes subprocess- and timeout-sensitive tests (MCP stdio, bundled seeding, s3 provider, mail MCP transport, chat postgres restart) flaky under CPU contention. The full suite takes about 12 minutes with 4 workers instead of about 34 minutes serially.
+
 Lint and type-check the Python workspace:
 
 ```bash
@@ -371,8 +373,10 @@ Python tests use PGlite and `fakeredis`. PGlite shares one backend session per c
 
 ```bash
 uv run --locked pytest -v
-uv run --locked pytest -v tests/test_chat_postgres.py
+uv run --locked pytest -v -n 0 tests/test_chat_postgres.py
 ```
+
+The default `addopts` (`-n 4 --dist worksteal`) applies to single-file runs too; pass `-n 0` when a serial run is needed.
 
 Browser tests use Playwright. The avatar suite runs against the bundled user models:
 

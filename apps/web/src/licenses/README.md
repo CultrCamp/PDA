@@ -48,7 +48,7 @@ uv run --locked python apps/web/scripts/extract-server-licenses.py
 
 서버 런타임 탐색에서 제외되는 제3자 패키지는 `manifest.ts`의 `excluded`에 사유와 함께 기록한다.
 
-- 개발 전용 Python 의존성 8개: `colorama`, `fakeredis`, `iniconfig`, `pluggy`, `pytest`, `ruff`, `sortedcontainers`, `ty`. 사유는 `개발 전용 Python 의존성 (서버 배포 산출물 미포함)`이며 `dev-python-<name>` id를 사용한다.
+- 개발 전용 Python 의존성 10개: `colorama`, `execnet`, `fakeredis`, `iniconfig`, `pluggy`, `pytest`, `pytest-xdist`, `ruff`, `sortedcontainers`, `ty`. 사유는 `개발 전용 Python 의존성 (서버 배포 산출물 미포함)`이며 `dev-python-<name>` id를 사용한다.
 - 플랫폼 조건부 의존성 2개: `pywin32`(Windows 전용), `httpx2-jsfetch`(Emscripten 전용). Linux 서버 배포 산출물에 포함되지 않으며 `platform-pywin32`, `platform-httpx2-jsfetch` id와 `플랫폼`을 포함한 사유를 사용한다.
 
 ## 갱신 절차

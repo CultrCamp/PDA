@@ -27,6 +27,7 @@ from pda_api.speech_pipeline import (
     _request_style,
     append_warnings,
 )
+from pda_api.speech_usage import observe_speech_metrics
 from pda_api.voice_providers import SpeechProviderTarget
 from pda_emotion.canonical import CanonicalEmotion, canonical_emotion
 from pda_persistence.character_speech import SpeechProfileConflict
@@ -186,6 +187,9 @@ class PreviewUsageRecord:
     currency: str
     soft_limit_warning: bool
     occurred_at: datetime
+    pricing_version: int | None = None
+    unit: Literal["tokens", "audio_seconds"] = "audio_seconds"
+    audio_seconds: float | None = None
 
 
 @dataclass
@@ -316,6 +320,8 @@ async def _record_preview_usage(
     latency_ms: int,
     character_id: UUID,
     trace_id: UUID,
+    audio_seconds: float | None = None,
+    measured: bool = False,
 ) -> None:
     usage.attempts += 1
     usage.provider_id = target.provider_id
@@ -324,7 +330,15 @@ async def _record_preview_usage(
     usage.outcome = "succeeded" if outcome == "succeeded" else "failed"
     usage.error_code = error_code
     usage.latency_ms = latency_ms
-    usage.measured = False
+    usage.measured = measured
+    observe_speech_metrics(
+        capability="tts",
+        outcome=outcome,
+        audio_seconds=audio_seconds,
+        measured=measured,
+        latency_ms=latency_ms,
+        ttft_ms=None,
+    )
     if target.provider_id is None:
         return
     store = getattr(app.state, "providers_store", None)
@@ -341,13 +355,16 @@ async def _record_preview_usage(
         prompt_tokens=0,
         completion_tokens=0,
         total_tokens=0,
-        measured=False,
+        measured=measured,
         latency_ms=latency_ms,
         ttft_ms=None,
         estimated_cost=None,
-        currency="USD",
-        soft_limit_warning=False,
+        currency=target.currency,
+        soft_limit_warning=target.soft_limit_warning,
         occurred_at=datetime.now(UTC),
+        pricing_version=target.pricing_version,
+        unit="audio_seconds",
+        audio_seconds=audio_seconds,
     )
     try:
         await record_usage(owner_id, record)
@@ -721,6 +738,8 @@ def install_character_speech(
                     latency_ms=latency_ms,
                     character_id=character.id,
                     trace_id=request_trace_id,
+                    audio_seconds=round(len(pcm) / (sample_rate * 2), 6),
+                    measured=True,
                 )
                 final_compilation = compilation
                 audio = SpeechPreviewAudio(

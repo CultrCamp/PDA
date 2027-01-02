@@ -1,0 +1,332 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "Worker readiness",
+      "targets": [
+        { "expr": "pda_worker_ready", "legendFormat": "ready", "refId": "A" },
+        {
+          "expr": "pda_worker_heartbeat_age_seconds",
+          "legendFormat": "heartbeat age (s)",
+          "refId": "B"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 8, "y": 0 },
+      "id": 2,
+      "title": "Emergency state",
+      "targets": [
+        { "expr": "pda_emergency_mode", "legendFormat": "{{mode}}", "refId": "A" },
+        { "expr": "pda_emergency_writable", "legendFormat": "writable", "refId": "B" },
+        {
+          "expr": "pda_emergency_journal_available",
+          "legendFormat": "journal available",
+          "refId": "C"
+        },
+        {
+          "expr": "pda_emergency_snapshot_age_seconds",
+          "legendFormat": "snapshot age (s)",
+          "refId": "D"
+        },
+        {
+          "expr": "pda_emergency_replay_conflicts",
+          "legendFormat": "replay conflicts",
+          "refId": "E"
+        },
+        {
+          "expr": "pda_emergency_replay_unknown_effects",
+          "legendFormat": "replay unknown effects",
+          "refId": "F"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
+      "id": 3,
+      "title": "Provider queue",
+      "targets": [
+        {
+          "expr": "sum by (provider_id) (ai_provider_queue_depth)",
+          "legendFormat": "{{provider_id}} depth",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (provider_id) (ai_provider_inflight_slots)",
+          "legendFormat": "{{provider_id}} inflight",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (provider_id) (rate(ai_provider_queue_rejected_total[5m]))",
+          "legendFormat": "{{provider_id}} rejected/s",
+          "refId": "C"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 6 },
+      "id": 4,
+      "title": "LLM requests by outcome",
+      "targets": [
+        {
+          "expr": "sum by (outcome, reason) (rate(pda_llm_requests_total[5m]))",
+          "legendFormat": "{{outcome}} {{reason}}",
+          "refId": "A"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 6 },
+      "id": 5,
+      "title": "LLM TTFT and generation speed",
+      "targets": [
+        {
+          "expr": "sum by (provider_key) (rate(pda_llm_ttft_seconds_sum[5m])) / sum by (provider_key) (rate(pda_llm_ttft_seconds_count[5m]))",
+          "legendFormat": "{{provider_key}} ttft avg (s)",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (provider_key) (rate(pda_llm_output_tokens_per_second_sum[5m])) / sum by (provider_key) (rate(pda_llm_output_tokens_per_second_count[5m]))",
+          "legendFormat": "{{provider_key}} tokens/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (provider_key) (rate(pda_llm_duration_seconds_sum[5m])) / sum by (provider_key) (rate(pda_llm_duration_seconds_count[5m]))",
+          "legendFormat": "{{provider_key}} duration avg (s)",
+          "refId": "C"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 13 },
+      "id": 6,
+      "title": "LLM tokens by kind",
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(pda_llm_tokens_by_kind_total[5m]))",
+          "legendFormat": "{{kind}} tokens/s",
+          "refId": "A"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 13 },
+      "id": 7,
+      "title": "Speech (STT/TTS)",
+      "targets": [
+        {
+          "expr": "sum by (capability, outcome) (rate(pda_speech_requests_total[5m]))",
+          "legendFormat": "{{capability}} {{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (capability, measured) (rate(pda_speech_audio_seconds_total[5m]))",
+          "legendFormat": "{{capability}} measured={{measured}} s/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (capability) (rate(pda_speech_duration_seconds_sum[5m])) / sum by (capability) (rate(pda_speech_duration_seconds_count[5m]))",
+          "legendFormat": "{{capability}} duration avg (s)",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (capability) (rate(pda_speech_ttft_seconds_sum[5m])) / sum by (capability) (rate(pda_speech_ttft_seconds_count[5m]))",
+          "legendFormat": "{{capability}} first audio avg (s)",
+          "refId": "D"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 20 },
+      "id": 8,
+      "title": "Tools and permission filter",
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(pda_tool_calls_total[5m]))",
+          "legendFormat": "{{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (verdict) (rate(pda_tool_permission_filter_total[5m]))",
+          "legendFormat": "filter {{verdict}}/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (outcome) (rate(pda_tool_call_duration_seconds_sum[5m])) / sum by (outcome) (rate(pda_tool_call_duration_seconds_count[5m]))",
+          "legendFormat": "{{outcome}} duration avg (s)",
+          "refId": "C"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 20 },
+      "id": 9,
+      "title": "Memory, notifications, scheduler",
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(pda_memory_recalls_total[5m]))",
+          "legendFormat": "memory {{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (channel, outcome) (rate(pda_notification_deliveries_total[5m]))",
+          "legendFormat": "notify {{channel}} {{outcome}}/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (state) (pda_scheduler_jobs)",
+          "legendFormat": "jobs {{state}}",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (state) (pda_chat_jobs)",
+          "legendFormat": "chat jobs {{state}}",
+          "refId": "D"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 27 },
+      "id": 10,
+      "title": "HTTP and worker turns",
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(pda_http_requests_total[5m]))",
+          "legendFormat": "http {{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (outcome, stage) (rate(pda_worker_turns_total[5m]))",
+          "legendFormat": "turn {{outcome}} {{stage}}/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (outcome, stage) (rate(pda_worker_turn_duration_seconds_sum[5m])) / sum by (outcome, stage) (rate(pda_worker_turn_duration_seconds_count[5m]))",
+          "legendFormat": "turn {{outcome}} {{stage}} avg (s)",
+          "refId": "C"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 27 },
+      "id": 11,
+      "title": "Decision adapters",
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(decision_adapter_requests_total[5m]))",
+          "legendFormat": "{{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (provider_id) (rate(decision_adapter_fallback_total[5m]))",
+          "legendFormat": "fallback {{provider_id}}/s",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (provider_id) (decision_adapter_circuit_state)",
+          "legendFormat": "circuit {{provider_id}}",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (provider_id) (decision_adapter_queue_depth)",
+          "legendFormat": "queue {{provider_id}}",
+          "refId": "D"
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 34 },
+      "id": 12,
+      "title": "Monitoring checks and incident states",
+      "targets": [
+        {
+          "expr": "sum by (source, outcome) (rate(pda_monitoring_checks_total[5m]))",
+          "legendFormat": "{{source}} {{outcome}}/s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (source, state) (pda_monitoring_states)",
+          "legendFormat": "{{source}} {{state}}",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (source) (rate(pda_monitoring_check_duration_seconds_sum[5m])) / sum by (source) (rate(pda_monitoring_check_duration_seconds_count[5m]))",
+          "legendFormat": "{{source}} duration avg (s)",
+          "refId": "C"
+        }
+      ],
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["pda", "operations"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Prometheus",
+        "multi": false,
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "PDA Operations",
+  "uid": "pda-operations",
+  "version": 1
+}

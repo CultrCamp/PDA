@@ -55,6 +55,7 @@ OPS_PATHS = (
     "/api/v1/ops/usage",
     "/api/v1/ops/providers",
     "/api/v1/ops/audit",
+    "/api/v1/ops/audit/integrity",
     "/api/v1/ops/logs",
 )
 
@@ -970,3 +971,85 @@ async def _exercise_tool_audit_ordering(dsn: str) -> None:
         ]
     finally:
         await engine.dispose()
+
+
+def test_ops_usage_reports_audio_units_pricing_versions_and_window() -> None:
+    from pda_api.speech_usage import SpeechUsageRecord
+
+    async def run() -> None:
+        owner_id = uuid4()
+        app = create_app(authorize=_authorize(owner_id), origin=ORIGIN)
+        store = InMemoryProviderStore(ChatCipher({1: b"q" * 32}, 1))
+        install_providers(
+            app, authorize=_authorize(owner_id), origin=ORIGIN, store=store
+        )
+        provider = await store.create_provider(
+            owner_id,
+            ProviderCreateRecord(
+                provider_key="speech",
+                adapter_type="openai_compatible",
+                endpoint="https://speech.example.test/v1",
+                capabilities=["tts"],
+                capability_models={"tts": "tts-1"},
+                api_key=None,
+                key_scope_hash=None,
+                timeout_seconds=30.0,
+                is_default=False,
+                enabled=True,
+                allow_fallback=False,
+                fallback_order=0,
+                usage_policy=UsagePolicyConfig(
+                    mode="soft",
+                    metric="audio_seconds",
+                    window="day",
+                    threshold=10.0,
+                    currency="USD",
+                    version=6,
+                ),
+            ),
+        )
+        await store.record_usage(
+            owner_id,
+            SpeechUsageRecord(
+                provider_id=provider.id,
+                provider_key="speech",
+                request_id=uuid4(),
+                model="tts-1",
+                outcome="succeeded",
+                error_code=None,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                measured=True,
+                latency_ms=12,
+                ttft_ms=4,
+                estimated_cost=None,
+                currency="USD",
+                soft_limit_warning=False,
+                occurred_at=datetime.now(UTC),
+                pricing_version=6,
+                unit="audio_seconds",
+                audio_seconds=4.0,
+            ),
+        )
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url=ORIGIN) as client:
+            response = await client.get(f"/api/v1/ops/usage?provider_id={provider.id}")
+            assert response.status_code == 200
+            body = response.json()
+        summary = body["summary"]
+        assert summary["measured_audio_seconds"] == 4.0
+        assert summary["estimated_audio_seconds"] == 0.0
+        assert summary["pricing_versions"] == [6]
+        entry = summary["recent"][0]
+        assert entry["unit"] == "audio_seconds"
+        assert entry["audio_seconds"] == 4.0
+        assert entry["pricing_version"] == 6
+        quota = body["quotas"][0]
+        assert quota["state"] == "ok"
+        assert quota["window_usage"] == 4.0
+        assert quota["remaining"] == 6.0
+        assert quota["policy"]["metric"] == "audio_seconds"
+        assert quota["policy"]["version"] == 6
+
+    asyncio.run(asyncio.wait_for(run(), timeout=10))

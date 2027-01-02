@@ -42,8 +42,11 @@ from pda_persistence.schema import (
 
 __all__ = [
     "AuditEntry",
+    "AuditIntegrityReport",
     "AuditReadUnavailable",
+    "AuditTableIntegrity",
     "PostgresAuditReader",
+    "verify_audit_integrity",
 ]
 
 _DOMAIN_TABLES: dict[str, str] = {
@@ -51,6 +54,13 @@ _DOMAIN_TABLES: dict[str, str] = {
     "provider": "provider_audit",
     "tool": "tool_audit",
     "notification": "notification_audit",
+}
+
+_AUDIT_TABLE_OBJECTS: dict[str, Any] = {
+    "auth_audit": auth_audit,
+    "provider_audit": provider_audit,
+    "tool_audit": tool_audit,
+    "notification_audit": notification_audit,
 }
 _DEFAULT_DOMAINS: tuple[str, ...] = tuple(_DOMAIN_TABLES)
 
@@ -132,6 +142,113 @@ class AuditEntry:
             "metadata": dict(record.metadata),
             "occurred_at": self.occurred_at,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class AuditTableIntegrity:
+    """Append-only privilege and row count snapshot for one audit table."""
+
+    domain: str
+    table: str
+    can_update: bool
+    can_delete: bool
+    can_truncate: bool
+    rows: int
+
+    @property
+    def append_only(self) -> bool:
+        return not (self.can_update or self.can_delete or self.can_truncate)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain,
+            "table": self.table,
+            "append_only": self.append_only,
+            "can_update": self.can_update,
+            "can_delete": self.can_delete,
+            "can_truncate": self.can_truncate,
+            "rows": self.rows,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AuditIntegrityReport:
+    """Read-only integrity report over the append-only audit tables."""
+
+    tables: tuple[AuditTableIntegrity, ...]
+
+    @property
+    def append_only(self) -> bool:
+        return all(table.append_only for table in self.tables)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "append_only": self.append_only,
+            "tables": [table.as_dict() for table in self.tables],
+        }
+
+
+def _session_factory(
+    source: AsyncEngine | async_sessionmaker[AsyncSession],
+) -> async_sessionmaker[AsyncSession]:
+    if isinstance(source, AsyncEngine):
+        return async_sessionmaker(source, expire_on_commit=False)
+    if callable(source):
+        return source
+    raise TypeError("source must be an AsyncEngine or async_sessionmaker")
+
+
+async def verify_audit_integrity(
+    source: AsyncEngine | async_sessionmaker[AsyncSession],
+) -> AuditIntegrityReport:
+    """Verify append-only privileges and row counts for all audit tables.
+
+    The ``public`` role must have no UPDATE, DELETE or TRUNCATE privilege on
+    ``auth_audit``, ``provider_audit``, ``tool_audit`` and
+    ``notification_audit`` (migrations 0048 and the auth/tool/provider audit
+    REVOKE steps). Row counts are informational and never include row data.
+    """
+
+    sessions = _session_factory(source)
+    tables: list[AuditTableIntegrity] = []
+    try:
+        async with sessions() as session:
+            for domain, table_name in _DOMAIN_TABLES.items():
+                privileges = (
+                    await session.execute(
+                        select(
+                            func.has_table_privilege(
+                                "public", table_name, "UPDATE"
+                            ),
+                            func.has_table_privilege(
+                                "public", table_name, "DELETE"
+                            ),
+                            func.has_table_privilege(
+                                "public", table_name, "TRUNCATE"
+                            ),
+                        )
+                    )
+                ).one()
+                table_object = _AUDIT_TABLE_OBJECTS[table_name]
+                rows = (
+                    await session.scalar(
+                        select(func.count()).select_from(table_object)
+                    )
+                    or 0
+                )
+                tables.append(
+                    AuditTableIntegrity(
+                        domain=domain,
+                        table=table_name,
+                        can_update=bool(privileges[0]),
+                        can_delete=bool(privileges[1]),
+                        can_truncate=bool(privileges[2]),
+                        rows=int(rows),
+                    )
+                )
+    except (SQLAlchemyError, OSError) as exc:
+        raise AuditReadUnavailable("audit tables are unavailable") from exc
+    return AuditIntegrityReport(tables=tuple(tables))
 
 
 def _normalize_domains(domains: Sequence[str] | str | None) -> tuple[str, ...]:
@@ -722,3 +839,8 @@ class PostgresAuditReader:
             outcome=outcome,
             limit=limit,
         )
+
+    async def audit_integrity(self) -> AuditIntegrityReport:
+        """Return append-only privilege and row count integrity for audit tables."""
+
+        return await verify_audit_integrity(self._sessions)

@@ -4,6 +4,8 @@ import { readDiagnostics } from "./chat";
 import { linkClickHandler, navigateTo } from "./navigation";
 import {
   OPERATIONS_AUDIT_DOMAINS,
+  auditIntegrityGrantedPrivileges,
+  auditIntegrityTone,
   auditOutcomeTone,
   classifyOperationsFailure,
   formatChangedFields,
@@ -14,12 +16,14 @@ import {
   operationsQuotaStateLabel,
   quotaStateTone,
   readOperationsAudit,
+  readOperationsAuditIntegrity,
   readOperationsProviders,
   readOperationsUsage,
   slotStateLabel,
   workerStateLabel,
 } from "./operations";
 import type {
+  OperationsAuditIntegrityResponse,
   OperationsAuditItem,
   OperationsAuditResponse,
   OperationsDiagnostics,
@@ -174,6 +178,9 @@ export function OperationsSettings() {
   const [usage, setUsage] = useState<OperationsUsageResponse | null>(null);
   const [usageFailure, setUsageFailure] = useState<OperationsFailure | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
+  const [integrity, setIntegrity] = useState<OperationsAuditIntegrityResponse | null>(null);
+  const [integrityFailure, setIntegrityFailure] = useState<OperationsFailure | null>(null);
+  const [integrityLoading, setIntegrityLoading] = useState(true);
   const [audits, setAudits] = useState<OperationsAuditResponse | null>(null);
   const [auditFailure, setAuditFailure] = useState<OperationsFailure | null>(null);
   const [auditLoading, setAuditLoading] = useState(true);
@@ -191,8 +198,10 @@ export function OperationsSettings() {
     setDiagnosticsFailure(null);
     setProvidersFailure(null);
     setUsageFailure(null);
+    setIntegrityFailure(null);
     setProvidersLoading(true);
     setUsageLoading(true);
+    setIntegrityLoading(true);
 
     void readDiagnostics(signal).then(
       (value) => {
@@ -235,6 +244,21 @@ export function OperationsSettings() {
           classifyOperationsFailure(failure, t("operations.error.loadUsage")),
         );
         setUsageLoading(false);
+      },
+    );
+    void readOperationsAuditIntegrity(signal).then(
+      (value) => {
+        if (signal.aborted) return;
+        setIntegrity(value);
+        setIntegrityLoading(false);
+      },
+      (failure: unknown) => {
+        if (signal.aborted) return;
+        setIntegrity(null);
+        setIntegrityFailure(
+          classifyOperationsFailure(failure, t("operations.error.loadIntegrity")),
+        );
+        setIntegrityLoading(false);
       },
     );
 
@@ -467,6 +491,14 @@ export function OperationsSettings() {
                 <dd>{usage.summary.estimated_tokens}</dd>
               </div>
               <div>
+                <dt>{t("operations.usage.measuredAudioSeconds")}</dt>
+                <dd>{usage.summary.measured_audio_seconds ?? 0}</dd>
+              </div>
+              <div>
+                <dt>{t("operations.usage.estimatedAudioSeconds")}</dt>
+                <dd>{usage.summary.estimated_audio_seconds ?? 0}</dd>
+              </div>
+              <div>
                 <dt>{t("operations.usage.estimatedCost")}</dt>
                 <dd>{formatEstimatedCost(usage.summary.estimated_cost, usage.summary.currency)}</dd>
               </div>
@@ -501,6 +533,67 @@ export function OperationsSettings() {
                         </span>
                       ) : null}
                     </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="ui-card settings-card operations-integrity-card">
+          <div className="settings-card-head">
+            <h2>{t("operations.integrity.title")}</h2>
+            {integrity && !integrity.unavailable && (
+              <Badge tone={auditIntegrityTone(integrity.append_only)}>
+                {integrity.append_only === true
+                  ? t("operations.integrity.appendOnlyOk")
+                  : integrity.append_only === false
+                    ? t("operations.integrity.appendOnlyBroken")
+                    : t("operations.integrity.appendOnlyUnknown")}
+              </Badge>
+            )}
+          </div>
+          {integrityFailure && <OperationsFailureNotice failure={integrityFailure} />}
+          {integrityLoading && integrity === null && !integrityFailure && (
+            <p role="status" data-state="loading">
+              {t("operations.integrity.loading")}
+            </p>
+          )}
+          {integrity?.unavailable && (
+            <p role="status" className="operations-unavailable" data-state="unavailable">
+              {t("operations.integrity.unavailable")}
+            </p>
+          )}
+          {integrity && !integrity.unavailable && integrity.tables.length === 0 && (
+            <p role="status" data-state="empty">
+              {t("operations.integrity.empty")}
+            </p>
+          )}
+          {integrity && !integrity.unavailable && integrity.tables.length > 0 && (
+            <ul className="operations-audit-list">
+              {integrity.tables.map((table) => {
+                const privileges = auditIntegrityGrantedPrivileges(table);
+                return (
+                  <li key={table.table} className="operations-audit-item">
+                    <div className="operations-audit-head">
+                      <Badge tone="info">{operationsAuditDomainLabel(table.domain)}</Badge>
+                      <code>{table.table}</code>
+                      <Badge tone={auditIntegrityTone(table.append_only)}>
+                        {table.append_only
+                          ? "append-only"
+                          : t("operations.integrity.writesAllowed")}
+                      </Badge>
+                      <span className="operations-meta">
+                        {t("operations.integrity.rows", { rows: table.rows })}
+                      </span>
+                    </div>
+                    {!table.append_only && privileges.length > 0 && (
+                      <p className="operations-meta">
+                        {t("operations.integrity.grantedPrivileges", {
+                          privileges: privileges.join(" · "),
+                        })}
+                      </p>
+                    )}
                   </li>
                 );
               })}
