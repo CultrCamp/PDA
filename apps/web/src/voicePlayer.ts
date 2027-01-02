@@ -1,4 +1,5 @@
 import { publishLipSync, rmsToLipSyncOpen, sampleRms } from "./lipSync.ts";
+import { t } from "./i18n/store.ts";
 
 export const VOICE_SAMPLE_RATE = 24000;
 const MAX_CHUNK_DECODED_BYTES = 32768;
@@ -8,8 +9,7 @@ const MAX_SCHEDULED_AHEAD_SECONDS = 30;
 const MAX_HOLD_SECONDS = 600;
 /** Byte cap computed at 24kHz; 32kHz chunks hit this cap sooner (conservative). */
 const MAX_HOLD_BYTES = MAX_HOLD_SECONDS * VOICE_SAMPLE_RATE * 2;
-const HOLD_LIMIT_STATUS =
-  "응답이 매우 길어 음성 재생을 여기서 종료합니다. 텍스트 응답을 확인하세요.";
+
 
 export type VoiceChunkMeta = {
   generationId?: string;
@@ -268,7 +268,7 @@ export class VoicePlayer {
     this.drain();
     if (this.stopped) return;
     if (this.heldBytes > MAX_HOLD_BYTES) {
-      this.stop(HOLD_LIMIT_STATUS);
+      this.stop(t("speech.performance.holdLimit"));
     }
   }
 
@@ -346,7 +346,11 @@ export class VoicePlayer {
         this.played = false;
         if (!this.finished) {
           this.finished = true;
-          this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+          this.onStatus(
+            this.hadAudio
+              ? t("speech.performance.complete")
+              : t("speech.performance.noResult"),
+          );
           this.emitFeedback(true, null);
         }
       }
@@ -372,7 +376,7 @@ export class VoicePlayer {
       // A broken schedule listener must not interrupt audio playback.
     }
     this.startLipSync();
-    this.onStatus("AI 생성 음성 재생 중");
+    this.onStatus(t("speech.performance.playing"));
   }
 
   private maybeFinish(): void {
@@ -390,7 +394,11 @@ export class VoicePlayer {
     this.played = false;
     if (!this.finished) {
       this.finished = true;
-      this.onStatus(this.hadAudio ? "음성 재생 완료" : "음성 합성 결과가 없습니다.");
+      this.onStatus(
+        this.hadAudio
+          ? t("speech.performance.complete")
+          : t("speech.performance.noResult"),
+      );
       this.emitFeedback(true, null);
     }
   }

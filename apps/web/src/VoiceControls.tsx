@@ -9,6 +9,7 @@ import { subscribeCharacterChanged } from './activeCharacter';
 import { toServerChatMode } from './devicePrefs';
 import type { ChatMode } from './devicePrefs';
 import { expireSession, isSessionExpiredStatus } from './sessionExpiry';
+import { useI18n } from './i18n/store.ts';
 
 type Capabilities = {
   stt: { available: boolean; supports_language: boolean };
@@ -35,6 +36,7 @@ export function VoiceControls({
   mode = 'normal',
   status,
   onStatus: setStatus,
+  onRecordingChange,
 }: {
   disabled: boolean;
   cancelSignal?: number;
@@ -42,9 +44,14 @@ export function VoiceControls({
   mode?: ChatMode;
   status: string;
   onStatus: (status: string) => void;
+  onRecordingChange?: (recording: boolean) => void;
 }) {
+  const { t } = useI18n();
   const [recording, setRecording] = useState(false);
   const [muted, setMuted] = useState(false);
+  const onRecordingChangeRef = useRef(onRecordingChange);
+  onRecordingChangeRef.current = onRecordingChange;
+  const recordingRef = useRef(false);
 
 
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
@@ -80,7 +87,7 @@ export function VoiceControls({
     mute.current = false;
     setMuted(false);
     setRecording(false);
-    setStatus('중지됨');
+    setStatus(t('voice.status.stopped'));
   }
 
   useEffect(() => {
@@ -111,7 +118,7 @@ export function VoiceControls({
     active.session.setSpeech(speechEnabled);
     if (!speechEnabled) {
       const hadPlayback = active.performance.suppress('speech_disabled');
-      if (hadPlayback) setStatus('음성 재생 중지됨');
+      if (hadPlayback) setStatus(t('speech.performance.stopped'));
     } else if (active.generationId) {
       active.performance.resume();
       active.performance.beginGeneration(active.generationId);
@@ -130,12 +137,23 @@ export function VoiceControls({
     };
   }, []);
 
+  useEffect(() => {
+    recordingRef.current = recording;
+    onRecordingChangeRef.current?.(recording);
+  }, [recording]);
+  useEffect(() => () => {
+    if (recordingRef.current) {
+      recordingRef.current = false;
+      onRecordingChangeRef.current?.(false);
+    }
+  }, []);
+
   function toggleMute() {
     const next = !mute.current;
     mute.current = next;
     setMuted(next);
     current.current?.session.setMuted(next);
-    if (recording) setStatus(next ? '마이크 음소거됨 · 녹음 중' : '마이크 허용됨 · 녹음 중');
+    if (recording) setStatus(next ? t('voice.status.mutedRecording') : t('voice.status.recording'));
   }
 
   function finish() {
@@ -150,12 +168,12 @@ export function VoiceControls({
     setMuted(false);
     if (active.bytes === 0) {
       stop();
-      setStatus('녹음된 오디오가 없어 전송하지 않았습니다.');
+      setStatus(t('voice.status.noAudio'));
       return;
     }
     active.session.commit();
     setRecording(false);
-    setStatus('마이크 중지됨 · 인식 중');
+    setStatus(t('voice.status.transcribing'));
   }
 
   async function start() {
@@ -164,10 +182,10 @@ export function VoiceControls({
     const token = attempt.current;
     let context: AudioContext | undefined;
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
-      setStatus(`음성을 지원하지 않습니다. ${voiceFallbackHint(mode)}`);
+      setStatus(t('voice.error.unsupported', { hint: voiceFallbackHint(mode) }));
       return;
     }
-    setStatus('마이크 권한 요청 중');
+    setStatus(t('voice.status.requestingPermission'));
     try {
       context = new AudioContext({ sampleRate: 24000 });
       await context.resume();
@@ -196,7 +214,7 @@ export function VoiceControls({
       }
       const session = new VoiceSession(frame => {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
-      }, () => { setStatus("마이크 중지됨 · 응답 준비 중"); }, (type, payload) => {
+      }, () => { setStatus(t('voice.status.preparingResponse')); }, (type, payload) => {
         if (current.current !== active) return;
         performance.handleEvent({ type, payload, generationId });
       });
@@ -210,7 +228,7 @@ export function VoiceControls({
       });
       // Capture a rejection even while the permission prompt remains pending.
       void opened.catch(() => {});
-      socket.onclose = () => { if (current.current === active) { stop(); setStatus(`음성 연결이 끊겼습니다. ${voiceFallbackHint(mode)}`); } };
+      socket.onclose = () => { if (current.current === active) { stop(); setStatus(t('voice.error.disconnected', { hint: voiceFallbackHint(mode) })); } };
       socket.onmessage = event => {
         if (current.current === active && typeof event.data === 'string') session.receive(event.data);
       };
@@ -218,7 +236,7 @@ export function VoiceControls({
       if (current.current !== active) { stream.getTracks().forEach(track => track.stop()); return; }
       active.stream = stream;
       stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
-        if (current.current === active) { stop(); setStatus(`마이크 권한 또는 장치 연결이 종료되었습니다. ${voiceFallbackHint(mode)}`); }
+        if (current.current === active) { stop(); setStatus(t('voice.error.micEnded', { hint: voiceFallbackHint(mode) })); }
       }, { once: true }));
       await context.audioWorklet.addModule(captureUrl);
       await opened;
@@ -248,38 +266,39 @@ export function VoiceControls({
       node.connect(sink);
       sink.connect(context.destination);
       setRecording(true);
-      setStatus('마이크 허용됨 · 녹음 중');
+      setStatus(t('voice.status.recording'));
       active.timer = window.setTimeout(finish, 60000);
     } catch {
       if (token === attempt.current) {
         stop();
         if (context && context.state !== 'closed') void context.close();
-        setStatus(`마이크 거부됨 또는 음성 연결 불가. ${voiceFallbackHint(mode)}`);
+        setStatus(t('voice.error.micDenied', { hint: voiceFallbackHint(mode) }));
       }
     }
   }
 
-  return <section className="voice-dock" aria-label="음성 대화">
+  const permissionRequesting = status === t('voice.status.requestingPermission');
+  return <section className="voice-dock" aria-label={t('voice.dock.aria')}>
     {mode === 'voice' && capabilities && !capabilities.stt.available && (
       <span className="voice-feedback" role="alert">
-        음성 인식을 사용할 수 없습니다. Normal 모드에서 텍스트를 사용하세요.
+        {t('voice.error.sttUnavailable')}
       </span>
     )}
     {capabilities && !capabilities.tts.available && (
       <span className="voice-feedback" role="alert">
         {mode === 'voice'
-          ? '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 응답 텍스트는 대화 영역에서 확인할 수 있습니다.'
-          : '음성 합성이 설정되지 않아 음성을 재생할 수 없습니다. 텍스트로 확인하세요.'}
+          ? t('voice.error.ttsUnavailableVoice')
+          : t('voice.error.ttsUnavailableNormal')}
       </span>
     )}
     <span className={`voice-float${recording ? ' voice-float-active' : ''}`}>
-      {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? '음소거됨' : '녹음 중'}</span>}
-      <span className={status === '중지됨' || status === '음성 재생 완료' ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
-      {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? '마이크 음소거 해제' : '마이크 음소거'} aria-pressed={muted} title={muted ? '마이크 음소거 해제' : '마이크 음소거'} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
+      {recording && <span className={muted ? 'voice-active voice-muted' : 'voice-active'}>{muted ? t('voice.mic.muted') : t('voice.mic.recording')}</span>}
+      <span className={status === t('voice.status.stopped') || status === t('speech.performance.complete') ? 'voice-announcement' : 'voice-feedback'} aria-live="polite">{status}</span>
+      {recording && <button type="button" className={muted ? 'voice-mute' : ''} aria-label={muted ? t('voice.mic.unmute') : t('voice.mic.mute')} aria-pressed={muted} title={muted ? t('voice.mic.unmute') : t('voice.mic.mute')} onClick={toggleMute}>{muted ? '🔇' : '🔈'}</button>}
     </span>
-    <button type="button" className={`ui-button ui-button-ghost ui-button-sm voice-start${recording ? ' voice-recording' : ''}`} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? '녹음 완료' : status === '마이크 권한 요청 중' ? '마이크 요청 취소' : '음성 녹음 시작'} title={recording ? '녹음 완료' : '음성 녹음 시작'} onClick={() => recording ? finish() : status === '마이크 권한 요청 중' ? stop() : void start()}>
+    <button type="button" className={`ui-button ui-button-ghost ui-button-sm voice-start${recording ? ' voice-recording' : ''}`} disabled={disabled || !capabilities?.stt.available} aria-label={recording ? t('voice.mic.finish') : permissionRequesting ? t('voice.mic.cancelRequest') : t('voice.mic.start')} title={recording ? t('voice.mic.finish') : t('voice.mic.start')} onClick={() => recording ? finish() : permissionRequesting ? stop() : void start()}>
       <MicIcon />
-      <span className="voice-start-label">{recording ? '■' : '음성'}</span>
+      <span className="voice-start-label">{recording ? '■' : t('voice.mic.label')}</span>
     </button>
   </section>;
 }

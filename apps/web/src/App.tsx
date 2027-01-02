@@ -203,6 +203,7 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
   const [voiceCancel, setVoiceCancel] = useState(0);
+  const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState(() => t("chat.voice.stopped"));
   const [speechOutput, setSpeechOutput] = useState(true);
   const [chatMode, setChatMode] = useState<ChatMode>(readChatMode);
@@ -1550,7 +1551,7 @@ export function App() {
     titleSource.length > 30
       ? `${titleSource.slice(0, 29)}…`
       : titleSource || t("chat.title");
-  const micCaption = voiceStatus.includes("녹음")
+  const micCaption = voiceRecording
     ? t("chat.mic.active")
     : t("chat.mic.inactive");
   const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
@@ -1794,6 +1795,7 @@ export function App() {
                     mode: chatMode,
                     status: voiceStatus,
                     onStatus: setVoiceStatus,
+                    onRecordingChange: setVoiceRecording,
                   }}
                   capture={{
                     status: capture.status,

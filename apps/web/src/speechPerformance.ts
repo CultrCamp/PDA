@@ -5,6 +5,7 @@ import { publishSpeechCue } from "./speechSync.ts";
 import type { SpeechDirectionCue } from "./speechSync.ts";
 import { speechChunkAudio, voiceFailedMessage } from "./voice.ts";
 import type { ChatMode } from "./devicePrefs";
+import { t } from "./i18n/store.ts";
 
 export const MAX_PENDING_PLANS = 16;
 const MAX_ENDED_GENERATIONS = 64;
@@ -315,7 +316,7 @@ export class SpeechPerformance {
     }
     if (!this.player.isStopped) this.player.complete();
     if (textFallback) {
-      this.onStatus?.("음성 합성 결과가 없습니다.");
+      this.onStatus?.(t("speech.performance.noResult"));
     }
   }
 
@@ -324,7 +325,7 @@ export class SpeechPerformance {
     const generationId = this.eventGeneration(payload, event.generationId);
     if (!this.admitGeneration(generationId)) return;
     this.markActiveEnded();
-    this.player.stop("음성 재생 중지됨");
+    this.player.stop(t("speech.performance.stopped"));
     this.clearState();
     this.emit(null);
   }

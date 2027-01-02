@@ -3,6 +3,8 @@
  * Types mirror the backend pydantic models 1:1.
  */
 
+import { t } from "./i18n/store.ts";
+
 export const DISABLED_VOCALIZATIONS = [
   "laughter",
   "giggle",
@@ -14,35 +16,85 @@ export const DISABLED_VOCALIZATIONS = [
 export type VocalizationEvent = (typeof DISABLED_VOCALIZATIONS)[number];
 
 export const VOCALIZATION_LABELS: Record<VocalizationEvent, string> = {
-  laughter: "웃음",
-  giggle: "킥킥거림",
-  sigh: "한숨",
-  hesitation: "머뭇거림",
-  dramatic_pause: "극적 멈춤",
+  get laughter() {
+    return t("speech.vocalization.laughter");
+  },
+  get giggle() {
+    return t("speech.vocalization.giggle");
+  },
+  get sigh() {
+    return t("speech.vocalization.sigh");
+  },
+  get hesitation() {
+    return t("speech.vocalization.hesitation");
+  },
+  get dramatic_pause() {
+    return t("speech.vocalization.dramatic_pause");
+  },
 };
 
 export const CANONICAL_EMOTION_LABELS = {
-  neutral: "중립",
-  joy: "기쁨",
-  sadness: "슬픔",
-  anger: "분노",
-  fear: "두려움",
-  surprise: "놀람",
-  disgust: "혐오",
-  affection: "애정",
-  relief: "안도",
-  embarrassment: "당황",
-  curiosity: "호기심",
-  amusement: "재미",
-  gratitude: "감사",
-  concern: "걱정",
-  anticipation: "기대",
-  calm: "차분함",
-  pride: "자부심",
-  shyness: "수줍음",
-  focus: "집중",
-  sleepiness: "졸림",
-} as const;
+  get neutral() {
+    return t("emotion.label.neutral");
+  },
+  get joy() {
+    return t("emotion.label.joy");
+  },
+  get sadness() {
+    return t("emotion.label.sadness");
+  },
+  get anger() {
+    return t("emotion.label.anger");
+  },
+  get fear() {
+    return t("emotion.label.fear");
+  },
+  get surprise() {
+    return t("emotion.label.surprise");
+  },
+  get disgust() {
+    return t("emotion.label.disgust");
+  },
+  get affection() {
+    return t("emotion.label.affection");
+  },
+  get relief() {
+    return t("emotion.label.relief");
+  },
+  get embarrassment() {
+    return t("emotion.label.embarrassment");
+  },
+  get curiosity() {
+    return t("emotion.label.curiosity");
+  },
+  get amusement() {
+    return t("emotion.label.amusement");
+  },
+  get gratitude() {
+    return t("emotion.label.gratitude");
+  },
+  get concern() {
+    return t("emotion.label.concern");
+  },
+  get anticipation() {
+    return t("emotion.label.anticipation");
+  },
+  get calm() {
+    return t("emotion.label.calm");
+  },
+  get pride() {
+    return t("emotion.label.pride");
+  },
+  get shyness() {
+    return t("emotion.label.shyness");
+  },
+  get focus() {
+    return t("emotion.label.focus");
+  },
+  get sleepiness() {
+    return t("emotion.label.sleepiness");
+  },
+};
 
 export type CanonicalEmotionLabel = keyof typeof CANONICAL_EMOTION_LABELS;
 
@@ -51,28 +103,56 @@ export const CANONICAL_EMOTION_KEYS = Object.keys(
 ) as CanonicalEmotionLabel[];
 
 export const INTENT_LABELS = {
-  neutral: "중립",
-  inform: "안내",
-  comfort: "위로",
-  warn: "경고",
-  play: "장난",
-  apologize: "사과",
-  ask: "질문",
-  celebrate: "축하",
-  encourage: "격려",
-  remind: "상기",
-} as const;
+  get neutral() {
+    return t("speech.intent.neutral");
+  },
+  get inform() {
+    return t("speech.intent.inform");
+  },
+  get comfort() {
+    return t("speech.intent.comfort");
+  },
+  get warn() {
+    return t("speech.intent.warn");
+  },
+  get play() {
+    return t("speech.intent.play");
+  },
+  get apologize() {
+    return t("speech.intent.apologize");
+  },
+  get ask() {
+    return t("speech.intent.ask");
+  },
+  get celebrate() {
+    return t("speech.intent.celebrate");
+  },
+  get encourage() {
+    return t("speech.intent.encourage");
+  },
+  get remind() {
+    return t("speech.intent.remind");
+  },
+};
 
 export type IntentLabel = keyof typeof INTENT_LABELS;
 
 export const INTENT_KEYS = Object.keys(INTENT_LABELS) as IntentLabel[];
 
 export const SITUATION_LABELS = {
-  normal: "일반",
-  warning: "경고",
-  sensitive: "민감",
-  celebration: "축하",
-} as const;
+  get normal() {
+    return t("speech.situation.normal");
+  },
+  get warning() {
+    return t("speech.situation.warning");
+  },
+  get sensitive() {
+    return t("speech.situation.sensitive");
+  },
+  get celebration() {
+    return t("speech.situation.celebration");
+  },
+};
 
 export type SituationLabel = keyof typeof SITUATION_LABELS;
 
@@ -105,31 +185,97 @@ export const REQUIRED_FEATURES = [
 export type RequiredFeature = (typeof REQUIRED_FEATURES)[number];
 
 export const REQUIRED_FEATURE_LABELS: Record<RequiredFeature, string> = {
-  language: "언어",
-  rate: "말하기 속도",
-  pitch: "피치",
-  volume: "볼륨",
-  breathiness: "숨결",
-  pause: "멈춤",
-  vocalization: "비언어 발성",
-  emotion: "감정",
-  emotion_intensity: "감정 강도",
-  style: "말하기 스타일",
-  segment_emotion: "구간 감정",
+  get language() {
+    return t("speech.feature.language");
+  },
+  get rate() {
+    return t("speech.feature.rate");
+  },
+  get pitch() {
+    return t("speech.feature.pitch");
+  },
+  get volume() {
+    return t("speech.feature.volume");
+  },
+  get breathiness() {
+    return t("speech.feature.breathiness");
+  },
+  get pause() {
+    return t("speech.feature.pause");
+  },
+  get vocalization() {
+    return t("speech.feature.vocalization");
+  },
+  get emotion() {
+    return t("speech.feature.emotion");
+  },
+  get emotion_intensity() {
+    return t("speech.feature.emotion_intensity");
+  },
+  get style() {
+    return t("speech.feature.style");
+  },
+  get segment_emotion() {
+    return t("speech.feature.segment_emotion");
+  },
 };
 
 export const SPEECH_FEATURE_LABELS: Record<string, string> = {
-  ...REQUIRED_FEATURE_LABELS,
-  text: "문장",
-  instruction: "지시",
-  preset: "프리셋",
-  pitch_variation: "피치 변화",
-  transition_smoothing: "전환 완화",
-  preserve_voice_identity: "음색 보존",
+  get language() {
+    return t("speech.feature.language");
+  },
+  get rate() {
+    return t("speech.feature.rate");
+  },
+  get pitch() {
+    return t("speech.feature.pitch");
+  },
+  get volume() {
+    return t("speech.feature.volume");
+  },
+  get breathiness() {
+    return t("speech.feature.breathiness");
+  },
+  get pause() {
+    return t("speech.feature.pause");
+  },
+  get vocalization() {
+    return t("speech.feature.vocalization");
+  },
+  get emotion() {
+    return t("speech.feature.emotion");
+  },
+  get emotion_intensity() {
+    return t("speech.feature.emotion_intensity");
+  },
+  get style() {
+    return t("speech.feature.style");
+  },
+  get segment_emotion() {
+    return t("speech.feature.segment_emotion");
+  },
+  get text() {
+    return t("speech.feature.text");
+  },
+  get instruction() {
+    return t("speech.feature.instruction");
+  },
+  get preset() {
+    return t("speech.feature.preset");
+  },
+  get pitch_variation() {
+    return t("speech.feature.pitch_variation");
+  },
+  get transition_smoothing() {
+    return t("speech.feature.transition_smoothing");
+  },
+  get preserve_voice_identity() {
+    return t("speech.feature.preserve_voice_identity");
+  },
 };
 
 export function featureNameLabel(feature: string): string {
-  return SPEECH_FEATURE_LABELS[feature] ?? "표현";
+  return SPEECH_FEATURE_LABELS[feature] ?? t("speech.feature.fallback");
 }
 
 export type BindingRole = "primary" | "fallback";
@@ -532,33 +678,35 @@ export function splitPcmChunks(
 }
 
 export function lossOutcomeLabel(outcome: FeatureStatus): string {
-  if (outcome === "applied") return "적용";
-  if (outcome === "approximate") return "근사";
-  return "생략";
+  if (outcome === "applied") return t("speech.loss.applied");
+  if (outcome === "approximate") return t("speech.loss.approximate");
+  return t("speech.loss.omitted");
 }
 
 export function resolutionOutcomeLabel(
   result: Pick<ResolutionResult, "version_mismatch" | "text_fallback">,
 ): string {
-  if (result.version_mismatch) return "프로필 버전 불일치 · 텍스트 대체";
-  if (result.text_fallback) return "텍스트 대체";
-  return "선택된 바인딩 사용";
+  if (result.version_mismatch) return t("speech.resolution.versionMismatch");
+  if (result.text_fallback) return t("speech.resolution.textFallback");
+  return t("speech.resolution.selected");
 }
 
 export function evidenceLabel(evidence: EvidenceStatus): string {
-  if (evidence === "documented") return "문서 근거";
-  if (evidence === "measured") return "실측";
-  return "미확인";
+  if (evidence === "documented") return t("speech.evidence.documented");
+  if (evidence === "measured") return t("speech.evidence.measured");
+  return t("speech.evidence.unverified");
 }
 
 export function bindingRoleLabel(role: BindingRole): string {
-  return role === "primary" ? "주 바인딩" : "대체 바인딩";
+  return role === "primary"
+    ? t("speech.role.primary")
+    : t("speech.role.fallback");
 }
 
 export function attemptStatusLabel(status: BindingStatus): string {
-  if (status === "eligible") return "사용 가능";
-  if (status === "failed") return "시도 실패";
-  return "제외";
+  if (status === "eligible") return t("speech.attempt.eligible");
+  if (status === "failed") return t("speech.attempt.failed");
+  return t("speech.attempt.ineligible");
 }
 
 export function combinationStatusLabel(
@@ -566,87 +714,161 @@ export function combinationStatusLabel(
 ): string {
   switch (status) {
     case "native":
-      return "지원";
+      return t("speech.combination.native");
     case "approximate":
-      return "근사";
+      return t("speech.combination.approximate");
     case "emulated":
-      return "에뮬레이션";
+      return t("speech.combination.emulated");
     case "unsupported":
-      return "미지원";
+      return t("speech.combination.unsupported");
     case "matched":
-      return "일치";
+      return t("speech.combination.matched");
     case "mismatch":
-      return "불일치";
+      return t("speech.combination.mismatch");
     case "unavailable":
-      return "사용 불가";
+      return t("speech.combination.unavailable");
     default:
-      return "미확인";
+      return t("speech.combination.unknown");
   }
 }
 
 const COMPONENT_NAME_LABELS: Record<CombinationComponentName, string> = {
-  provider: "제공자",
-  model: "모델",
-  voice: "음성",
-  language: "언어",
-  region: "리전",
+  get provider() {
+    return t("speech.component.provider");
+  },
+  get model() {
+    return t("speech.component.model");
+  },
+  get voice() {
+    return t("speech.component.voice");
+  },
+  get language() {
+    return t("speech.component.language");
+  },
+  get region() {
+    return t("speech.component.region");
+  },
 };
 
 export function componentNameLabel(
   name: CombinationComponent["component"],
 ): string {
-  return COMPONENT_NAME_LABELS[name] ?? "항목";
+  return COMPONENT_NAME_LABELS[name] ?? t("speech.component.fallback");
 }
 
 const USAGE_OUTCOME_LABELS: Record<SpeechUsageReport["outcome"], string> = {
-  succeeded: "성공",
-  failed: "실패",
-  text_fallback: "텍스트 대체",
+  get succeeded() {
+    return t("speech.usage.succeeded");
+  },
+  get failed() {
+    return t("speech.usage.failed");
+  },
+  get text_fallback() {
+    return t("speech.usage.textFallback");
+  },
 };
 
 export function usageOutcomeLabel(
   outcome: SpeechUsageReport["outcome"],
 ): string {
-  return USAGE_OUTCOME_LABELS[outcome] ?? "처리 불가";
+  return USAGE_OUTCOME_LABELS[outcome] ?? t("speech.usage.fallback");
 }
 
 const ERROR_STAGE_LABELS: Record<SpeechErrorReport["stage"], string> = {
-  resolve: "해석",
-  capabilities: "기능 확인",
-  synthesize: "합성",
+  get resolve() {
+    return t("speech.stage.resolve");
+  },
+  get capabilities() {
+    return t("speech.stage.capabilities");
+  },
+  get synthesize() {
+    return t("speech.stage.synthesize");
+  },
 };
 
 export function errorStageLabel(stage: SpeechErrorReport["stage"]): string {
-  return ERROR_STAGE_LABELS[stage] ?? "처리 불가";
+  return ERROR_STAGE_LABELS[stage] ?? t("speech.stage.fallback");
 }
 
 const REASON_CODE_LABELS: Record<string, string> = {
-  no_bindings: "설정된 바인딩 없음",
-  all_bindings_failed: "모든 바인딩 시도 실패",
-  no_eligible_binding: "사용 가능한 바인딩 없음",
-  profile_version_mismatch: "프로필 버전 불일치",
-  binding_configuration_version_mismatch: "바인딩 설정 버전 불일치",
-  manifest_missing: "기능 정보 없음",
-  text_unsupported: "텍스트 합성 미지원",
-  model_mismatch: "모델 불일치",
-  voice_unsupported: "음성 미지원",
-  voice_not_available: "사용할 수 없는 음성",
-  language_mismatch: "언어 불일치",
-  language_not_listed: "지원 목록에 없는 언어",
-  region_mismatch: "리전 불일치",
-  compile_failed: "컴파일 실패",
-  tts_unavailable: "음성 합성 사용 불가",
-  tts_timeout: "음성 합성 시간 초과",
-  tts_failed: "음성 합성 실패",
-  tts_invalid_audio: "음성 데이터 오류",
-  tts_audio_limit: "음성 길이 제한 초과",
-  tts_unsupported_option: "지원하지 않는 옵션",
-  tts_unsupported_format: "지원하지 않는 음성 형식",
-  tts_fallback: "텍스트 대체",
-  emotion_label_conflict: "감정 표현 충돌",
-  proposal_ignored_fields: "반영하지 않은 제안 항목",
-  proposal_invalid: "잘못된 제안",
-  style_ignored: "무시한 스타일",
+  get no_bindings() {
+    return t("speech.reason.no_bindings");
+  },
+  get all_bindings_failed() {
+    return t("speech.reason.all_bindings_failed");
+  },
+  get no_eligible_binding() {
+    return t("speech.reason.no_eligible_binding");
+  },
+  get profile_version_mismatch() {
+    return t("speech.reason.profile_version_mismatch");
+  },
+  get binding_configuration_version_mismatch() {
+    return t("speech.reason.binding_configuration_version_mismatch");
+  },
+  get manifest_missing() {
+    return t("speech.reason.manifest_missing");
+  },
+  get text_unsupported() {
+    return t("speech.reason.text_unsupported");
+  },
+  get model_mismatch() {
+    return t("speech.reason.model_mismatch");
+  },
+  get voice_unsupported() {
+    return t("speech.reason.voice_unsupported");
+  },
+  get voice_not_available() {
+    return t("speech.reason.voice_not_available");
+  },
+  get language_mismatch() {
+    return t("speech.reason.language_mismatch");
+  },
+  get language_not_listed() {
+    return t("speech.reason.language_not_listed");
+  },
+  get region_mismatch() {
+    return t("speech.reason.region_mismatch");
+  },
+  get compile_failed() {
+    return t("speech.reason.compile_failed");
+  },
+  get tts_unavailable() {
+    return t("speech.reason.tts_unavailable");
+  },
+  get tts_timeout() {
+    return t("speech.reason.tts_timeout");
+  },
+  get tts_failed() {
+    return t("speech.reason.tts_failed");
+  },
+  get tts_invalid_audio() {
+    return t("speech.reason.tts_invalid_audio");
+  },
+  get tts_audio_limit() {
+    return t("speech.reason.tts_audio_limit");
+  },
+  get tts_unsupported_option() {
+    return t("speech.reason.tts_unsupported_option");
+  },
+  get tts_unsupported_format() {
+    return t("speech.reason.tts_unsupported_format");
+  },
+  get tts_fallback() {
+    return t("speech.reason.tts_fallback");
+  },
+  get emotion_label_conflict() {
+    return t("speech.reason.emotion_label_conflict");
+  },
+  get proposal_ignored_fields() {
+    return t("speech.reason.proposal_ignored_fields");
+  },
+  get proposal_invalid() {
+    return t("speech.reason.proposal_invalid");
+  },
+  get style_ignored() {
+    return t("speech.reason.style_ignored");
+  },
 };
 
 export function reasonCodeLabel(code: string): string {
@@ -658,30 +880,46 @@ export function reasonCodeLabel(code: string): string {
     const detail = code.slice(separator + 1);
     switch (prefix) {
       case "combination_unknown":
-        return `${componentNameLabel(detail as CombinationComponentName)} 확인 필요`;
+        return t("speech.reason.combination_unknown", {
+          component: componentNameLabel(detail as CombinationComponentName),
+        });
       case "required_feature_unsatisfied":
-        return `필수 표현 미충족: ${featureNameLabel(detail)}`;
+        return t("speech.reason.required_feature_unsatisfied", {
+          feature: featureNameLabel(detail),
+        });
       case "synthesis_failed":
-        return `합성 실패: ${REASON_CODE_LABELS[detail] ?? "처리 불가"}`;
+        return t("speech.reason.synthesis_failed", {
+          reason: reasonCodeLabel(detail),
+        });
       case "dsp_disabled":
-        return `후처리 DSP 꺼짐: ${featureNameLabel(detail)}`;
+        return t("speech.reason.dsp_disabled", {
+          feature: featureNameLabel(detail),
+        });
       case "binding_failed":
-        return `바인딩 실패: ${REASON_CODE_LABELS[detail] ?? "처리 불가"}`;
+        return t("speech.reason.binding_failed", {
+          reason: reasonCodeLabel(detail),
+        });
       case "feature_applied":
-        return `적용: ${featureNameLabel(detail)}`;
+        return t("speech.reason.feature_applied", {
+          feature: featureNameLabel(detail),
+        });
       case "feature_approximate":
-        return `근사: ${featureNameLabel(detail)}`;
+        return t("speech.reason.feature_approximate", {
+          feature: featureNameLabel(detail),
+        });
       case "feature_omitted":
-        return `생략: ${featureNameLabel(detail)}`;
+        return t("speech.reason.feature_omitted", {
+          feature: featureNameLabel(detail),
+        });
       case "proposal_invalid":
-        return "잘못된 제안";
+        return t("speech.reason.proposal_invalid");
       case "style_ignored":
-        return "무시한 스타일";
+        return t("speech.reason.style_ignored");
       default:
         break;
     }
   }
-  return "처리 불가";
+  return t("speech.reason.fallback");
 }
 
 async function requestSpeech<T>(

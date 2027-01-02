@@ -4,6 +4,7 @@ import { historyCatalogs } from "./domains/history.ts";
 import { notificationsCatalogs } from "./domains/notifications.ts";
 import { memoryKnowledgeCatalogs } from "./domains/memoryKnowledge.ts";
 import { characterCatalogs } from "./domains/character.ts";
+import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const ja: Record<MessageKey, string> = {
@@ -147,4 +148,5 @@ export const ja: Record<MessageKey, string> = {
   ...notificationsCatalogs.ja,
   ...memoryKnowledgeCatalogs.ja,
   ...characterCatalogs.ja,
+  ...voiceAvatarCatalogs.ja,
 };

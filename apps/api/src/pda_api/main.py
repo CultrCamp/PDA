@@ -554,24 +554,40 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, _exc: RequestValidationError) -> Response:
-        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+        return error(
+            request,
+            422,
+            "invalid_request",
+            translate_server_message("api.invalid_request", current_locale(request.app)),
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> Response:
-        code, message = {
-            401: ("auth_required", "인증된 소유자 세션이 필요합니다."),
-            403: ("origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."),
-            404: ("not_found", "요청한 항목을 찾을 수 없습니다."),
-            422: ("invalid_request", "입력값을 확인해 주세요."),
-        }.get(exc.status_code, ("request_error", "요청을 처리할 수 없습니다."))
-        response = error(request, exc.status_code, code, message)
+        locale = current_locale(request.app)
+        code, key = {
+            401: ("auth_required", "api.auth_required"),
+            403: ("origin_denied", "api.origin_denied"),
+            404: ("not_found", "api.not_found"),
+            422: ("invalid_request", "api.invalid_request"),
+        }.get(exc.status_code, ("request_error", "api.request_error"))
+        response = error(
+            request,
+            exc.status_code,
+            code,
+            translate_server_message(key, locale),
+        )
         if exc.headers:
             response.headers.update(exc.headers)
         return response
 
     @app.exception_handler(ChatMissing)
     async def missing(request: Request, _exc: ChatMissing) -> Response:
-        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+        return error(
+            request,
+            404,
+            "not_found",
+            translate_server_message("api.not_found", current_locale(request.app)),
+        )
 
     @app.exception_handler(ChatConflict)
     async def conflict(request: Request, exc: ChatConflict) -> Response:
@@ -641,7 +657,10 @@ def create_app(
     @app.exception_handler(ChatCapacity)
     async def capacity(request: Request, _exc: ChatCapacity) -> Response:
         return error(
-            request, 429, "queue_full", "대기 중인 메시지를 처리하고 있습니다."
+            request,
+            429,
+            "queue_full",
+            translate_server_message("api.queue_full", current_locale(request.app)),
         )
 
     @app.exception_handler(ChatUnavailable)
@@ -656,7 +675,12 @@ def create_app(
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
-            request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "api.chat_storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(EmotionUnavailable)
@@ -673,14 +697,24 @@ def create_app(
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
-            request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "emotion.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ContextCaptureMissing)
     async def context_capture_missing(
         request: Request, _exc: ContextCaptureMissing
     ) -> Response:
-        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+        return error(
+            request,
+            404,
+            "not_found",
+            translate_server_message("api.not_found", current_locale(request.app)),
+        )
 
     @app.exception_handler(ContextCaptureConflict)
     async def context_capture_conflict(
@@ -690,14 +724,21 @@ def create_app(
             request,
             409,
             "context_capture_version_conflict",
-            "다른 곳에서 캡처 설정이 변경되었습니다. 다시 확인한 뒤 저장해 주세요.",
+            translate_server_message(
+                "api.context_capture_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ContextCaptureInvalid)
     async def context_capture_invalid(
         request: Request, _exc: ContextCaptureInvalid
     ) -> Response:
-        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+        return error(
+            request,
+            422,
+            "invalid_request",
+            translate_server_message("api.invalid_request", current_locale(request.app)),
+        )
 
     @app.exception_handler(ContextCaptureUnavailable)
     async def context_capture_unavailable(
@@ -712,7 +753,10 @@ def create_app(
             request,
             503,
             "storage_unavailable",
-            "진단 저장소를 사용할 수 없습니다.",
+            translate_server_message(
+                "api.context_capture_storage_unavailable",
+                current_locale(request.app),
+            ),
             reason=exc.reason,
         )
 

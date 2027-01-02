@@ -378,6 +378,40 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "card_fill.provider_error": (
             "중립 모델 호출에 실패해 채우지 못했습니다."
         ),
+        "api.invalid_request": "입력값을 확인해 주세요.",
+        "api.auth_required": "인증된 소유자 세션이 필요합니다.",
+        "api.origin_denied": "이 페이지에서 요청을 보낼 수 없습니다.",
+        "api.not_found": "요청한 항목을 찾을 수 없습니다.",
+        "api.request_error": "요청을 처리할 수 없습니다.",
+        "api.queue_full": "대기 중인 메시지를 처리하고 있습니다.",
+        "api.chat_storage_unavailable": "대화 저장소에 연결할 수 없습니다.",
+        "api.context_capture_conflict": (
+            "다른 곳에서 캡처 설정이 변경되었습니다. 다시 확인한 뒤 저장해 주세요."
+        ),
+        "api.context_capture_storage_unavailable": (
+            "진단 저장소를 사용할 수 없습니다."
+        ),
+        "emotion.storage_unavailable": "감정 저장소에 연결할 수 없습니다.",
+        "speech.preview_in_progress": "미리 듣기가 진행 중입니다.",
+        "speech.profile_version_conflict": (
+            "표현 프로파일 버전이 변경되었습니다. "
+            "최신 값을 불러온 뒤 다시 시도해 주세요."
+        ),
+        "speech.binding_provider_unavailable": (
+            "설정한 대체 음성 Provider를 찾을 수 없습니다."
+        ),
+        "speech.binding_provider_disabled": (
+            "비활성화된 Provider는 대체 음성으로 사용할 수 없습니다."
+        ),
+        "speech.binding_tts_unsupported": (
+            "이 Provider는 음성 합성을 지원하지 않습니다."
+        ),
+        "speech.binding_model_mismatch": (
+            "Provider에 설정된 음성 모델과 일치하지 않습니다."
+        ),
+        "speech.binding_voice_unavailable": (
+            "선택한 음성을 이 Provider에서 사용할 수 없습니다."
+        ),
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -783,6 +817,41 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "card_fill.provider_error": (
             "中立モデルの呼び出しに失敗したため入力できませんでした。"
         ),
+        "api.invalid_request": "入力値を確認してください。",
+        "api.auth_required": "認証されたオーナーのセッションが必要です。",
+        "api.origin_denied": "このページからリクエストを送信できません。",
+        "api.not_found": "要求された項目が見つかりません。",
+        "api.request_error": "リクエストを処理できません。",
+        "api.queue_full": "待機中のメッセージを処理しています。",
+        "api.chat_storage_unavailable": "会話ストレージに接続できません。",
+        "api.context_capture_conflict": (
+            "別の場所でキャプチャ設定が変更されました。"
+            "再度確認してから保存してください。"
+        ),
+        "api.context_capture_storage_unavailable": (
+            "診断ストレージを使用できません。"
+        ),
+        "emotion.storage_unavailable": "感情ストレージに接続できません。",
+        "speech.preview_in_progress": "試聴が進行中です。",
+        "speech.profile_version_conflict": (
+            "表現プロファイルのバージョンが変更されました。"
+            "最新の値を読み込んでから再試行してください。"
+        ),
+        "speech.binding_provider_unavailable": (
+            "設定した代替音声 Provider が見つかりません。"
+        ),
+        "speech.binding_provider_disabled": (
+            "無効化された Provider は代替音声として使用できません。"
+        ),
+        "speech.binding_tts_unsupported": (
+            "この Provider は音声合成に対応していません。"
+        ),
+        "speech.binding_model_mismatch": (
+            "Provider に設定された音声モデルと一致しません。"
+        ),
+        "speech.binding_voice_unavailable": (
+            "選択した音声をこの Provider で使用できません。"
+        ),
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -1054,6 +1123,35 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         ),
         "card_fill.quota_exceeded": "已达到 LLM 使用上限，无法填充。",
         "card_fill.provider_error": "中立模型调用失败，无法填充。",
+        "api.invalid_request": "请确认输入值。",
+        "api.auth_required": "需要已认证的所有者会话。",
+        "api.origin_denied": "无法从此页面发送请求。",
+        "api.not_found": "找不到请求的项目。",
+        "api.request_error": "无法处理请求。",
+        "api.queue_full": "正在处理排队中的消息。",
+        "api.chat_storage_unavailable": "无法连接到对话存储。",
+        "api.context_capture_conflict": (
+            "捕获设置已在其他地方更改。请重新确认后保存。"
+        ),
+        "api.context_capture_storage_unavailable": "无法使用诊断存储。",
+        "emotion.storage_unavailable": "无法连接到情感存储。",
+        "speech.preview_in_progress": "试听正在进行中。",
+        "speech.profile_version_conflict": (
+            "表达配置文件的版本已更改。请加载最新值后重试。"
+        ),
+        "speech.binding_provider_unavailable": (
+            "找不到已设置的备用语音 Provider。"
+        ),
+        "speech.binding_provider_disabled": (
+            "已停用的 Provider 不能用作备用语音。"
+        ),
+        "speech.binding_tts_unsupported": "此 Provider 不支持语音合成。",
+        "speech.binding_model_mismatch": (
+            "与 Provider 中设置的语音模型不一致。"
+        ),
+        "speech.binding_voice_unavailable": (
+            "所选语音在此 Provider 中不可用。"
+        ),
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -1325,6 +1423,35 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         ),
         "card_fill.quota_exceeded": "已達到 LLM 使用上限，無法填入。",
         "card_fill.provider_error": "中立模型呼叫失敗，無法填入。",
+        "api.invalid_request": "請確認輸入值。",
+        "api.auth_required": "需要已驗證的所有者工作階段。",
+        "api.origin_denied": "無法從此頁面傳送請求。",
+        "api.not_found": "找不到請求的項目。",
+        "api.request_error": "無法處理請求。",
+        "api.queue_full": "正在處理佇列中的訊息。",
+        "api.chat_storage_unavailable": "無法連線到對話儲存庫。",
+        "api.context_capture_conflict": (
+            "擷取設定已在其他地方變更。請重新確認後儲存。"
+        ),
+        "api.context_capture_storage_unavailable": "無法使用診斷儲存庫。",
+        "emotion.storage_unavailable": "無法連線到情感儲存庫。",
+        "speech.preview_in_progress": "試聽正在進行中。",
+        "speech.profile_version_conflict": (
+            "表達設定檔的版本已變更。請載入最新值後重試。"
+        ),
+        "speech.binding_provider_unavailable": (
+            "找不到已設定的備用語音 Provider。"
+        ),
+        "speech.binding_provider_disabled": (
+            "已停用的 Provider 不能用作備用語音。"
+        ),
+        "speech.binding_tts_unsupported": "此 Provider 不支援語音合成。",
+        "speech.binding_model_mismatch": (
+            "與 Provider 中設定的語音模型不一致。"
+        ),
+        "speech.binding_voice_unavailable": (
+            "所選語音在此 Provider 中無法使用。"
+        ),
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -1742,6 +1869,41 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         ),
         "card_fill.provider_error": (
             "The neutral model call failed, so the field could not be filled."
+        ),
+        "api.invalid_request": "Check the input values.",
+        "api.auth_required": "An authenticated owner session is required.",
+        "api.origin_denied": "Requests cannot be sent from this page.",
+        "api.not_found": "The requested item was not found.",
+        "api.request_error": "Cannot process the request.",
+        "api.queue_full": "Messages in the queue are being processed.",
+        "api.chat_storage_unavailable": "Cannot connect to the conversation store.",
+        "api.context_capture_conflict": (
+            "The capture settings changed elsewhere. "
+            "Review them and save again."
+        ),
+        "api.context_capture_storage_unavailable": (
+            "The diagnostics store is unavailable."
+        ),
+        "emotion.storage_unavailable": "Cannot connect to the emotion store.",
+        "speech.preview_in_progress": "A preview is already in progress.",
+        "speech.profile_version_conflict": (
+            "The expression profile version changed. "
+            "Load the latest value and try again."
+        ),
+        "speech.binding_provider_unavailable": (
+            "The configured fallback voice Provider was not found."
+        ),
+        "speech.binding_provider_disabled": (
+            "A disabled Provider cannot be used as a fallback voice."
+        ),
+        "speech.binding_tts_unsupported": (
+            "This Provider does not support speech synthesis."
+        ),
+        "speech.binding_model_mismatch": (
+            "It does not match the voice model configured for the Provider."
+        ),
+        "speech.binding_voice_unavailable": (
+            "The selected voice is not available from this Provider."
         ),
     },
 }

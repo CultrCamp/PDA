@@ -47,6 +47,7 @@ export interface ComposerVoiceState {
   readonly mode?: ChatMode;
   readonly status: string;
   readonly onStatus: (status: string) => void;
+  readonly onRecordingChange?: (recording: boolean) => void;
 }
 
 export interface ComposerCaptureState {
@@ -110,6 +111,7 @@ export function ChatComposer({
             mode="voice"
             status={voice.status}
             onStatus={voice.onStatus}
+            onRecordingChange={voice.onRecordingChange}
           />
         </div>
       </footer>
@@ -330,6 +332,7 @@ export function ChatComposer({
               mode={voice.mode}
               status={voice.status}
               onStatus={voice.onStatus}
+              onRecordingChange={voice.onRecordingChange}
             />
             {attachments.attaching && (
               <span className="attachment-meta" role="status">
