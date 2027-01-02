@@ -116,6 +116,17 @@ EXCLUDED_SNAPSHOT_ENTITIES: frozenset[str] = frozenset(
     }
 )
 
+TRANSIENT_MEDIA_ENTITIES: frozenset[str] = frozenset(
+    {
+        "audio_chunk",
+        "tts_timing",
+        "staging_cue",
+        "live2d_expression_cue",
+        "ephemeral_audio",
+        "ephemeral_staging",
+    }
+)
+
 FORBIDDEN_PAYLOAD_KEYS: frozenset[str] = frozenset(
     {
         "embedding",
@@ -573,6 +584,10 @@ class SnapshotProjector:
     # Validation
     # ------------------------------------------------------------------
     def _validate_entity_type(self, entity_type: str) -> None:
+        if entity_type in TRANSIENT_MEDIA_ENTITIES:
+            raise SnapshotExcludedError(
+                f"transient media is excluded from emergency snapshots: {entity_type}"
+            )
         if entity_type in EXCLUDED_SNAPSHOT_ENTITIES:
             raise SnapshotExcludedError(
                 f"entity type is excluded from emergency snapshots: {entity_type}"

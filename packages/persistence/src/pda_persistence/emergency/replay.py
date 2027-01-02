@@ -14,7 +14,7 @@ changes existed only in the emergency store. RTO is the replay duration.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, Protocol
@@ -22,7 +22,11 @@ from typing import Literal, Protocol
 from pda_persistence.emergency.journal import EmergencyJournal, JournalEntry
 from pda_persistence.emergency.mode import EmergencyCoordinator, parse_iso
 from pda_persistence.emergency.schema import CorruptionDetected, EmergencyError
-from pda_persistence.emergency.snapshot import SnapshotEntity, SnapshotProjector
+from pda_persistence.emergency.snapshot import (
+    TRANSIENT_MEDIA_ENTITIES,
+    SnapshotEntity,
+    SnapshotProjector,
+)
 from pda_persistence.emergency.store import EmergencyStore
 
 type ReplayStatus = Literal["completed", "degraded", "failed"]
@@ -121,6 +125,33 @@ def _seconds_between(earlier: datetime | None, later: datetime | None) -> float:
     if earlier is None or later is None:
         return 0.0
     return max(0.0, (_as_utc(later) - _as_utc(earlier)).total_seconds())
+
+
+def split_transient_entries(
+    entries: Sequence[JournalEntry],
+) -> tuple[list[JournalEntry], list[UnknownEffect]]:
+    """Separate legacy transient media entries from replayable journal entries.
+
+    Audio, timing and staging entries must never be replayed into the normal
+    store.  They are reported as unknown effects so replay degrades safely and
+    keeps the recovery gates closed instead of re-emitting old media.
+    """
+    replayable: list[JournalEntry] = []
+    transient: list[UnknownEffect] = []
+    for entry in entries:
+        if entry.entity_type in TRANSIENT_MEDIA_ENTITIES:
+            transient.append(
+                UnknownEffect(
+                    sequence=entry.sequence,
+                    operation_id=entry.operation_id,
+                    entity_type=entry.entity_type,
+                    entity_id=entry.entity_id,
+                    action=entry.action,
+                )
+            )
+        else:
+            replayable.append(entry)
+    return replayable, transient
 
 
 def _report_details(report: ReplayReport) -> dict[str, object]:
@@ -255,6 +286,9 @@ class JournalReplayer:
             last_sync,
             entries[-1].created_at if entries else None,
         )
+
+        entries, transient_unknown_effects = split_transient_entries(entries)
+        unknown_effects.extend(transient_unknown_effects)
 
         try:
             already_applied = self._target.applied_operations()

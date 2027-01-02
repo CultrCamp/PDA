@@ -34,6 +34,7 @@ from pda_persistence.emergency.schema import (
     VersionConflictError,
 )
 from pda_persistence.emergency.snapshot import (
+    TRANSIENT_MEDIA_ENTITIES,
     ScopeKind,
     row_aad,
     tombstone_snapshot_records,
@@ -147,6 +148,8 @@ class EmergencyJournal:
         operation = _require_text(operation_id, "operation_id")
         entity_type_text = _require_text(entity_type, "entity_type")
         entity_id_text = _require_text(entity_id, "entity_id")
+        if entity_type_text in TRANSIENT_MEDIA_ENTITIES:
+            raise EphemeralJournalForbidden("transient media must never be journaled")
         if action not in EMERGENCY_JOURNAL_ACTIONS:
             raise JournalValidationError(f"unknown journal action: {action}")
         action_value = cast(JournalAction, action)

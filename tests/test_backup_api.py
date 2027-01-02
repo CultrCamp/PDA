@@ -34,6 +34,8 @@ from pda_persistence.emergency import (
     BackupError,
     BackupPolicy,
     BackupService,
+    BoundaryVerifier,
+    CharacterBoundaryVerifier,
     EmergencyCipher,
     EmergencyCoordinator,
     EmergencyStore,
@@ -41,12 +43,14 @@ from pda_persistence.emergency import (
     KeyCustodyError,
     ReceiptState,
     RestoreVerifier,
+    SnapshotEntity,
     SnapshotProjector,
     TombstoneApplyResult,
     TombstoneRecord,
 )
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+BOUNDARY_CFG_VERSION = "emergency-schema:1:secrets:3"
 ORIGIN = "http://testserver"
 STATUS_PATH = "/api/v1/ops/backup/status"
 BACKUP_PATH = "/api/v1/ops/backup"
@@ -231,7 +235,11 @@ class RuntimeFixture:
 
 
 def _build_runtime(
-    tmp_path: Path, *, policy: BackupPolicy | None = None
+    tmp_path: Path,
+    *,
+    policy: BackupPolicy | None = None,
+    boundary_verifier: BoundaryVerifier | None = None,
+    character_boundary: bool = False,
 ) -> RuntimeFixture:
     cipher = EmergencyCipher.open(
         tmp_path / "emergency-keys.json", 1, create_if_missing=True
@@ -261,6 +269,9 @@ def _build_runtime(
         policy=policy,
         tombstone_sink=providers.tombstones,
     )
+    resolved_boundary = boundary_verifier
+    if resolved_boundary is None and character_boundary:
+        resolved_boundary = CharacterBoundaryVerifier(store=store)
     verifier = RestoreVerifier(
         store,
         backup_cipher,
@@ -271,7 +282,7 @@ def _build_runtime(
         index_verifier=providers.indexes,
         redis_rebuilder=providers.redis,
         target=providers.target,
-        boundary_verifier=None,
+        boundary_verifier=resolved_boundary,
         policy=policy,
     )
     runtime = BackupRuntime(
@@ -360,6 +371,56 @@ def _assert_no_sensitive_material(text: str, tmp_path: Path) -> None:
         "backup_root",
     ):
         assert forbidden not in text
+
+
+def _boundary_entities(
+    *, provenance_character_id: str = "char-1"
+) -> list[SnapshotEntity]:
+    return [
+        SnapshotEntity(
+            entity_type="character",
+            entity_id="char-1",
+            payload={
+                "character_id": "char-1",
+                "bundle_version": 2,
+                "active_epoch": 4,
+                "live2d_asset_ref": "live2d-main",
+                "personality_version": "1",
+                "voice_binding_ref": "voice-main",
+                "secret_ref": "secret://provider/main",
+                "config_version": BOUNDARY_CFG_VERSION,
+            },
+            entity_version=2,
+        ),
+        SnapshotEntity(
+            entity_type="active_character",
+            entity_id="active",
+            payload={
+                "character_id": "char-1",
+                "bundle_version": 2,
+                "active_epoch": 4,
+                "config_version": BOUNDARY_CFG_VERSION,
+            },
+            entity_version=1,
+        ),
+        SnapshotEntity(
+            entity_type="config",
+            entity_id="config",
+            payload={"config_version": BOUNDARY_CFG_VERSION},
+            entity_version=1,
+        ),
+        SnapshotEntity(
+            entity_type="memory",
+            entity_id="memory-1",
+            payload={
+                "summary": "likes tea",
+                "provenance_character_id": provenance_character_id,
+            },
+            scope_kind="character",
+            character_id="char-1",
+            entity_version=1,
+        ),
+    ]
 
 
 def test_backup_status_requires_owner_auth_and_disables_cache() -> None:
@@ -693,6 +754,9 @@ def test_build_backup_runtime_enforces_separate_backup_key_custody(
         assert backup_key_path.is_file()
         assert runtime.reapplier is not None
         assert runtime.service._lock is runtime.verifier._lock
+        assert isinstance(
+            runtime.verifier._boundary_verifier, CharacterBoundaryVerifier
+        )
     finally:
         fixture.store.close()
 
@@ -794,6 +858,69 @@ def test_restore_tampered_artifact_returns_blocked_report_and_status_reflects_fa
                 "artifact_checksum_mismatch"
             )
             _assert_no_sensitive_material(status.text, tmp_path)
+    finally:
+        fixture.store.close()
+
+
+def test_restore_api_reports_boundary_ok_for_clean_personal_backup(
+    tmp_path: Path,
+) -> None:
+    fixture = _build_runtime(tmp_path, character_boundary=True)
+    app = _app(uuid4(), runtime=fixture.runtime)
+    try:
+        SnapshotProjector(fixture.store).rebuild(_boundary_entities(), now=NOW)
+        with TestClient(app, base_url=ORIGIN) as client:
+            created = client.post(BACKUP_PATH, headers={"Origin": ORIGIN})
+            assert created.status_code == 200
+            backup_id = created.json()["backup_id"]
+            response = client.post(
+                RESTORE_PATH,
+                json={"backup_id": backup_id},
+                headers={"Origin": ORIGIN},
+            )
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        body = response.json()
+        assert set(body) == RESTORE_REPORT_FIELDS
+        assert body["status"] == "completed"
+        assert body["transition_ready"] is True
+        assert body["checks"]["boundary"] == "ok"
+        assert body["failure_reason"] is None
+        _assert_no_sensitive_material(response.text, tmp_path)
+    finally:
+        fixture.store.close()
+
+
+def test_restore_api_blocks_boundary_violation_without_leakage(
+    tmp_path: Path,
+) -> None:
+    fixture = _build_runtime(tmp_path, character_boundary=True)
+    app = _app(uuid4(), runtime=fixture.runtime)
+    try:
+        SnapshotProjector(fixture.store).rebuild(
+            _boundary_entities(provenance_character_id="char-2"), now=NOW
+        )
+        with TestClient(app, base_url=ORIGIN) as client:
+            created = client.post(BACKUP_PATH, headers={"Origin": ORIGIN})
+            assert created.status_code == 200
+            backup_id = created.json()["backup_id"]
+            SnapshotProjector(fixture.store).rebuild(_boundary_entities(), now=NOW)
+            before = fixture.store.read_meta()["last_snapshot_version"]
+            response = client.post(
+                RESTORE_PATH,
+                json={"backup_id": backup_id},
+                headers={"Origin": ORIGIN},
+            )
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        body = response.json()
+        assert set(body) == RESTORE_REPORT_FIELDS
+        assert body["status"] == "blocked"
+        assert body["transition_ready"] is False
+        assert body["checks"]["boundary"] == "failed"
+        assert body["failure_reason"] == "boundary_verification_failed"
+        assert fixture.store.read_meta()["last_snapshot_version"] == before
+        _assert_no_sensitive_material(response.text, tmp_path)
     finally:
         fixture.store.close()
 
