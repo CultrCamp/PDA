@@ -20,6 +20,7 @@ dependencies = [
     "pda-scheduler",
     "pda-security",
     "pda-speech",
+    "pda-watchdog",
     "pda-worker",
     "fido2>=2.3,<3",
     "websockets>=14,<17",
@@ -40,6 +41,7 @@ pda-providers = { workspace = true }
 pda-scheduler = { workspace = true }
 pda-security = { workspace = true }
 pda-speech = { workspace = true }
+pda-watchdog = { workspace = true }
 pda-worker = { workspace = true }
 
 [build-system]

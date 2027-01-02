@@ -227,9 +227,7 @@ def _chat_failure_reason(exc: Exception, *, persistence_code: str) -> str:
     return _safe_chat_reason(persistence_code, default="operation_failed")
 
 
-def _chat_failure_stage(
-    exc: Exception, lifecycle: ChatTurnLifecycle
-) -> str:
+def _chat_failure_stage(exc: Exception, lifecycle: ChatTurnLifecycle) -> str:
     hint = lifecycle.failure_stage_hint
     if hint in _FAILURE_STAGES:
         return hint
@@ -273,9 +271,7 @@ def _turn_trace_scope(claim: Claim) -> AbstractContextManager[Any]:
     )
 
 
-def _spawn_task[T](
-    coro: Coroutine[Any, Any, T], *, name: str
-) -> asyncio.Task[T]:
+def _spawn_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
     """Schedule a background task with an explicit copy of the trace context."""
 
     if get_trace() is None:
@@ -348,9 +344,7 @@ class ChatWorker:
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         if content_policy is not None and content_sink is not None:
-            raise ValueError(
-                "Specify either content_policy or content_sink, not both"
-            )
+            raise ValueError("Specify either content_policy or content_sink, not both")
         if content_policy is None:
             content_policy = ContentCapturePolicy(
                 ContentCaptureConfig(chat_logging=chat_logging),
@@ -458,22 +452,20 @@ class ChatWorker:
             await self._process(claim)
             return True
 
-    async def run(self, wakeup: Wakeup) -> None:
+    async def run(self, wakeup: Wakeup, poll_interval: float = 1.0) -> None:
         while True:
             try:
                 if await self.tick():
                     continue
             except ChatUnavailable:
                 logging.getLogger(__name__).warning("chat_worker_storage_unavailable")
-            await wakeup.wait()
+            await wakeup.wait(poll_interval)
 
     async def _process(self, claim: Claim) -> None:
         with _turn_trace_scope(claim):
             lifecycle = ChatTurnLifecycle(turn_id=str(claim.turn.id))
             lifecycle.mark_claimed()
-            lifecycle.mark_started(
-                queue_wait_ms=_persisted_queue_wait_ms(claim)
-            )
+            lifecycle.mark_started(queue_wait_ms=_persisted_queue_wait_ms(claim))
             try:
                 reply, history, parts = await self._maintained_reply(
                     claim, lifecycle=lifecycle
@@ -587,9 +579,7 @@ class ChatWorker:
                 lifecycle.finish(
                     outcome="failed",
                     reason=lifecycle.failure_reason_hint
-                    or _chat_failure_reason(
-                        exc, persistence_code="operation_failed"
-                    ),
+                    or _chat_failure_reason(exc, persistence_code="operation_failed"),
                     failure_stage=_chat_failure_stage(exc, lifecycle),
                     cancelled=False,
                 )
@@ -820,9 +810,7 @@ class ChatWorker:
                             for call in calls
                         ],
                     },
-                    dedup_key=(
-                        f"chat_logging.attempt:{claim.turn.id}:{attempt_index}"
-                    ),
+                    dedup_key=(f"chat_logging.attempt:{claim.turn.id}:{attempt_index}"),
                 )
 
             def on_raw_final(raw_text: str) -> None:
@@ -895,9 +883,7 @@ class ChatWorker:
                 return None
             if capture_chat and not final_captured:
                 completed_raw = (
-                    pending_final_raw
-                    if pending_final_raw is not None
-                    else result.raw
+                    pending_final_raw if pending_final_raw is not None else result.raw
                 )
                 completed_dedup_key = (
                     pending_final_dedup_key

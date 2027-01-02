@@ -283,6 +283,52 @@ class ServerLoggingConfig(BaseModel):
         return validate_log_path(value)
 
 
+def validate_watchdog_heartbeat_url(value: str) -> str:
+    """Return ``value`` when it is an https URL without embedded credentials."""
+    if any(character.isspace() for character in value):
+        raise ValueError("watchdog.heartbeat_url must use https://")
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.hostname is None:
+        raise ValueError("watchdog.heartbeat_url must use https://")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("watchdog.heartbeat_url must not include credentials")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("watchdog.heartbeat_url has an invalid port") from None
+    return value
+
+
+class WatchdogConfig(BaseModel):
+    """Nested ``server.watchdog`` configuration for the external heartbeat emitter."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = False
+    heartbeat_url: str | None = None
+    instance_id: str = Field(default="pda-assistant", pattern=r"^[a-zA-Z0-9._-]{1,64}$")
+    heartbeat_interval_seconds: PositiveInt = 60
+    heartbeat_secret_ref: Path | None = None
+    sequence_file: Path = Path("./deploy/.smoke-secrets/watchdog-sequence.json")
+
+    @field_validator("heartbeat_url")
+    @classmethod
+    def _validate_heartbeat_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_watchdog_heartbeat_url(value)
+
+    @model_validator(mode="after")
+    def _validate_enabled(self) -> WatchdogConfig:
+        if not self.enabled:
+            return self
+        if self.heartbeat_url is None:
+            raise ValueError("watchdog.heartbeat_url is required when enabled")
+        if self.heartbeat_secret_ref is None:
+            raise ValueError("watchdog.heartbeat_secret_ref is required when enabled")
+        return self
+
+
 class ServerEnvConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
@@ -357,6 +403,12 @@ class ServerEnvConfig(BaseModel):
     vapid_subject: str = "mailto:owner@example.invalid"
 
     notifications: NotificationsConfig | None = None
+
+    # Issue #39: external watchdog heartbeat emitter settings. Absent by
+    # default so existing install YAML parses and renders unchanged.
+    watchdog: WatchdogConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     capture_retention_default_days: PositiveInt = 7
     capture_retention_min_days: PositiveInt = 1
