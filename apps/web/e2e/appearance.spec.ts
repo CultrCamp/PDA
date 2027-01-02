@@ -1271,6 +1271,87 @@ test("#138 E3 v1 migration in one tab syncs the migrated skin to another open ta
   }
 });
 
+test("#453 appearance sections stack on mobile/fold and keep the 2-column layout on desktop", async ({
+  page,
+}) => {
+  let child: ChildProcess | undefined;
+  let meta: RealServerMeta | undefined;
+  try {
+    const harness = await startRealServerHarness();
+    child = harness.child;
+    meta = harness.meta;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await prepareOwnerAndProvider(page, meta);
+    await openAppearanceSettings(page, meta);
+
+    const layoutSection = page.locator(".appearance-layout-section");
+    const skinSection = page.locator(".appearance-skin-section");
+    const appearanceGrid = page.locator(".appearance-grid");
+    const layoutHeading = layoutSection.getByRole("heading", { name: "레이아웃", exact: true });
+
+    const sectionBoxes = async () => {
+      const [layoutBox, skinBox, gridBox] = await Promise.all([
+        layoutSection.boundingBox(),
+        skinSection.boundingBox(),
+        appearanceGrid.boundingBox(),
+      ]);
+      expect(layoutBox).not.toBeNull();
+      expect(skinBox).not.toBeNull();
+      expect(gridBox).not.toBeNull();
+      return { layoutBox: layoutBox!, skinBox: skinBox!, gridBox: gridBox! };
+    };
+    const expectNoHorizontalOverflow = async () => {
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    };
+
+    // Mobile (390×844): stacked in one column, layout card fills the container,
+    // the heading stays on one line, and nothing overflows horizontally.
+    await expect(layoutSection).toBeVisible();
+    await expect(skinSection).toBeVisible();
+    {
+      const { layoutBox, skinBox, gridBox } = await sectionBoxes();
+      expect(layoutBox.y + layoutBox.height).toBeLessThanOrEqual(skinBox.y + 1);
+      expect(Math.abs(layoutBox.width - gridBox.width)).toBeLessThanOrEqual(2);
+      const headingBox = await layoutHeading.boundingBox();
+      expect(headingBox).not.toBeNull();
+      expect(headingBox!.width).toBeGreaterThan(headingBox!.height);
+      expect(headingBox!.height).toBeLessThanOrEqual(30);
+      await expectNoHorizontalOverflow();
+      await page.screenshot({ path: "test-results/appearance-mobile.png", fullPage: true });
+    }
+
+    // Fold (1024×768): one-column stacked layout is preserved.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await openAppearanceSettings(page, meta);
+    await expect(layoutSection).toBeVisible();
+    await expect(skinSection).toBeVisible();
+    {
+      const { layoutBox, skinBox } = await sectionBoxes();
+      expect(layoutBox.y + layoutBox.height).toBeLessThanOrEqual(skinBox.y + 1);
+      await expectNoHorizontalOverflow();
+    }
+
+    // Desktop (1280×900): 320px + 1fr two-column layout is preserved.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openAppearanceSettings(page, meta);
+    await expect(layoutSection).toBeVisible();
+    await expect(skinSection).toBeVisible();
+    {
+      const { layoutBox, skinBox } = await sectionBoxes();
+      expect(layoutBox.x + layoutBox.width).toBeLessThanOrEqual(skinBox.x + 1);
+      expect(Math.abs(layoutBox.width - 320)).toBeLessThanOrEqual(2);
+      await expectNoHorizontalOverflow();
+    }
+  } finally {
+    if (child !== undefined && meta !== undefined) {
+      stopRealServerHarness(child, meta.workdir);
+    }
+  }
+});
+
 test("#138 E4 Catppuccin 4 presets render exact root tokens and pinned visual baselines", async ({
   page,
 }) => {

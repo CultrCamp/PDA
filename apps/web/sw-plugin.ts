@@ -249,8 +249,26 @@ export function pdaServiceWorkerPlugin(): Plugin {
       });
     },
     generateBundle(_options, bundle) {
+      // Precache the entry chunk, its static imports, and stylesheets. Lazy
+      // chunks (for example Mermaid diagrams) are cached on demand by the
+      // runtime fetch handler so install does not download the whole diagram
+      // catalog.
+      const staticChunks = new Set<string>();
+      const collectStatic = (fileName: string) => {
+        if (staticChunks.has(fileName)) return;
+        const entry = bundle[fileName];
+        if (!entry || entry.type !== "chunk") return;
+        staticChunks.add(fileName);
+        for (const imported of entry.imports) collectStatic(imported);
+      };
+      for (const [fileName, entry] of Object.entries(bundle)) {
+        if (entry.type === "chunk" && entry.isEntry) collectStatic(fileName);
+      }
       const builtAssets = Object.keys(bundle)
-        .filter((fileName) => /^assets\/.*\.(?:js|css)$/.test(fileName))
+        .filter((fileName) => {
+          if (/^assets\/.*\.css$/.test(fileName)) return true;
+          return /^assets\/.*\.js$/.test(fileName) && staticChunks.has(fileName);
+        })
         .sort()
         .map((fileName) => `/${fileName}`);
       const precacheUrls = [...BASE_SHELL_URLS, ...builtAssets];

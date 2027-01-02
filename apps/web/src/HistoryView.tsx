@@ -832,7 +832,10 @@ export function HistoryView({
                               parts={message.parts}
                               className="history-message-text"
                             />
-                            <WidgetScreen parts={message.parts} />
+                            <WidgetScreen
+                              parts={message.parts}
+                              setKey={`message:${message.id}`}
+                            />
                           </>
                         )}
                         {message.attachments && message.attachments.length > 0 && (

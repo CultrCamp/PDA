@@ -125,6 +125,10 @@ export const chatKo = {
   "widget.title": "위젯",
   "widget.titleWithId": "위젯 {id}",
   "widget.rail": "위젯 레일",
+  "widget.close": "닫기",
+  "widget.closeAll": "모두 닫기",
+  "widget.closeWithId": "위젯 {id} 닫기",
+  "widget.closeWithPosition": "위젯 {position} 닫기",
 } as const;
 
 export type ChatMessageKey = keyof typeof chatKo;
@@ -260,6 +264,10 @@ const chatJa: Record<ChatMessageKey, string> = {
   "widget.title": "ウィジェット",
   "widget.titleWithId": "ウィジェット {id}",
   "widget.rail": "ウィジェットレール",
+  "widget.close": "閉じる",
+  "widget.closeAll": "すべて閉じる",
+  "widget.closeWithId": "ウィジェット {id} を閉じる",
+  "widget.closeWithPosition": "ウィジェット {position} を閉じる",
 };
 
 const chatZhCN: Record<ChatMessageKey, string> = {
@@ -377,6 +385,10 @@ const chatZhCN: Record<ChatMessageKey, string> = {
   "widget.title": "小组件",
   "widget.titleWithId": "小组件 {id}",
   "widget.rail": "小组件栏",
+  "widget.close": "关闭",
+  "widget.closeAll": "全部关闭",
+  "widget.closeWithId": "关闭小组件 {id}",
+  "widget.closeWithPosition": "关闭小组件 {position}",
 };
 
 const chatZhTW: Record<ChatMessageKey, string> = {
@@ -494,6 +506,10 @@ const chatZhTW: Record<ChatMessageKey, string> = {
   "widget.title": "小工具",
   "widget.titleWithId": "小工具 {id}",
   "widget.rail": "小工具列",
+  "widget.close": "關閉",
+  "widget.closeAll": "全部關閉",
+  "widget.closeWithId": "關閉小工具 {id}",
+  "widget.closeWithPosition": "關閉小工具 {position}",
 };
 
 const chatEn: Record<ChatMessageKey, string> = {
@@ -626,6 +642,10 @@ const chatEn: Record<ChatMessageKey, string> = {
   "widget.title": "Widget",
   "widget.titleWithId": "Widget {id}",
   "widget.rail": "Widget rail",
+  "widget.close": "Close",
+  "widget.closeAll": "Close all",
+  "widget.closeWithId": "Close widget {id}",
+  "widget.closeWithPosition": "Close widget {position}",
 };
 
 export const chatCatalogs = {

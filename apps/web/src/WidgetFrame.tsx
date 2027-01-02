@@ -19,13 +19,18 @@ function readWidgetTokens(): Record<string, string> {
 
 export interface WidgetFrameProps {
   readonly part: WidgetPart;
+  readonly position?: number;
+  readonly onClose?: () => void;
 }
 
-export function WidgetFrame({ part }: WidgetFrameProps) {
+export function WidgetFrame({ part, position = 1, onClose }: WidgetFrameProps) {
   const { t } = useI18n();
   const title = part.widget_id
     ? t("widget.titleWithId", { id: part.widget_id })
     : t("widget.title");
+  const closeLabel = part.widget_id
+    ? t("widget.closeWithId", { id: part.widget_id })
+    : t("widget.closeWithPosition", { position });
   const [tokens, setTokens] = useState<Record<string, string>>(readWidgetTokens);
 
   useEffect(() => {
@@ -46,6 +51,18 @@ export function WidgetFrame({ part }: WidgetFrameProps) {
       data-widget-mode={part.mode}
       data-widget-id={part.widget_id ?? undefined}
     >
+      {onClose && (
+        <div className="widget-frame-actions">
+          <button
+            type="button"
+            className="chip chip-sm widget-frame-close"
+            aria-label={closeLabel}
+            onClick={onClose}
+          >
+            {t("widget.close")}
+          </button>
+        </div>
+      )}
       <iframe
         title={title}
         sandbox=""

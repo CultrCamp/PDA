@@ -24,6 +24,7 @@ from fastmcp.client.transports import StdioTransport as FastMCPStdioTransport
 from sqlalchemy import insert, select
 
 import pda_mcp.stdio as stdio_module
+from pda_api.mail_mcp import MailMCPStdioSpec, build_mail_mcp_stdio_spec
 from pda_mail.client import MailService
 from pda_mail.model import (
     MailAccess,
@@ -42,6 +43,7 @@ from pda_mcp.transports import (
     StreamableHttpTransport,
     TransportTimeout,
     TransportUnavailable,
+    reset_stdio_processes,
     reset_transport_caches,
 )
 from pda_persistence.alembic_runner import apply_migrations
@@ -58,6 +60,14 @@ from pda_persistence.settings import ChatCipher
 ROOT = Path(__file__).resolve().parent.parent
 IMAP_SECRET = "imap-mcp-plaintext-secret"
 SMTP_SECRET = "smtp-mcp-plaintext-secret"
+ACCOUNT_A_IMAP_USERNAME = "reader-a@example.test"
+ACCOUNT_A_IMAP_SECRET = "imap-a-mcp-plaintext-secret"
+ACCOUNT_A_SMTP_USERNAME = "sender-a@example.test"
+ACCOUNT_A_SMTP_SECRET = "smtp-a-mcp-plaintext-secret"
+ACCOUNT_B_IMAP_USERNAME = "reader-b@example.test"
+ACCOUNT_B_IMAP_SECRET = "imap-b-mcp-plaintext-secret"
+ACCOUNT_B_SMTP_USERNAME = "sender-b@example.test"
+ACCOUNT_B_SMTP_SECRET = "smtp-b-mcp-plaintext-secret"
 
 
 @pytest.fixture(autouse=True)
@@ -212,6 +222,45 @@ def _server_config(dsn: str, key_path: Path) -> ServerEnvConfig:
     )
 
 
+async def _create_mail_account(
+    store: PostgresMailStore,
+    owner_id: UUID,
+    *,
+    label: str,
+    imap_host: str = "imap.example.test",
+    imap_port: int = 993,
+    imap_tls: bool = True,
+    imap_username: str = "reader@example.test",
+    imap_password: str = IMAP_SECRET,
+    smtp_username: str = "sender@example.test",
+    smtp_password: str = SMTP_SECRET,
+) -> UUID:
+    account = await store.create_account(
+        owner_id,
+        MailAccountCreateRecord(
+            label=label,
+            mode="smtp_imap",
+            enabled=True,
+            access=MailAccess(read=True, write=False),
+            smtp=MailEndpointCreate(
+                host="smtp.example.test",
+                port=587,
+                tls=True,
+                username=smtp_username,
+                password=smtp_password,
+            ),
+            imap=MailEndpointCreate(
+                host=imap_host,
+                port=imap_port,
+                tls=imap_tls,
+                username=imap_username,
+                password=imap_password,
+            ),
+        ),
+    )
+    return account.id
+
+
 async def _seed(
     dsn: str,
     cipher,
@@ -227,32 +276,59 @@ async def _seed(
         async with sessions() as session, session.begin():
             await session.execute(insert(owner).values(id=owner_id))
         store = PostgresMailStore(sessions, cipher)
-        account = await store.create_account(
+        return await _create_mail_account(
+            store,
             owner_id,
-            MailAccountCreateRecord(
-                label="work",
-                mode="smtp_imap",
-                enabled=True,
-                access=MailAccess(read=True, write=False),
-                smtp=MailEndpointCreate(
-                    host="smtp.example.test",
-                    port=587,
-                    tls=True,
-                    username="sender@example.test",
-                    password=SMTP_SECRET,
-                ),
-                imap=MailEndpointCreate(
-                    host=imap_host,
-                    port=imap_port,
-                    tls=imap_tls,
-                    username="reader@example.test",
-                    password=IMAP_SECRET,
-                ),
-            ),
+            label="work",
+            imap_host=imap_host,
+            imap_port=imap_port,
+            imap_tls=imap_tls,
         )
-        return account.id
     finally:
         await engine.dispose()
+
+
+async def _prepare_scoped_async(
+    postgres_dsn: str, tmp_path: Path
+) -> tuple[Path, UUID, UUID]:
+    await apply_migrations(postgres_dsn, ROOT / "migrations")
+    cipher = ensure_key_ring(tmp_path / "chat-keys.json", 1)
+    engine = create_engine(
+        postgres_dsn, pool_size=2, pool_timeout=3.0, command_timeout=3.0
+    )
+    sessions = create_sessionmaker(engine)
+    try:
+        owner_id = uuid4()
+        async with sessions() as session, session.begin():
+            await session.execute(insert(owner).values(id=owner_id))
+        store = PostgresMailStore(sessions, cipher)
+        account_a = await _create_mail_account(
+            store,
+            owner_id,
+            label="work",
+            imap_username=ACCOUNT_A_IMAP_USERNAME,
+            imap_password=ACCOUNT_A_IMAP_SECRET,
+            smtp_username=ACCOUNT_A_SMTP_USERNAME,
+            smtp_password=ACCOUNT_A_SMTP_SECRET,
+        )
+        account_b = await _create_mail_account(
+            store,
+            owner_id,
+            label="personal",
+            imap_username=ACCOUNT_B_IMAP_USERNAME,
+            imap_password=ACCOUNT_B_IMAP_SECRET,
+            smtp_username=ACCOUNT_B_SMTP_USERNAME,
+            smtp_password=ACCOUNT_B_SMTP_SECRET,
+        )
+    finally:
+        await engine.dispose()
+    config = InstallConfig(
+        schema_version=1,
+        server=_server_config(postgres_dsn, tmp_path / "chat-keys.json"),
+    )
+    config_path = tmp_path / "config.yaml"
+    write_install_config(config_path, config)
+    return config_path, account_a, account_b
 
 
 async def _prepare_async(
@@ -933,6 +1009,117 @@ def test_stdio_real_process_legacy_initialize_list_and_call(
         "smtp.example.test",
     ):
         assert secret not in output
+
+
+def _spec_integration(spec: MailMCPStdioSpec) -> Integration:
+    now = datetime.now(UTC)
+    return Integration(
+        id=uuid4(),
+        owner_id=uuid4(),
+        label="mail",
+        kind=IntegrationKind.MCP_STDIO,
+        command=spec.command,
+        args=spec.args,
+        cwd=spec.cwd,
+        enabled=True,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_stdio_real_process_mail_mcp_spec_scopes_accounts(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    async def exercise() -> None:
+        config_path, account_a, account_b = await _prepare_scoped_async(
+            postgres_dsn, tmp_path
+        )
+        key_material = json.loads(
+            (tmp_path / "chat-keys.json").read_text(encoding="utf-8")
+        )["1"]
+        dsn_parts = urlsplit(postgres_dsn)
+        secrets = (
+            ACCOUNT_A_IMAP_USERNAME,
+            ACCOUNT_A_IMAP_SECRET,
+            ACCOUNT_A_SMTP_USERNAME,
+            ACCOUNT_A_SMTP_SECRET,
+            ACCOUNT_B_IMAP_USERNAME,
+            ACCOUNT_B_IMAP_SECRET,
+            ACCOUNT_B_SMTP_USERNAME,
+            ACCOUNT_B_SMTP_SECRET,
+            key_material,
+            postgres_dsn,
+            f"{dsn_parts.hostname}:{dsn_parts.port}",
+        )
+
+        def assert_no_leak(text: str) -> None:
+            for secret in secrets:
+                assert secret not in text
+
+        spec = build_mail_mcp_stdio_spec(config_path, account_ids=[account_a])
+        assert spec.cwd is None
+        scoped = StdioTransport(
+            _spec_integration(spec),
+            command_allowlist=frozenset({spec.command}),
+            timeout=30.0,
+        )
+        try:
+            _assert_tool_schemas(await scoped.list_tools())
+
+            listed = await scoped.call_tool("mail_list_accounts", {})
+            success = _assert_success_outcome(
+                listed, imap_host="imap.example.test"
+            )
+            accounts_payload = success.structured_content
+            assert isinstance(accounts_payload, dict)
+            assert accounts_payload["accounts"] == [
+                {
+                    "id": str(account_a),
+                    "label": "work",
+                    "mode": "smtp_imap",
+                    "enabled": True,
+                    "access": {"read": True, "write": False},
+                }
+            ]
+            listed_text = json.dumps(accounts_payload)
+            assert str(account_b) not in listed_text
+            assert_no_leak(listed_text)
+            assert_no_leak(json.dumps(success.content))
+
+            denied = await scoped.call_tool(
+                "mail_search",
+                {"account_id": str(account_b), "query": "hello"},
+            )
+            _assert_error_outcome(denied, "mail_account_access_denied")
+            assert_no_leak(json.dumps(denied.content))
+        finally:
+            await scoped.close()
+
+        unscoped_spec = build_mail_mcp_stdio_spec(config_path)
+        assert unscoped_spec.cwd is None
+        unscoped = StdioTransport(
+            _spec_integration(unscoped_spec),
+            command_allowlist=frozenset({unscoped_spec.command}),
+            timeout=30.0,
+        )
+        try:
+            all_listed = await unscoped.call_tool("mail_list_accounts", {})
+            all_success = _assert_success_outcome(
+                all_listed, imap_host="imap.example.test"
+            )
+            all_payload = all_success.structured_content
+            assert isinstance(all_payload, dict)
+            assert {
+                item["id"] for item in all_payload["accounts"]
+            } == {str(account_a), str(account_b)}
+            assert_no_leak(json.dumps(all_payload))
+            assert_no_leak(json.dumps(all_success.content))
+        finally:
+            await unscoped.close()
+            reset_stdio_processes()
+
+    asyncio.run(exercise())
+    assert not stdio_module._STDIO_PROCESSES
 
 
 def test_stdio_pda_mcp_transport_timeout_terminates_process_and_cleans_home(

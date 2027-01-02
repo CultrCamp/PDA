@@ -76,7 +76,7 @@ uv run --locked ty check apps/api apps/worker packages tests deploy
 
 ### Run the API server
 
-The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. When the YAML is missing, the server starts in initial setup mode and serves `/setup`, where the Setup Token, PostgreSQL/Redis individual connection fields, server origin, and timezone are entered before the server saves the install YAML and restarts automatically. When the YAML exists, first start creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it prints a one-time setup token to standard output as `setup_token=<token>` and does not write a token file. PostgreSQL and Redis connections use individual fields (host/port/database/username/password); DSN/URL strings are not accepted. `server.postgres_host`, `server.postgres_database`, and `server.postgres_username` are required in the YAML and `server.origin` must be a canonical HTTPS origin. The initial setup page is `https://localhost:9444/setup` for the default origin.
+The server reads its configuration from the versioned install YAML (`deploy/config.yaml` by default). Select another file with `--config <path>` or the `PDA_CONFIG_FILE` environment variable; this is the only environment variable the service reads. The server does not load `.env` files or apply other environment overrides. When the YAML is missing, the server starts in initial setup mode and serves `/setup`, where the Setup Token, PostgreSQL/Redis individual connection fields, server origin, timezone, and `file_storage` (`system_file_io` root or `s3_compatible` settings) are entered before the server saves the install YAML and restarts automatically. When the YAML exists, first start creates local TLS certificates and key rings and applies pending migrations. When no owner exists yet, it prints a one-time setup token to standard output as `setup_token=<token>` and does not write a token file. PostgreSQL and Redis connections use individual fields (host/port/database/username/password); DSN/URL strings are not accepted. `server.postgres_host`, `server.postgres_database`, and `server.postgres_username` are required in the YAML and `server.origin` must be a canonical HTTPS origin. The initial setup page is `https://localhost:9444/setup` for the default origin.
 
 ```bash
 uv run --locked python -m pda_api.server --config deploy/config.yaml
@@ -133,7 +133,7 @@ docker run --rm -v pda-deploy:/app/deploy ghcr.io/cultrcamp/pda:latest python -m
 
 ## Configuration
 
-The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. The configuration file path resolves in this order: the `--config <path>` CLI flag, then the `PDA_CONFIG_FILE` environment variable, then the default `deploy/config.yaml`. `PDA_CONFIG_FILE` is the only environment variable the service reads; there is no `.env` loading and no separate runtime environment variables for logging or other settings, so the YAML is the single source of truth. For first-time setup, start the server without the YAML and enter the server connection settings on `/setup`; the server writes the file, restarts, and later updates it with Provider settings after owner registration. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+The server reads a versioned install YAML (`schema_version: 1`) validated by `packages/persistence/src/pda_persistence/install_config.py`. `deploy/config.yaml` is gitignored because it contains connection passwords and Provider API keys. The configuration file path resolves in this order: the `--config <path>` CLI flag, then the `PDA_CONFIG_FILE` environment variable, then the default `deploy/config.yaml`. `PDA_CONFIG_FILE` is the only environment variable the service reads; there is no `.env` loading and no separate runtime environment variables for logging or other settings, so the YAML is the single source of truth. For first-time setup, start the server without the YAML and enter the server connection settings and `file_storage` (`system_file_io` root or `s3_compatible` settings) on `/setup`; the server writes the file, restarts, and later updates it with Provider settings after owner registration. Startup, error codes, transition, and rollback are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ### Bootstrap setup and logging
 
@@ -141,7 +141,7 @@ When `config.yaml` is missing, the server starts in first-boot bootstrap setup m
 
 ### `config.yaml` structure
 
-Top-level keys are `schema_version` (`1`), `server`, and `providers`; unknown top-level keys are rejected. The optional `server.notifications` block (notification channel seeds, routing, and network policy) is part of `server` and is preserved when the server reads and rewrites the YAML. The example below uses synthetic placeholders only; replace them with your deployment values and never commit real credentials or personal data.
+Top-level keys are `schema_version` (`1`), `server`, `providers`, and the optional `file_storage`; unknown top-level keys are rejected. The optional `server.notifications` block (notification channel seeds, routing, and network policy) is part of `server` and is preserved when the server reads and rewrites the YAML. The example below uses synthetic placeholders only; replace them with your deployment values and never commit real credentials or personal data.
 
 ```yaml
 schema_version: 1
@@ -166,6 +166,9 @@ server:
     chat_logging: false
     content_file: ./deploy/logs/content.log
 providers: []
+file_storage:
+  adapter_type: system_file_io
+  root_dir: ./deploy/.smoke-secrets/files
 ```
 
 `server` fields (defaults shown; `postgres_host`, `postgres_database`, and `postgres_username` are required):
@@ -237,6 +240,34 @@ MCP clients and servers speak MCP 2026-07-28 and fall back automatically to the 
 
 The optional `providers` list holds Provider sources (`provider_key`, `adapter_type`, `endpoint`, `capabilities`, `capability_models`, `api_key`, `timeout_seconds`, `is_default`, `enabled`, `allow_fallback`, `fallback_order`, `speech_options`, `queue`, `usage_policy`, `decision_options`, `capability_settings`). On startup the server creates or updates them for the registered owner.
 
+The optional `file_storage` section selects the single server-wide persistent file store (`FileStorageProvider`). Only the fields of the selected `adapter_type` are accepted; fields of the other adapter are rejected. A YAML without `file_storage` runs with `system_file_io` and the default root; `schema_version` stays `1`, and the next YAML save records the defaults explicitly. Supported `adapter_type` values are `system_file_io` and `s3_compatible`. In bootstrap step 1, the `파일 저장소` section lets the operator select either `system_file_io` or `s3_compatible`, enters only the selected adapter's fields (with `secret_access_key` as a write-only input and no allowlist/private-network controls), probes the store, and atomically saves it with the server settings; step 2 preserves the saved `file_storage` settings and S3 secrets without exposing them.
+
+`adapter_type` is the discriminator for both adapters: `system_file_io` (default) or `s3_compatible`. Only the selected adapter's fields are accepted.
+
+`system_file_io` fields:
+
+| Field | Default | Required | Description |
+| --- | --- | --- | --- |
+| `root_dir` | `./deploy/.smoke-secrets/files` | No | Root directory; relative paths resolve from the server working directory |
+
+`s3_compatible` fields:
+
+| Field | Default | Required | Description |
+| --- | --- | --- | --- |
+| `endpoint` | — | Yes | HTTP/HTTPS endpoint URL. Only scheme, host, and port are validated; userinfo, query, and fragment are rejected, and the path must be empty or `/` |
+| `region` | `us-east-1` | No | S3 region (`A-Z`, `a-z`, `0-9`, `-`) |
+| `bucket` | — | Yes | Bucket name |
+| `prefix` | `pda` | No | Prefix prepended to every object key; leading/trailing `/` are stripped, and an empty value means no prefix |
+| `access_key_id` | — | Yes | Access key ID |
+| `secret_access_key` | — | Yes | Secret access key; stored only in the install YAML and never returned, displayed, or logged again |
+| `path_style` | `false` | No | `false` uses virtual-hosted-style (`https://<bucket>.<host>/<key>`); `true` uses path-style (`<endpoint>/<bucket>/<key>`) |
+| `timeout_seconds` | `30` | No | Request timeout in seconds (positive) |
+| `connect_timeout_seconds` | `5` | No | Connection timeout in seconds (positive) |
+
+The S3-compatible `endpoint` is trusted as entered without an allowlist or `allow_private_network` setting: loopback, private, link-local, and plain HTTP endpoints are all accepted. HTTPS endpoints require a valid certificate; expired certificates, hostname mismatches, and untrusted chains are rejected, and there is no option to disable TLS certificate verification.
+
+Large-object multipart streaming upload: objects up to 5 MiB are written with a single PUT; larger objects stream via multipart upload with a 5 MiB part size. An in-progress multipart object is not visible in the bucket until completion. On upload failure or cancellation the server automatically aborts the multipart upload and retries the abort if it fails. As an operational backstop, configure an S3 bucket lifecycle rule to expire incomplete multipart uploads.
+
 ### `server.logging` settings
 
 `server.logging` is validated by `ServerLoggingConfig` with unknown keys rejected. All keys are optional; missing values are filled with defaults by the boot backfill. Use quoted `"off"` for `sampling`, because an unquoted YAML `off` is parsed as a boolean and rejected.
@@ -303,7 +334,7 @@ flowchart LR
 - `apps/api` is the FastAPI BFF: authentication, REST and WebSocket routes, health and diagnostics endpoints.
 - `apps/worker` owns the chat worker and the single LLM gateway slot.
 - `apps/web` is the React + TypeScript + Vite client, PWA manifest, service worker, and Playwright E2E suites.
-- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
+- `packages/` holds the Python workspace packages (`agent-runtime`, `decision-providers`, `emotion`, `file-storage`, `mail`, `mcp`, `memory`, `notifications`, `persistence`, `providers`, `security`) and the TypeScript `live2d-adapter`.
 - `migrations/` contains async Alembic revisions, applied at API startup by `apply_migrations`.
 - `vendor/langcore-live2d-studio` is a pinned upstream submodule; patches and the asset manifest are under `vendor/`.
 

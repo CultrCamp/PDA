@@ -617,6 +617,19 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "briefing.readiness_blocked": "차단됨",
         "briefing.readiness_stale": "응답 지연",
         "briefing.readiness_missing": "상태 없음",
+        "file_storage.invalid_config": "파일 저장소 설정을 확인해 주세요.",
+        "file_storage.root_unwritable": "파일 저장소 경로에 쓸 수 없습니다.",
+        "file_storage.access_denied": "파일 저장소 경로에 접근할 수 없습니다.",
+        "file_storage.timeout": "파일 저장소 확인 시간이 초과되었습니다.",
+        "file_storage.unreachable": "파일 저장소에 연결할 수 없습니다.",
+        "file_storage.bucket_missing": "파일 저장소 버킷을 찾을 수 없습니다.",
+        "file_storage.s3_access_denied": "파일 저장소에 접근할 수 없습니다.",
+        "integrations.mail_mcp_managed_fields_immutable": (
+            "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다."
+        ),
+        "mail.mcp_runtime_error": "메일 MCP를 실행할 수 없습니다.",
+        "mail.not_mail_mcp_integration": "메일 MCP 통합만 수정할 수 있습니다.",
+        "mail.mcp_null_field": "메일 MCP 설정 값은 null일 수 없습니다.",
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -1290,6 +1303,31 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "briefing.readiness_blocked": "ブロック",
         "briefing.readiness_stale": "応答遅延",
         "briefing.readiness_missing": "状態なし",
+        "file_storage.invalid_config": (
+            "ファイルストレージの設定を確認してください。"
+        ),
+        "file_storage.root_unwritable": (
+            "ファイルストレージのパスに書き込めません。"
+        ),
+        "file_storage.access_denied": (
+            "ファイルストレージのパスにアクセスできません。"
+        ),
+        "file_storage.timeout": (
+            "ファイルストレージの確認がタイムアウトしました。"
+        ),
+        "file_storage.unreachable": "ファイルストレージに接続できません。",
+        "file_storage.bucket_missing": (
+            "ファイルストレージのバケットが見つかりません。"
+        ),
+        "file_storage.s3_access_denied": (
+            "ファイルストレージにアクセスできません。"
+        ),
+        "integrations.mail_mcp_managed_fields_immutable": (
+            "メール MCP 統合の実行設定はサーバーが管理するため変更できません。"
+        ),
+        "mail.mcp_runtime_error": "メール MCP を実行できません。",
+        "mail.not_mail_mcp_integration": "メール MCP 統合のみ変更できます。",
+        "mail.mcp_null_field": "メール MCP 設定値は null にできません。",
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -1752,6 +1790,19 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "briefing.readiness_blocked": "已阻断",
         "briefing.readiness_stale": "响应延迟",
         "briefing.readiness_missing": "无状态",
+        "file_storage.invalid_config": "请确认文件存储设置。",
+        "file_storage.root_unwritable": "无法写入文件存储路径。",
+        "file_storage.access_denied": "无法访问文件存储路径。",
+        "file_storage.timeout": "文件存储检查超时。",
+        "file_storage.unreachable": "无法连接到文件存储。",
+        "file_storage.bucket_missing": "找不到文件存储桶。",
+        "file_storage.s3_access_denied": "无法访问文件存储。",
+        "integrations.mail_mcp_managed_fields_immutable": (
+            "邮件 MCP 集成的运行设置由服务器管理，无法更改。"
+        ),
+        "mail.mcp_runtime_error": "无法运行邮件 MCP。",
+        "mail.not_mail_mcp_integration": "只能修改邮件 MCP 集成。",
+        "mail.mcp_null_field": "邮件 MCP 设置值不能为 null。",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -2214,6 +2265,19 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "briefing.readiness_blocked": "已阻斷",
         "briefing.readiness_stale": "回應延遲",
         "briefing.readiness_missing": "無狀態",
+        "file_storage.invalid_config": "請確認檔案儲存設定。",
+        "file_storage.root_unwritable": "無法寫入檔案儲存路徑。",
+        "file_storage.access_denied": "無法存取檔案儲存路徑。",
+        "file_storage.timeout": "檔案儲存檢查逾時。",
+        "file_storage.unreachable": "無法連線到檔案儲存。",
+        "file_storage.bucket_missing": "找不到檔案儲存桶。",
+        "file_storage.s3_access_denied": "無法存取檔案儲存。",
+        "integrations.mail_mcp_managed_fields_immutable": (
+            "郵件 MCP 整合的執行設定由伺服器管理，無法變更。"
+        ),
+        "mail.mcp_runtime_error": "無法執行郵件 MCP。",
+        "mail.not_mail_mcp_integration": "只能修改郵件 MCP 整合。",
+        "mail.mcp_null_field": "郵件 MCP 設定值不能為 null。",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -2910,6 +2974,20 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "briefing.readiness_blocked": "Blocked",
         "briefing.readiness_stale": "Delayed",
         "briefing.readiness_missing": "No status",
+        "file_storage.invalid_config": "Check the file storage settings.",
+        "file_storage.root_unwritable": "Cannot write to the file storage path.",
+        "file_storage.access_denied": "Cannot access the file storage path.",
+        "file_storage.timeout": "The file storage check timed out.",
+        "file_storage.unreachable": "Cannot connect to the file storage.",
+        "file_storage.bucket_missing": "The file storage bucket was not found.",
+        "file_storage.s3_access_denied": "Cannot access the file storage.",
+        "integrations.mail_mcp_managed_fields_immutable": (
+            "The mail MCP integration run settings are managed by the server "
+            "and cannot be changed."
+        ),
+        "mail.mcp_runtime_error": "Cannot run the mail MCP.",
+        "mail.not_mail_mcp_integration": "Only mail MCP integrations can be modified.",
+        "mail.mcp_null_field": "Mail MCP settings cannot be null.",
     },
 }
 

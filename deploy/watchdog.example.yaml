@@ -1,0 +1,30 @@
+# Standalone external watchdog example (Issue #39, DEPLOYMENT §7).
+# Copy outside the repository and restrict permissions. No real credentials.
+schema_version: 1
+instance_id: assistant-example
+expected_interval_seconds: 60
+miss_threshold: 3
+timestamp_window_seconds: 120
+nonce_ttl_seconds: 300
+heartbeat_secret_ref: /run/secrets/pda-watchdog-heartbeat
+alert_secret_ref: /run/secrets/pda-watchdog-alert
+alert_webhook_url: https://alerts.example.invalid/pda/watchdog
+state_file: /var/lib/pda-watchdog/state.json
+listen_host: 127.0.0.1
+listen_port: 9445
+# Terminate TLS at a trusted reverse proxy on the same host, or set both
+# tls_certfile and tls_keyfile to terminate TLS inside the watchdog process.
+trust_proxy_tls_header: true
+# tls_certfile: /etc/pda-watchdog/tls/fullchain.pem
+# tls_keyfile: /etc/pda-watchdog/tls/privkey.pem
+alert_timeout_seconds: 10
+alert_max_retries: 3
+alert_retry_backoff_seconds: 0.5
+# Assistant-side heartbeat emitter settings (pda_watchdog.emitter.HeartbeatEmitter).
+emitter:
+  heartbeat_url: https://watchdog.example.invalid/heartbeat
+  instance_id: assistant-example
+  heartbeat_secret_ref: /run/secrets/pda-watchdog-heartbeat
+  sequence_file: /var/lib/pda/emitter-sequence.json
+  interval_seconds: 60
+  timeout_seconds: 10

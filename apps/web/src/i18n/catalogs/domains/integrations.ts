@@ -85,6 +85,18 @@ const integrationsKo = {
   "integrations.errorCode.integrationStorageUnavailable":
     "MCP 통합 저장소에 연결할 수 없습니다.",
   "integrations.errorCode.invalidRequest": "입력값을 확인해 주세요.",
+  "integrations.errorCode.mailMcpExecutableUnavailable":
+    "메일 MCP 실행 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
+  "integrations.errorCode.mailMcpConfigUnavailable":
+    "메일 MCP 설정 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
+  "integrations.errorCode.mailMcpManagedFieldsImmutable":
+    "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
+  "integrations.errorCode.notMailMcpIntegration":
+    "메일 MCP 통합만 수정할 수 있습니다.",
+
+  "integrations.mailMcp.label": "메일 MCP",
+  "integrations.mailMcp.add": "메일 MCP 추가",
+  "integrations.mailMcp.loading": "메일 MCP 통합을 불러오는 중입니다.",
 
   "integrations.error.requestFailed": "MCP 통합 요청을 처리할 수 없습니다.",
 
@@ -349,6 +361,18 @@ const integrationsJa: Record<IntegrationsMessageKey, string> = {
   "integrations.errorCode.integrationStorageUnavailable":
     "MCP 統合ストレージに接続できません。",
   "integrations.errorCode.invalidRequest": "入力値を確認してください。",
+  "integrations.errorCode.mailMcpExecutableUnavailable":
+    "メール MCP の実行ファイルを使用できません。サーバーのインストール状態を確認してください。",
+  "integrations.errorCode.mailMcpConfigUnavailable":
+    "メール MCP の設定ファイルを使用できません。サーバーのインストール状態を確認してください。",
+  "integrations.errorCode.mailMcpManagedFieldsImmutable":
+    "メール MCP 統合の実行設定はサーバーが管理するため変更できません。",
+  "integrations.errorCode.notMailMcpIntegration":
+    "メール MCP 統合のみ編集できます。",
+
+  "integrations.mailMcp.label": "メール MCP",
+  "integrations.mailMcp.add": "メール MCP を追加",
+  "integrations.mailMcp.loading": "メール MCP 統合を読み込んでいます。",
 
   "integrations.error.requestFailed":
     "MCP 統合リクエストを処理できません。",
@@ -603,6 +627,18 @@ const integrationsZhCN: Record<IntegrationsMessageKey, string> = {
   "integrations.errorCode.integrationStorageUnavailable":
     "无法连接到 MCP 集成存储。",
   "integrations.errorCode.invalidRequest": "请检查输入值。",
+  "integrations.errorCode.mailMcpExecutableUnavailable":
+    "无法使用邮件 MCP 可执行文件。请检查服务器安装状态。",
+  "integrations.errorCode.mailMcpConfigUnavailable":
+    "无法使用邮件 MCP 配置文件。请检查服务器安装状态。",
+  "integrations.errorCode.mailMcpManagedFieldsImmutable":
+    "邮件 MCP 集成的执行设置由服务器管理，无法更改。",
+  "integrations.errorCode.notMailMcpIntegration":
+    "只能修改邮件 MCP 集成。",
+
+  "integrations.mailMcp.label": "邮件 MCP",
+  "integrations.mailMcp.add": "添加邮件 MCP",
+  "integrations.mailMcp.loading": "正在加载邮件 MCP 集成。",
 
   "integrations.error.requestFailed": "无法处理 MCP 集成请求。",
 
@@ -843,6 +879,18 @@ const integrationsZhTW: Record<IntegrationsMessageKey, string> = {
   "integrations.errorCode.integrationStorageUnavailable":
     "無法連線到 MCP 整合儲存區。",
   "integrations.errorCode.invalidRequest": "請檢查輸入值。",
+  "integrations.errorCode.mailMcpExecutableUnavailable":
+    "無法使用郵件 MCP 執行檔。請檢查伺服器安裝狀態。",
+  "integrations.errorCode.mailMcpConfigUnavailable":
+    "無法使用郵件 MCP 設定檔。請檢查伺服器安裝狀態。",
+  "integrations.errorCode.mailMcpManagedFieldsImmutable":
+    "郵件 MCP 整合的執行設定由伺服器管理，無法變更。",
+  "integrations.errorCode.notMailMcpIntegration":
+    "只能修改郵件 MCP 整合。",
+
+  "integrations.mailMcp.label": "郵件 MCP",
+  "integrations.mailMcp.add": "新增郵件 MCP",
+  "integrations.mailMcp.loading": "正在載入郵件 MCP 整合。",
 
   "integrations.error.requestFailed": "無法處理 MCP 整合要求。",
 
@@ -1101,6 +1149,18 @@ const integrationsEn: Record<IntegrationsMessageKey, string> = {
   "integrations.errorCode.integrationStorageUnavailable":
     "Unable to connect to the MCP integration storage.",
   "integrations.errorCode.invalidRequest": "Check the input values.",
+  "integrations.errorCode.mailMcpExecutableUnavailable":
+    "The mail MCP executable is unavailable. Check the server installation.",
+  "integrations.errorCode.mailMcpConfigUnavailable":
+    "The mail MCP configuration file is unavailable. Check the server installation.",
+  "integrations.errorCode.mailMcpManagedFieldsImmutable":
+    "The mail MCP integration execution settings are managed by the server and cannot be changed.",
+  "integrations.errorCode.notMailMcpIntegration":
+    "Only mail MCP integrations can be edited.",
+
+  "integrations.mailMcp.label": "Mail MCP",
+  "integrations.mailMcp.add": "Add mail MCP",
+  "integrations.mailMcp.loading": "Loading mail MCP integrations.",
 
   "integrations.error.requestFailed":
     "Unable to process the MCP integration request.",

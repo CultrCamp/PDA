@@ -95,26 +95,65 @@ def test_runtime_endpoint_resolves_current_git_hash_in_debug_mode(
 def test_resolve_git_hash_returns_first_six_hex_characters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("git_hash", raising=False)
     recorded: dict[str, object] = {}
 
     def fake_run(command: list[str], **kwargs: object) -> SimpleNamespace:
         recorded["command"] = command
         recorded.update(kwargs)
-        return SimpleNamespace(
-            returncode=0,
-            stdout="C25DF28B1CC0EBD4D610A24AD1330CAADF7F175B\n",
-        )
+        return SimpleNamespace(returncode=0, stdout="C25DF28\n")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert resolve_git_hash(tmp_path) == "c25df2"
-    assert recorded["command"] == ["git", "rev-parse", "HEAD"]
+    assert recorded["command"] == ["git", "rev-parse", "--short", "HEAD"]
     assert recorded["cwd"] == tmp_path
     assert recorded["check"] is False
+
+
+def test_resolve_git_hash_uses_environment_value_without_calling_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("git_hash", " C25DF28 ")
+
+    def unexpected(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        raise AssertionError("git must not run when git_hash is set")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    assert resolve_git_hash(tmp_path) == "c25df2"
+
+
+def test_resolve_git_hash_rejects_invalid_environment_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("git_hash", "zzzzzz")
+
+    def unexpected(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        raise AssertionError("git must not run when git_hash is set")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    assert resolve_git_hash(tmp_path) is None
+
+
+def test_resolve_git_hash_falls_back_when_environment_value_is_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("git_hash", "   ")
+    recorded: dict[str, object] = {}
+
+    def fake_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        recorded["command"] = command
+        return SimpleNamespace(returncode=0, stdout="C25DF28\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_git_hash(tmp_path) == "c25df2"
+    assert recorded["command"] == ["git", "rev-parse", "--short", "HEAD"]
 
 
 def test_resolve_git_hash_returns_none_on_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("git_hash", raising=False)
+
     def missing_git(*_args: object, **_kwargs: object) -> SimpleNamespace:
         raise FileNotFoundError("git")
 
@@ -130,7 +169,8 @@ def test_resolve_git_hash_returns_none_on_failures(
     for result in (
         SimpleNamespace(returncode=128, stdout=""),
         SimpleNamespace(returncode=0, stdout="not-a-hash\n"),
-        SimpleNamespace(returncode=0, stdout="c25df2\n"),
+        SimpleNamespace(returncode=0, stdout="c25df\n"),
+        SimpleNamespace(returncode=0, stdout="c25df2g\n"),
     ):
         monkeypatch.setattr(subprocess, "run", lambda *_a, _r=result, **_k: _r)
         assert resolve_git_hash(tmp_path) is None

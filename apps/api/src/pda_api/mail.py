@@ -11,6 +11,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
+from pda_api.mail_mcp import (
+    MailMCPCreate,
+    MailMCPRuntimeError,
+    MailMCPUpdate,
+    build_mail_mcp_config_schema,
+    build_mail_mcp_stdio_spec,
+    is_mail_mcp_integration,
+)
 from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.model import (
@@ -23,6 +31,14 @@ from pda_mail.model import (
 )
 from pda_mail.policy import MailPolicyDenied
 from pda_mail.service import MailAccountService
+from pda_mcp.manager import MCPManager
+from pda_mcp.model import (
+    Integration,
+    IntegrationCreate,
+    IntegrationKind,
+    IntegrationUpdate,
+)
+from pda_mcp.store import InMemoryIntegrationStore
 from pda_persistence.i18n import translate_server_message
 from pda_persistence.mail_memory import InMemoryMailStore
 
@@ -72,6 +88,21 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
             store = InMemoryMailStore()
             request.app.state.mail = store
         return MailAccountService(store)
+
+    def manager(request: Request) -> MCPManager:
+        current = getattr(request.app.state, "mcp_manager", None)
+        if current is None:
+            current = MCPManager(InMemoryIntegrationStore())
+            request.app.state.mcp_manager = current
+        return current
+
+    async def validate_accounts(
+        mail_service: MailAccountService,
+        owner_id: UUID,
+        account_ids: list[UUID],
+    ) -> None:
+        for account_id in dict.fromkeys(account_ids):
+            await mail_service.get_account(owner_id, account_id)
 
     def error_response(request: Request, status: int, code: str, message: str):
         from pda_api.main import Error
@@ -139,6 +170,17 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
                 )
         return error_response(request, 403, exc.code, message)
 
+    @app.exception_handler(MailMCPRuntimeError)
+    async def mail_mcp_runtime(request: Request, exc: MailMCPRuntimeError):
+        return error_response(
+            request,
+            503,
+            exc.code,
+            translate_server_message(
+                "mail.mcp_runtime_error", current_locale(request.app)
+            ),
+        )
+
     Owner = Annotated[UUID, Depends(authorize)]
 
     @app.get("/api/v1/mail/accounts")
@@ -202,6 +244,82 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
         except ValueError:
             raise HTTPException(422) from None
         return AllowlistView(addresses=addresses)
+
+    @app.post("/api/v1/mail/mcp", status_code=201)
+    async def create_mail_mcp(
+        request: Request, body: MailMCPCreate, owner_id: Owner
+    ) -> Integration:
+        await validate_accounts(service(request), owner_id, body.account_ids)
+        spec = build_mail_mcp_stdio_spec(
+            getattr(request.app.state, "install_config_path", None),
+            account_ids=body.account_ids,
+        )
+        return await manager(request).register(
+            owner_id,
+            IntegrationCreate(
+                label=body.label,
+                kind=IntegrationKind.MCP_STDIO,
+                command=spec.command,
+                args=spec.args,
+                cwd=None,
+                enabled=body.enabled,
+                config_schema=build_mail_mcp_config_schema(body.account_ids),
+            ),
+            allow_mail_managed=True,
+        )
+
+    @app.patch("/api/v1/mail/mcp/{integration_id}")
+    async def update_mail_mcp(
+        request: Request,
+        integration_id: UUID,
+        body: MailMCPUpdate,
+        owner_id: Owner,
+    ) -> Integration:
+        mcp_manager = manager(request)
+        existing = await mcp_manager.get(owner_id, integration_id)
+        if not is_mail_mcp_integration(existing):
+            return error_response(
+                request,
+                422,
+                "not_mail_mcp_integration",
+                translate_server_message(
+                    "mail.not_mail_mcp_integration", current_locale(request.app)
+                ),
+            )
+        fields = body.model_fields_set
+        for field_name in ("label", "account_ids", "enabled"):
+            if field_name in fields and getattr(body, field_name) is None:
+                return error_response(
+                    request,
+                    422,
+                    "invalid_request",
+                    translate_server_message(
+                        "mail.mcp_null_field", current_locale(request.app)
+                    ),
+                )
+        updates: dict[str, object] = {}
+        if "label" in fields and body.label is not None:
+            updates["label"] = body.label
+        if "enabled" in fields and body.enabled is not None:
+            updates["enabled"] = body.enabled
+        config_schema: dict[str, object] | None = None
+        if "account_ids" in fields and body.account_ids is not None:
+            await validate_accounts(service(request), owner_id, body.account_ids)
+            spec = build_mail_mcp_stdio_spec(
+                getattr(request.app.state, "install_config_path", None),
+                account_ids=body.account_ids,
+            )
+            updates["command"] = spec.command
+            updates["args"] = spec.args
+            updates["cwd"] = None
+            config_schema = build_mail_mcp_config_schema(body.account_ids)
+        return await mcp_manager.update(
+            owner_id,
+            integration_id,
+            IntegrationUpdate.model_validate(updates),
+            config_schema=config_schema,
+            allow_mail_managed=True,
+        )
 
 
 __all__ = [

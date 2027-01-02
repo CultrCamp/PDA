@@ -59,6 +59,28 @@ export type ServerConnectionInput = {
   redis: RedisConnectionInput | null;
 };
 
+export type SystemFileIOInput = {
+  adapter_type: "system_file_io";
+  root_dir: string;
+};
+
+export type S3CompatibleInput = {
+  adapter_type: "s3_compatible";
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  access_key_id: string;
+  secret_access_key: string;
+  path_style: boolean;
+};
+
+export type FileStorageInput = SystemFileIOInput | S3CompatibleInput;
+
+export type BootstrapConnectionInput = ServerConnectionInput & {
+  file_storage: FileStorageInput;
+};
+
 export type ServerValidation = { valid: boolean; errors: SetupFieldError[] };
 
 export type BootstrapStatus = {
@@ -69,6 +91,7 @@ export type BootstrapStatus = {
     origin: string;
     timezone: string;
     auth_mode: "enforce" | "disabled";
+    file_storage: FileStorageInput;
   };
 };
 
@@ -155,7 +178,7 @@ export async function readBootstrapStatus(): Promise<BootstrapStatus | null> {
 
 export function validateBootstrapConnection(
   token: string,
-  input: ServerConnectionInput,
+  input: BootstrapConnectionInput,
 ): Promise<ServerValidation> {
   return bootstrapFetch<ServerValidation>("/validate", token, {
     method: "POST",
@@ -165,7 +188,7 @@ export function validateBootstrapConnection(
 
 export function completeBootstrapConnection(
   token: string,
-  input: ServerConnectionInput,
+  input: BootstrapConnectionInput,
   locale: SupportedLocale = getLocale(),
 ): Promise<BootstrapComplete> {
   return bootstrapFetch<BootstrapComplete>("/complete", token, {

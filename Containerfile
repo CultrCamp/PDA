@@ -33,6 +33,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY apps/api/ apps/api/
+COPY apps/watchdog/ apps/watchdog/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 
@@ -48,12 +49,14 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PDA_CONFIG_FILE=/app/deploy/config.yaml
+    PDA_CONFIG_FILE=/app/deploy/config.yaml \
+    PORT=9444
 
 WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
 COPY apps/api/ apps/api/
+COPY apps/watchdog/ apps/watchdog/
 COPY apps/worker/ apps/worker/
 COPY packages/ packages/
 COPY migrations/ migrations/
@@ -66,9 +69,15 @@ COPY --from=web /build/apps/web/dist /app/apps/web/dist
 RUN mkdir -p /app/deploy \
     && chown 10001:10001 /app/deploy
 
+# Short commit hash of the source checkout at image build time, used by the
+# debug build banner. Keep it after the COPY layers so a new commit does not
+# invalidate the cached application layers.
+ARG git_hash=""
+ENV git_hash=${git_hash}
+
 USER 10001:10001
 VOLUME ["/app/deploy"]
-# The server listens on the port of server.origin (default 9444). The image
-# passes --host 0.0.0.0 so published ports reach the server for any origin.
+# The server listens on the port in PORT (default 9444). The image passes
+# --host 0.0.0.0 so published ports reach the server for any origin.
 EXPOSE 9444
-CMD ["python", "-m", "pda_api.server", "--host", "0.0.0.0"]
+CMD ["sh", "-c", "exec python -m pda_api.server --host 0.0.0.0 --port \"${PORT}\""]

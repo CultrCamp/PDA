@@ -380,6 +380,18 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   get integration_storage_unavailable() {
     return t("integrations.errorCode.integrationStorageUnavailable");
   },
+  get mail_mcp_executable_unavailable() {
+    return t("integrations.mailMcp.error.executableUnavailable");
+  },
+  get mail_mcp_config_unavailable() {
+    return t("integrations.mailMcp.error.configUnavailable");
+  },
+  get mail_mcp_managed_fields_immutable() {
+    return t("integrations.mailMcp.error.managedFieldsImmutable");
+  },
+  get not_mail_mcp_integration() {
+    return t("integrations.mailMcp.error.notMailMcpIntegration");
+  },
   get invalid_request() {
     return t("integrations.errorCode.invalidRequest");
   },

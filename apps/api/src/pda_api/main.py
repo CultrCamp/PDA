@@ -34,6 +34,7 @@ from pda_api.auth import (
     parse_reproof_frame,
 )
 from pda_api.character_activation import CharacterActivationService
+from pda_api.emergency import emergency_banner_from_app
 from pda_api.frames import (
     FrameAnalysisError,
     FrameAnalysisStore,
@@ -75,6 +76,7 @@ from pda_memory.knowledge import KnowledgeIndexingService
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     AttachmentGone,
+    AttachmentStorageUnavailable,
     ChatCapacity,
     ChatConflict,
     ChatDiagnostics,
@@ -156,6 +158,16 @@ class Readiness(BaseModel):
     mode: ReadinessMode
     database: DependencyStatus
     worker: ReadinessWorker
+    emergency_banner: Literal["emergency", "read_only"] | None = None
+
+
+def _readiness_payload(app: FastAPI, body: Readiness) -> dict[str, Any]:
+    payload = body.model_dump(mode="json")
+    if getattr(app.state, "emergency_coordinator", None) is None:
+        payload.pop("emergency_banner", None)
+    else:
+        payload["emergency_banner"] = emergency_banner_from_app(app)
+    return payload
 
 
 class WorkerDiagnostics(BaseModel):
@@ -346,10 +358,7 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
             ]
         )
     return (
-        "\n".join(lines)
-        + "\n"
-        + render_http_metrics()
-        + render_worker_turn_metrics()
+        "\n".join(lines) + "\n" + render_http_metrics() + render_worker_turn_metrics()
     )
 
 
@@ -621,6 +630,24 @@ def create_app(
             localized_attachment_message(request.app, "attachment_unavailable"),
         )
 
+    @app.exception_handler(AttachmentStorageUnavailable)
+    async def attachment_storage_unavailable(
+        request: Request, exc: AttachmentStorageUnavailable
+    ) -> Response:
+        logger.error(
+            "attachment_storage_unavailable trace_id=%s exception_class=%s",
+            request.state.trace_id,
+            type(exc).__name__,
+        )
+        return error(
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "file_storage.unreachable", current_locale(request.app)
+            ),
+        )
+
     @app.exception_handler(RetentionConflict)
     async def retention_conflict(request: Request, _exc: RetentionConflict) -> Response:
         return error(
@@ -840,9 +867,7 @@ def create_app(
                 new_version=None,
                 outcome=outcome,
                 reason=reason,
-                trace_id=normalize_trace_id(
-                    getattr(request.state, "trace_id", None)
-                ),
+                trace_id=normalize_trace_id(getattr(request.state, "trace_id", None)),
                 request_id=normalize_trace_id(
                     getattr(request.state, "request_id", None)
                 ),
@@ -854,9 +879,12 @@ def create_app(
                 denied=False,
             )
 
+    from pda_api.availability import install_availability
+    from pda_api.backup import install_backup
     from pda_api.character_speech import install_character_speech
     from pda_api.characters import install_characters
     from pda_api.diagnostics import install_diagnostics
+    from pda_api.emergency import install_emergency
     from pda_api.integrations import install_integrations
     from pda_api.jobs import install_jobs
     from pda_api.mail import install_mail
@@ -886,6 +914,9 @@ def create_app(
     install_server_locale(app, owner)
     install_runtime_info(app, owner)
     install_operations(app, owner)
+    install_availability(app, owner)
+    install_emergency(app, owner)
+    install_backup(app, owner)
 
     def diagnostics_store(request: Request) -> ChatDiagnostics:
         store = getattr(request.app.state, "diagnostics", None)
@@ -971,9 +1002,7 @@ def create_app(
             if slot.lifecycle_state != "unknown":
                 continue
             reason = _bounded_unknown_slot_reason(slot.unknown_reason)
-            unknown_reason_counts[reason] = (
-                unknown_reason_counts.get(reason, 0) + 1
-            )
+            unknown_reason_counts[reason] = unknown_reason_counts.get(reason, 0) + 1
         return OpsDiagnostics(
             mode=mode,
             database="ok",
@@ -1023,7 +1052,7 @@ def create_app(
                 database="unavailable",
                 worker="unknown",
             )
-            return JSONResponse(body.model_dump(mode="json"), status_code=503)
+            return JSONResponse(_readiness_payload(request.app, body), status_code=503)
         worker_state = health.readiness_state
         _log_readiness_transition(
             request.app,
@@ -1034,14 +1063,14 @@ def create_app(
         )
         if health.ready:
             body = Readiness(status="ok", mode="normal", database="ok", worker="ready")
-            return JSONResponse(body.model_dump(mode="json"), status_code=200)
+            return JSONResponse(_readiness_payload(request.app, body), status_code=200)
         body = Readiness(
             status="not_ready",
             mode="degraded",
             database="ok",
             worker=worker_state,
         )
-        return JSONResponse(body.model_dump(mode="json"), status_code=503)
+        return JSONResponse(_readiness_payload(request.app, body), status_code=503)
 
     @app.get("/api/v1/ops/diagnostics", response_model_exclude_none=True)
     async def ops_diagnostics(request: Request, owner_id: Owner) -> OpsDiagnostics:
@@ -1160,9 +1189,7 @@ def create_app(
         record_expression_config_audit(
             request,
             owner_id,
-            changed_fields=(
-                ["expression_intensity"] if saved != previous else []
-            ),
+            changed_fields=(["expression_intensity"] if saved != previous else []),
             outcome="ok",
         )
         return ExpressionSetting(expression_intensity=saved)
@@ -1395,9 +1422,10 @@ def create_app(
             attachment_ids=tuple(body.attachment_ids),
         )
         queued_trace = dict(get_trace_dict() or {})
-        if "trace_id" not in queued_trace and getattr(
-            request.state, "trace_id", None
-        ) is not None:
+        if (
+            "trace_id" not in queued_trace
+            and getattr(request.state, "trace_id", None) is not None
+        ):
             queued_trace["trace_id"] = str(request.state.trace_id)
         queued_trace.setdefault("turn_id", str(turn.id))
         queued_trace.setdefault("job_id", str(turn.id))
@@ -1533,10 +1561,7 @@ def create_app(
                         tracker.cancelled(reason="revoked")
                         return
                     if binding is not None and auth_service is not None:
-                        if (
-                            loop.time() - last_db_check
-                            >= CONNECTION_DB_RECHECK_SECONDS
-                        ):
+                        if loop.time() - last_db_check >= CONNECTION_DB_RECHECK_SECONDS:
                             last_db_check = loop.time()
                             if not await auth_service.connection_valid(
                                 session_id=binding.session_id,

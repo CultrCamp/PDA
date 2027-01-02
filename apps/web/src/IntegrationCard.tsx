@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { useI18n } from "./i18n/store.ts";
 import { IntegrationEditForm } from "./IntegrationEditForm";
+import { isMailMCPIntegration } from "./mailMcp";
 import {
   KIND_LABELS,
   authSummary,
@@ -36,6 +37,7 @@ type IntegrationCardProps = {
   onUpdate: (id: string, patch: IntegrationUpdatePatch) => Promise<IntegrationItem>;
   onDelete: (item: IntegrationItem) => Promise<void>;
   onRefreshManifest: (item: IntegrationItem) => Promise<void>;
+  onEditMailMCP?: (integration: IntegrationItem) => void;
 };
 
 type ResourcePanelProps = {
@@ -185,10 +187,12 @@ export function IntegrationCard({
   onUpdate,
   onDelete,
   onRefreshManifest,
+  onEditMailMCP,
 }: IntegrationCardProps) {
   const { t } = useI18n();
   const bundled = item.source === "bundled";
   const displayLabel = resolveIntegrationLabel(item);
+  const mailMCP = isMailMCPIntegration(item);
   const [editing, setEditing] = useState(false);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [oauthError, setOAuthError] = useState("");
@@ -310,6 +314,9 @@ export function IntegrationCard({
               ? t("integrations.card.badgeBundled")
               : t("integrations.card.badgeUser")}
           </span>
+          {mailMCP && (
+            <span className="badge">{t("integrations.mailMcp.label")}</span>
+          )}
           <span className="badge">{KIND_LABELS[item.kind]}</span>
           <span className="badge">
             {item.enabled
@@ -342,9 +349,13 @@ export function IntegrationCard({
         </div>
       </div>
       <p className="provider-meta">
-        {t("integrations.card.transport", { summary: transportSummary(item) })}
+        {t("integrations.card.transport", {
+          summary: mailMCP
+            ? t("integrations.mailMcp.label")
+            : transportSummary(item),
+        })}
       </p>
-      {item.kind === "mcp_stdio" && (
+      {item.kind === "mcp_stdio" && !mailMCP && (
         <>
           {item.args.length > 0 && (
             <p className="provider-meta">
@@ -435,10 +446,16 @@ export function IntegrationCard({
           <Button
             type="button"
             size="sm"
-            disabled={busy}
-            onClick={() => setEditing((current) => !current)}
+            disabled={busy || (mailMCP && !onEditMailMCP)}
+            onClick={() => {
+              if (mailMCP) {
+                onEditMailMCP?.(item);
+                return;
+              }
+              setEditing((current) => !current);
+            }}
           >
-            {editing
+            {editing && !mailMCP
               ? t("integrations.card.editClose")
               : t("integrations.card.editOpen")}
           </Button>
@@ -539,7 +556,7 @@ export function IntegrationCard({
         </ResourcePanel>
       )}
 
-      {editing && (
+      {editing && !mailMCP && (
         <IntegrationEditForm
           item={item}
           busy={busy}

@@ -483,6 +483,110 @@ def test_lease_loss_closes_upstream_without_finishing_or_releasing_unknown_slot(
     assert state.request_id == claim.request_id
 
 
+def test_lease_loss_drains_stream_releases_slot_and_next_tick_completes(
+    tmp_path: Path,
+) -> None:
+    owner_id = uuid4()
+    first_claim, second_claim = _running_claim(), _running_claim()
+
+    class LeaseLossStore(_FakeStore):
+        def __init__(self) -> None:
+            super().__init__(history=[("user", "Hello")])
+            self.queue = [first_claim, second_claim]
+            self.delivered: list[str] = []
+            self.first_delta = asyncio.Event()
+            self.lease_loss_raised = asyncio.Event()
+
+        async def claim(self, owner_id: UUID, worker_id: UUID) -> Claim | None:
+            if not self.queue:
+                return None
+            return self.queue.pop(0)
+
+        async def delta(self, claim: Claim, text: str) -> bool:
+            self.delivered.append(text)
+            self.first_delta.set()
+            return True
+
+        async def renew_lease(self, claim: Claim) -> bool:
+            if claim.turn.id == first_claim.turn.id and self.first_delta.is_set():
+                self.lease_loss_raised.set()
+                raise ChatUnavailable
+            return False
+
+    class ActiveStreamProvider:
+        def __init__(self) -> None:
+            self.release = asyncio.Event()
+            self.finished = asyncio.Event()
+            self.cancel_calls: list[UUID] = []
+
+        async def capabilities(self) -> LLMCapabilities:
+            return LLMCapabilities(frozenset({"mock-text"}))
+
+        async def stream(self, request: LLMRequest) -> AsyncGenerator[LLMEvent]:
+            try:
+                yield LLMTextDelta(request.request_id, "first ")
+                await self.release.wait()
+                yield LLMTextDelta(request.request_id, "second ")
+                yield LLMCompleted(request.request_id)
+            finally:
+                self.finished.set()
+
+        async def cancel(self, request_id: UUID) -> CancelResult:
+            self.cancel_calls.append(request_id)
+            return CancelResult.UNCONFIRMED
+
+    async def exercise() -> None:
+        slot_dir = tmp_path / "slot"
+        LLMSlotStore.initialize(slot_dir, subscription_id=owner_id)
+        store = LeaseLossStore()
+        provider = ActiveStreamProvider()
+        worker = _fresh_slot_worker(
+            slot_dir,
+            store,
+            owner_id=owner_id,
+            provider=provider,
+            lease_renew_interval_seconds=0.005,
+        )
+        task = asyncio.create_task(worker.tick())
+        await asyncio.wait_for(store.first_delta.wait(), timeout=2)
+        await asyncio.wait_for(store.lease_loss_raised.wait(), timeout=2)
+
+        # The lease is gone, but the active stream must drain rather than be
+        # cancelled so the slot is not poisoned as consumer_cancelled.
+        draining = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+        assert draining.lifecycle_state == "active"
+        assert draining.request_id == first_claim.request_id
+
+        provider.release.set()
+        with pytest.raises(ChatUnavailable):
+            await asyncio.wait_for(task, timeout=2)
+
+        assert store.delivered == ["first "]
+        assert store.finished == []
+        assert provider.finished.is_set()
+        assert provider.cancel_calls == []
+        released = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+        assert released.lifecycle_state == "idle"
+        assert released.request_id is None
+        assert released.unknown_reason is None
+
+        next_provider = _UnconfirmedCancelStreamingProvider(("다음 응답",))
+        next_worker = _fresh_slot_worker(
+            slot_dir,
+            store,
+            owner_id=owner_id,
+            provider=next_provider,
+        )
+        assert await next_worker.tick() is True
+        assert store.finished == [("chat.completed", "다음 응답", None)]
+        assert store.delivered == ["first ", "다음 응답"]
+        final = LLMSlotStore(slot_dir, subscription_id=owner_id).state()
+        assert final.lifecycle_state == "idle"
+        assert final.request_id is None
+
+    asyncio.run(exercise())
+
+
 def test_cancelled_stream_drains_to_completion_releases_slot_and_next_tick_completes(
     tmp_path: Path,
 ) -> None:

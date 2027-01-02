@@ -33,6 +33,28 @@ function assertNoTerms(markup: string, terms: readonly string[], label: string) 
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function assertAvailabilityMarkup(
+  markup: string,
+  rows: readonly { label: string; status: string }[],
+  label: string,
+) {
+  assert.equal(rows.length, 9, `${label} must render all nine availability rows`);
+  assert.match(markup, /aria-label="제한"/);
+  for (const row of rows) {
+    assert.match(
+      markup,
+      new RegExp(
+        `<dt>${escapeRegExp(row.label)}</dt><dd><span[^>]*>${escapeRegExp(row.status)}</span></dd>`,
+      ),
+      `${label} must render ${row.label} as ${row.status}`,
+    );
+  }
+}
+
 test("WidgetScreen labels the widget rail without legacy screen wording", async () => {
   const { WidgetScreen } = await load("/src/MessageContent.tsx");
   const markup = renderToStaticMarkup(
@@ -56,6 +78,39 @@ test("WidgetScreen labels the widget rail without legacy screen wording", async 
     `WidgetScreen must not render legacy wording: ${markup.slice(0, 400)}`,
   );
   assert.match(markup, /class="widget-frame"/);
+  assert.ok(
+    !markup.includes("모두 닫기"),
+    "a single widget must not render a redundant close-all control",
+  );
+});
+
+test("WidgetScreen renders per-widget close and close-all controls for multiple widgets", async () => {
+  const { WidgetScreen } = await load("/src/MessageContent.tsx");
+  const markup = renderToStaticMarkup(
+    React.createElement(WidgetScreen, {
+      parts: [
+        {
+          type: "widget",
+          widget_id: "card",
+          mode: "generated",
+          html: "<p>위젯 1</p>",
+          template_hash: "a".repeat(64),
+          widget_version: 1,
+        },
+        {
+          type: "widget",
+          widget_id: "clock",
+          mode: "generated",
+          html: "<p>위젯 2</p>",
+          template_hash: "b".repeat(64),
+          widget_version: 1,
+        },
+      ],
+    }),
+  );
+  assert.match(markup, /aria-label="위젯 card 닫기"/);
+  assert.match(markup, /aria-label="위젯 clock 닫기"/);
+  assert.match(markup, /모두 닫기/);
 });
 
 test("PWA status panel renders user-facing connection and server state copy", async () => {
@@ -659,4 +714,121 @@ test("integration error labels, transport fallbacks and settings navigation avoi
     }
   }
   assert.equal(SETTINGS_LICENSE_ITEM.meta, undefined);
+});
+
+test("InfraView and AvailabilityList render the nine availability rows without cause copy", async () => {
+  const { InfraView } = await load("/src/InfraView.tsx");
+  const { AvailabilityList } = await load("/src/AvailabilityList.tsx");
+  const { availabilityRows, offlineAvailabilityRows } = await load("/src/availability.ts");
+
+  const limited = {
+    external: {
+      ai: "unavailable",
+      push: "available",
+      idp: "unknown",
+      mcp: "unconfigured",
+      remote_access: "available",
+    },
+    local: {
+      checks: "available",
+      alert: "unavailable",
+      journal: "available",
+    },
+    auth: "valid",
+  };
+  const onlineRows = availabilityRows(limited);
+  const offlineRows = offlineAvailabilityRows(limited);
+  assert.deepEqual(
+    onlineRows.map((row: { label: string; status: string }) => [row.label, row.status]),
+    [
+      ["외부 AI", "사용 불가"],
+      ["Push", "사용 가능"],
+      ["IdP", "확인 불가"],
+      ["MCP", "미설정"],
+      ["원격 접속", "사용 가능"],
+      ["로컬 검사", "사용 가능"],
+      ["로컬 알림", "사용 불가"],
+      ["저널", "사용 가능"],
+      ["기존 인증", "유지"],
+    ],
+  );
+  assert.deepEqual(
+    offlineRows.map((row: { label: string; status: string }) => [row.label, row.status]),
+    [
+      ["외부 AI", "사용 불가"],
+      ["Push", "사용 불가"],
+      ["IdP", "사용 불가"],
+      ["MCP", "사용 불가"],
+      ["원격 접속", "확인 불가"],
+      ["로컬 검사", "사용 가능"],
+      ["로컬 알림", "사용 불가"],
+      ["저널", "사용 가능"],
+      ["기존 인증", "유지"],
+    ],
+  );
+
+  const forbidden = ["인터넷", "ISP", "호스트", "서버 장애", "네트워크 단절", "원인"] as const;
+
+  const infraOnline = renderToStaticMarkup(
+    React.createElement(InfraView, { online: true, availability: limited }),
+  );
+  assertAvailabilityMarkup(infraOnline, onlineRows, "InfraView online");
+  assertNoTerms(infraOnline, forbidden, "InfraView online");
+
+  const infraOffline = renderToStaticMarkup(
+    React.createElement(InfraView, { online: false, availability: limited }),
+  );
+  assertAvailabilityMarkup(infraOffline, offlineRows, "InfraView offline");
+  assertNoTerms(infraOffline, forbidden, "InfraView offline");
+
+  const listOnline = renderToStaticMarkup(
+    React.createElement(AvailabilityList, { rows: onlineRows }),
+  );
+  assertAvailabilityMarkup(listOnline, onlineRows, "AvailabilityList online");
+  assertNoTerms(listOnline, forbidden, "AvailabilityList online");
+
+  const listOffline = renderToStaticMarkup(
+    React.createElement(AvailabilityList, { rows: offlineRows }),
+  );
+  assertAvailabilityMarkup(listOffline, offlineRows, "AvailabilityList offline");
+  assertNoTerms(listOffline, forbidden, "AvailabilityList offline");
+});
+
+test("EmergencyBanner renders only the minimal mode label without explanatory prose", async () => {
+  const { EmergencyBanner, formatSnapshotAt } = await load("/src/EmergencyBanner.tsx");
+
+  const emergency = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: "emergency" }),
+  );
+  assert.match(emergency, /role="status"/);
+  assert.match(emergency, /class="emergency-banner emergency-banner-emergency"/);
+  assert.match(emergency, /data-emergency-banner="emergency"/);
+  assert.equal(emergency.replace(/<[^>]+>/g, ""), "비상");
+
+  const readOnly = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: "read_only" }),
+  );
+  assert.match(readOnly, /class="emergency-banner emergency-banner-read_only"/);
+  assert.match(readOnly, /data-emergency-banner="read_only"/);
+  assert.equal(readOnly.replace(/<[^>]+>/g, ""), "읽기 전용");
+
+  const hidden = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, { banner: null }),
+  );
+  assert.equal(hidden, "");
+
+  const synced = renderToStaticMarkup(
+    React.createElement(EmergencyBanner, {
+      banner: "emergency",
+      snapshotAt: "2026-12-29T14:22:05Z",
+    }),
+  );
+  assert.equal(synced.replace(/<[^>]+>/g, ""), "비상 동기화 2026-12-29 14:22");
+  assertNoTerms(
+    synced,
+    ["SQLite", "PostgreSQL", "장애", "복구", "전환", "운영"],
+    "EmergencyBanner",
+  );
+  assert.equal(formatSnapshotAt("not-a-timestamp"), null);
+  assert.equal(formatSnapshotAt(null), null);
 });

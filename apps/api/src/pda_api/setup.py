@@ -28,6 +28,7 @@ from pda_api.server_timezone import (
     ServerTimezoneService,
     ServerTimezoneView,
 )
+from pda_file_storage import FileStorageConfig, default_file_storage_config
 from pda_logging.redaction import classify_exception
 from pda_persistence.db import create_null_pool_engine
 from pda_persistence.env_config import (
@@ -379,7 +380,10 @@ async def _provider_ready(repo: ProviderRepository, owner_id: UUID) -> bool:
 
 
 async def _build_install_config(
-    repo: ProviderRepository, owner_id: UUID, server: ServerEnvConfig
+    repo: ProviderRepository,
+    owner_id: UUID,
+    server: ServerEnvConfig,
+    file_storage: FileStorageConfig,
 ) -> InstallConfig:
     items = await repo.list_providers(owner_id)
     providers: list[InstallProviderConfig] = []
@@ -409,6 +413,7 @@ async def _build_install_config(
         schema_version=INSTALL_SCHEMA_VERSION,
         server=server,
         providers=tuple(providers),
+        file_storage=file_storage,
     )
 
 
@@ -567,14 +572,20 @@ async def backfill_setup_completion(
     locale_service: ServerLocaleService | None = None,
 ) -> bool:
     """Complete setup for an existing installation created before the state marker."""
-    if owner_id is None or not _file_valid(config_path):
+    if owner_id is None:
+        return False
+    try:
+        existing = load_install_config(config_path)
+    except InstallConfigError:
         return False
     try:
         if await state.is_completed():
             return False
         if not await _provider_ready(repository, owner_id):
             return False
-        install_config = await _build_install_config(repository, owner_id, server)
+        install_config = await _build_install_config(
+            repository, owner_id, server, existing.file_storage
+        )
         preserved = _read_notifications_block(config_path)
         if preserved is None:
             block = _notifications_block_from_server(server)
@@ -830,6 +841,23 @@ def install_setup(
                     errors,
                 )
         server = _server_with_effective_locale(request, server)
+        had_config_file = cfg.config_path.exists()
+        previous_config: InstallConfig | None = None
+        previous_raw_bytes: bytes | None = None
+        if had_config_file:
+            try:
+                previous_config = load_install_config(cfg.config_path)
+            except InstallConfigError:
+                previous_config = None
+                try:
+                    previous_raw_bytes = cfg.config_path.read_bytes()
+                except OSError:
+                    previous_raw_bytes = None
+        file_storage = (
+            previous_config.file_storage
+            if previous_config is not None
+            else default_file_storage_config()
+        )
         repo = repository(request)
         try:
             if not await _provider_ready(repo, owner_id):
@@ -838,7 +866,9 @@ def install_setup(
                     "provider_test_required",
                     translate_server_message("provider_test_required", locale),
                 )
-            install_config = await _build_install_config(repo, owner_id, server)
+            install_config = await _build_install_config(
+                repo, owner_id, server, file_storage
+            )
         except ProviderUnavailable:
             raise SetupError(
                 503,
@@ -857,18 +887,6 @@ def install_setup(
             block = _notifications_block_from_server(server)
             if block is not None:
                 preserved = ("server", block)
-        had_config_file = cfg.config_path.exists()
-        previous_config: InstallConfig | None = None
-        previous_raw_bytes: bytes | None = None
-        if had_config_file:
-            try:
-                previous_config = load_install_config(cfg.config_path)
-            except InstallConfigError:
-                previous_config = None
-                try:
-                    previous_raw_bytes = cfg.config_path.read_bytes()
-                except OSError:
-                    previous_raw_bytes = None
         changed_fields = diff_config_field_names(
             previous_config.model_dump(mode="json")
             if previous_config is not None

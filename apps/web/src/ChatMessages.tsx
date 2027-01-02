@@ -1,7 +1,7 @@
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
 import type { Conversation, Message } from "./chat";
 import { replyFailureMessage } from "./chatTurn.ts";
-import { MathText } from "./MathRenderer";
+import { MarkdownText } from "./MarkdownText";
 import { MessageContent } from "./MessageContent";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatTimeInZone } from "./serverTimezoneFormat";
@@ -71,7 +71,7 @@ export function ChatMessages({
               aria-label={t("chat.messages.userCaption")}
               tabIndex={0}
             >
-              <MathText text={latestTurn.text} className="user-caption-text" />
+              <MarkdownText text={latestTurn.text} className="user-caption-text" />
             </section>
             {latestTurn.attachments && latestTurn.attachments.length > 0 && (
               <ul className="user-attachments" aria-label={t("chat.messages.userAttachments")}>

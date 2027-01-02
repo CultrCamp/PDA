@@ -1,3 +1,11 @@
+import { useEffect, useState } from "react";
+import { AvailabilityList } from "./AvailabilityList";
+import {
+  availabilityRows,
+  offlineAvailabilityRows,
+  readAvailability,
+} from "./availability.ts";
+import type { Availability } from "./availability.ts";
 import { navigateTo } from "./navigation.ts";
 import { useI18n } from "./i18n/store.ts";
 import { MobileTopBar } from "./ui/shell";
@@ -7,6 +15,7 @@ export interface InfraViewProps {
   readonly targetId?: string;
   readonly online?: boolean;
   readonly backendMode?: "normal" | "degraded" | "unknown";
+  readonly availability?: Availability | null;
 }
 
 export function InfraView({
@@ -14,6 +23,7 @@ export function InfraView({
   targetId,
   online = true,
   backendMode = "unknown",
+  availability,
 }: InfraViewProps) {
   const { t } = useI18n();
   const degraded = backendMode === "degraded";
@@ -25,6 +35,28 @@ export function InfraView({
     : incidentDetail
       ? t("infra.heading.incident")
       : t("infra.heading.server");
+  const [fetched, setFetched] = useState<Availability | null>(null);
+
+  useEffect(() => {
+    if (!online || availability !== undefined) return;
+    const controller = new AbortController();
+    void readAvailability(controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setFetched(value);
+      },
+      () => {
+        // Availability is optional; keep the current view when it cannot be read.
+      },
+    );
+    return () => controller.abort();
+  }, [online, availability]);
+
+  const current = availability !== undefined ? availability : fetched;
+  const rows = online
+    ? current
+      ? availabilityRows(current)
+      : []
+    : offlineAvailabilityRows(availability ?? null);
 
   return (
     <section
@@ -50,6 +82,11 @@ export function InfraView({
         <div className="state-banner state-banner-degraded" role="alert">
           <span>{t("infra.degraded")}</span>
         </div>
+      )}
+      {rows.length > 0 && (
+        <section className="availability-section">
+          <AvailabilityList rows={rows} />
+        </section>
       )}
       <header className="infra-toolbar">
         <h2 id="infra-heading">{heading}</h2>

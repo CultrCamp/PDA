@@ -6,6 +6,7 @@ import argparse
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.lifespan import Lifespan, lifespan
@@ -33,10 +34,28 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument(
+        "--account-id",
+        action="append",
+        dest="account_ids",
+        default=[],
+        help="Restrict the server to this mail account id (repeatable).",
+    )
     return parser
 
 
-def _server_lifespan(install: InstallConfig) -> Lifespan:
+def _parse_account_ids(values: list[str]) -> frozenset[UUID] | None:
+    if not values:
+        return None
+    try:
+        return frozenset(UUID(value) for value in values)
+    except ValueError:
+        raise ValueError("mail_mcp_invalid_account_id") from None
+
+
+def _server_lifespan(
+    install: InstallConfig, allowed_account_ids: frozenset[UUID] | None = None
+) -> Lifespan:
     config = install.server
 
     @lifespan
@@ -68,6 +87,7 @@ def _server_lifespan(install: InstallConfig) -> Lifespan:
                     owner_id=owner_id,
                     accounts=MailAccountService(store),
                     mail=MailService(store),
+                    allowed_account_ids=allowed_account_ids,
                 )
             }
         finally:
@@ -82,11 +102,16 @@ def main(argv: list[str] | None = None) -> int:
         print("mail_mcp_invalid_port", file=sys.stderr)
         return 2
     try:
+        allowed_account_ids = _parse_account_ids(args.account_ids)
+    except ValueError:
+        print("mail_mcp_invalid_account_id", file=sys.stderr)
+        return 2
+    try:
         install = load_install_config(resolve_config_path(args.config))
     except InstallConfigError as exc:
         print(f"mail_mcp_config_error code={exc.code}", file=sys.stderr)
         return 2
-    server = build_mail_server(_server_lifespan(install))
+    server = build_mail_server(_server_lifespan(install, allowed_account_ids))
     try:
         if args.transport == "stdio":
             server.run(transport="stdio", show_banner=False)

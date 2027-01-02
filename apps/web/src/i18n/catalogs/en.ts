@@ -10,6 +10,10 @@ import { appearanceCatalogs } from "./domains/appearance.ts";
 import { integrationsCatalogs } from "./domains/integrations.ts";
 import { tasksAutomationCatalogs } from "./domains/tasksAutomation.ts";
 import { operationsDiagnosticsCatalogs } from "./domains/operationsDiagnostics.ts";
+import { statusCatalogs } from "./domains/status.ts";
+import { mailCatalogs } from "./domains/mail.ts";
+import { licensesCatalogs } from "./domains/licenses.ts";
+import { markdownCatalogs } from "./domains/markdown.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const en: Record<MessageKey, string> = {
@@ -159,4 +163,8 @@ export const en: Record<MessageKey, string> = {
   ...integrationsCatalogs.en,
   ...tasksAutomationCatalogs.en,
   ...operationsDiagnosticsCatalogs.en,
+  ...statusCatalogs.en,
+  ...mailCatalogs.en,
+  ...licensesCatalogs.en,
+  ...markdownCatalogs.en,
 };
