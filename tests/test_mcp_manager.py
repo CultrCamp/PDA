@@ -788,7 +788,6 @@ def test_oauth2_auto_switches_to_authorization_code_and_registers_at_start() -> 
         state = query["state"][0]
         with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
             await manager.complete_oauth(
-                owner,
                 state,
                 "code-1",
                 issuer_claim="https://attacker.example.test",
@@ -801,7 +800,6 @@ def test_oauth2_auto_switches_to_authorization_code_and_registers_at_start() -> 
         authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
         query = parse_qs(urlsplit(authorization_url).query)
         completed = await manager.complete_oauth(
-            owner,
             query["state"][0],
             "code-1",
             issuer_claim="https://auth.example.test",
@@ -915,7 +913,6 @@ def test_oauth2_cimd_uses_client_metadata_url_before_dynamic_registration() -> N
         assert stored.has_secret is False
 
         await manager.complete_oauth(
-            owner,
             query["state"][0],
             "code-cimd",
             issuer_claim="https://auth.example.test",
@@ -1091,18 +1088,18 @@ def test_manual_authorization_code_start_verifies_discovered_issuer() -> None:
         }
         with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
             await manager.complete_oauth(
-                owner, state, "code-1", issuer_claim="https://attacker.example.test"
+                state, "code-1", issuer_claim="https://attacker.example.test"
             )
 
         authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
         state = parse_qs(urlsplit(authorization_url).query)["state"][0]
         with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
-            await manager.complete_oauth(owner, state, "code-1")
+            await manager.complete_oauth(state, "code-1")
 
         authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
         state = parse_qs(urlsplit(authorization_url).query)["state"][0]
         completed = await manager.complete_oauth(
-            owner, state, "code-1", issuer_claim="https://auth.example.test"
+            state, "code-1", issuer_claim="https://auth.example.test"
         )
         assert completed.has_secret is True
 
@@ -1180,9 +1177,9 @@ def test_oauth2_authorization_code_flow_starts_completes_and_refreshes() -> None
         assert verifier_challenge
 
         with pytest.raises(IntegrationTransportDenied, match="oauth_state_invalid"):
-            await manager.complete_oauth(owner, "unknown-state", "code-1")
+            await manager.complete_oauth("unknown-state", "code-1")
 
-        completed = await manager.complete_oauth(owner, state, "code-1")
+        completed = await manager.complete_oauth(state, "code-1")
         assert completed.has_secret is True
         first_request = token_requests[0]
         assert first_request["grant_type"] == ["authorization_code"]
@@ -1254,7 +1251,7 @@ def test_oauth_token_exchange_and_refresh_reject_metadata_resolution() -> None:
         authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
         state = parse_qs(urlsplit(authorization_url).query)["state"][0]
         with pytest.raises(IntegrationTransportDenied, match="oauth_exchange_failed"):
-            await manager.complete_oauth(owner, state, "code-1")
+            await manager.complete_oauth(state, "code-1")
         assert token_requests == []
 
         blob = {
@@ -1319,7 +1316,7 @@ def test_oauth_token_exchange_and_refresh_allow_private_resolution() -> None:
         redirect_uri = "https://app.example.test/api/v1/integrations/oauth/callback"
         authorization_url = await manager.start_oauth(owner, created.id, redirect_uri)
         state = parse_qs(urlsplit(authorization_url).query)["state"][0]
-        completed = await manager.complete_oauth(owner, state, "code-1")
+        completed = await manager.complete_oauth(state, "code-1")
         assert completed.has_secret is True
         assert str(token_requests[0].url) == "https://auth.example.test/token"
         blob = json.loads(await store.get_secret(owner, created.id) or "{}")

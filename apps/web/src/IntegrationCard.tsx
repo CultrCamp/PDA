@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { IntegrationEditForm } from "./IntegrationEditForm";
+import { isMailMCPIntegration } from "./mailMcp";
 import {
   KIND_LABELS,
   authSummary,
@@ -34,6 +35,7 @@ type IntegrationCardProps = {
   onUpdate: (id: string, patch: IntegrationUpdatePatch) => Promise<IntegrationItem>;
   onDelete: (item: IntegrationItem) => Promise<void>;
   onRefreshManifest: (item: IntegrationItem) => Promise<void>;
+  onEditMailMCP?: (integration: IntegrationItem) => void;
 };
 
 type ResourcePanelProps = {
@@ -163,8 +165,10 @@ export function IntegrationCard({
   onUpdate,
   onDelete,
   onRefreshManifest,
+  onEditMailMCP,
 }: IntegrationCardProps) {
   const bundled = item.source === "bundled";
+  const mailMCP = isMailMCPIntegration(item);
   const [editing, setEditing] = useState(false);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [oauthError, setOAuthError] = useState("");
@@ -278,6 +282,7 @@ export function IntegrationCard({
         </div>
         <div className="provider-badges">
           <span className="badge">{bundled ? "번들" : "사용자"}</span>
+          {mailMCP && <span className="badge">메일 MCP</span>}
           <span className="badge">{KIND_LABELS[item.kind]}</span>
           <span className="badge">{item.enabled ? "활성" : "비활성"}</span>
           {item.enabled && widgets !== null && !widgetsResource.error && (
@@ -299,8 +304,8 @@ export function IntegrationCard({
           )}
         </div>
       </div>
-      <p className="provider-meta">전송: {transportSummary(item)}</p>
-      {item.kind === "mcp_stdio" && (
+      <p className="provider-meta">전송: {mailMCP ? "메일 MCP" : transportSummary(item)}</p>
+      {item.kind === "mcp_stdio" && !mailMCP && (
         <>
           {item.args.length > 0 && <p className="provider-meta">인수: {item.args.join(" ")}</p>}
           <p className="provider-meta">작업 디렉터리: {item.cwd ?? "서버 기본"}</p>
@@ -357,10 +362,16 @@ export function IntegrationCard({
           <Button
             type="button"
             size="sm"
-            disabled={busy}
-            onClick={() => setEditing((current) => !current)}
+            disabled={busy || (mailMCP && !onEditMailMCP)}
+            onClick={() => {
+              if (mailMCP) {
+                onEditMailMCP?.(item);
+                return;
+              }
+              setEditing((current) => !current);
+            }}
           >
-            {editing ? "편집 닫기" : "편집"}
+            {editing && !mailMCP ? "편집 닫기" : "편집"}
           </Button>
         )}
         {!bundled && (
@@ -464,7 +475,7 @@ export function IntegrationCard({
         </ResourcePanel>
       )}
 
-      {editing && (
+      {editing && !mailMCP && (
         <IntegrationEditForm
           item={item}
           busy={busy}

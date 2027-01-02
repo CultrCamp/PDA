@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
+  completeRealSetup,
   prepareOwnerAndProvider,
   startRealServerHarness,
   stopRealServerHarness,
@@ -182,5 +183,49 @@ test("settings cards align fields and preserve appearance modal, timezone overla
     if (child !== undefined && meta !== undefined) {
       stopRealServerHarness(child, meta.workdir);
     }
+  }
+});
+
+test("provider model labels stack only below 768px", async ({ page }) => {
+  const { child, meta } = await startRealServerHarness();
+  try {
+    const capabilities = ["llm", "stt", "tts", "embedding", "vision"];
+    const providerId = await prepareOwnerAndProvider(page, meta, { capabilities });
+    await completeRealSetup(page, providerId);
+    await page.goto(`${meta.origin}/settings/providers`);
+    const list = page.locator(".provider-list");
+    const rows = list.locator(".provider-models .provider-form-row");
+    await expect(rows).toHaveCount(capabilities.length);
+
+    for (const [width, height] of [[390, 844], [767, 844], [768, 1024], [1024, 768], [1280, 900]] as const) {
+      await test.step(`${width}px`, async () => {
+        await page.setViewportSize({ width, height });
+        await expectNoHorizontalOverflow(page);
+        const columns = await list.evaluate((el) => getComputedStyle(el).gridTemplateColumns);
+        expect(columns.split(" ")).toHaveLength(1);
+        if (width < 768) {
+          expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        }
+        for (const cap of capabilities) {
+          const control = page.locator(`[id="model-${providerId}-${cap}"]`);
+          const row = rows.filter({ has: control });
+          await expect(control).toBeVisible();
+          const label = await row.locator("label").boundingBox();
+          const field = await control.boundingBox();
+          if (!label || !field) throw new Error(`Missing ${cap} label or control`);
+          if (width < 768) {
+            expect(label.y + label.height).toBeLessThanOrEqual(field.y);
+            expect(Math.abs(label.width - (await row.evaluate((el) => el.clientWidth)))).toBeLessThan(2);
+          } else {
+            expect(label.x + label.width).toBeLessThanOrEqual(field.x);
+            expect(field.width).toBeGreaterThanOrEqual(160);
+            if (width >= 1024) await expectRowAligned(row, control);
+          }
+        }
+        if (width === 390) await screenshot(page, "providers-mobile.png");
+      });
+    }
+  } finally {
+    stopRealServerHarness(child, meta.workdir);
   }
 });

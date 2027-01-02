@@ -38,9 +38,15 @@ VISION_MODEL = "synthetic-vision"
 PROVIDER_KEY = "synthetic-provider-key-not-a-real-secret"
 
 
-def _free_port() -> int:
+def _server_port() -> int:
+    from pda_api.server import _listen_address
+
+    # Probe the actual loopback listener before starting the isolated server.
+    host, port = _listen_address("https://localhost")
+    if host != HOST:
+        raise RuntimeError("The capture server must bind to loopback")
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((HOST, 0))
+        sock.bind((host, port))
         return int(sock.getsockname()[1])
 
 
@@ -457,7 +463,7 @@ def main() -> int:
         pglite, postgres_port = _start_pglite()
         redis_server, redis_port = _start_fakeredis()
         control_server, control_port = _start_control_server(postgres_port)
-        port = _free_port()
+        port = _server_port()
         origin = f"https://localhost:{port}"
         config_path = _write_config(
             workdir,
@@ -481,6 +487,8 @@ def main() -> int:
                 "pda_api.server",
                 "--config",
                 str(config_path),
+                "--port",
+                str(port),
             ],
             cwd=str(ROOT),
             stdout=subprocess.PIPE,

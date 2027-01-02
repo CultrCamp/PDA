@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -10,8 +11,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from pda_api.mail_mcp import is_mail_mcp_integration
 from pda_logging.redaction import classify_exception
 from pda_mcp.bundled.seeding import ensure_bundled_integrations
 from pda_mcp.manager import MCPManager
@@ -91,7 +93,22 @@ _STATUS = {
     "request_timed_out_cf": (524, "요청 대기 시간이 초과되었습니다. 백그라운드에서 계속 처리 중일 수 있습니다."),
     "request_timed_out_server": (504, "서버에서 요청 대기 시간이 초과되었습니다."),
     "request_timed_out": (408, "브라우저에서 요청 대기 시간이 초과되었습니다."),
+    "mail_mcp_managed_fields_immutable": (
+        422,
+        "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
+    ),
 }
+
+_MAIL_MCP_IMMUTABLE_EXTRA_FIELDS = frozenset(
+    {
+        "widget_enabled",
+        "kind",
+        "auth_kind",
+        "auth_scheme",
+        "oauth2_authorize_url",
+        "oauth2_scopes",
+    }
+)
 
 
 class IntegrationList(BaseModel):
@@ -271,6 +288,9 @@ def install_integrations(
             application_type=application_type,
         )
 
+    # The browser arrives here from the external IdP without the SameSite=strict
+    # owner session, so this route is public and the single-use pending state
+    # binds the callback to its owner, PKCE verifier and issuer.
     @app.get("/api/v1/integrations/oauth/callback")
     async def oauth_callback(
         request: Request,
@@ -278,14 +298,16 @@ def install_integrations(
         state: str | None = None,
         error: str | None = None,
         iss: str | None = None,
-        owner_id: UUID = Owner,
     ) -> RedirectResponse:
         target = "/settings/integrations"
         if error or not code or not state:
             return RedirectResponse(url=f"{target}?oauth=error", status_code=303)
         try:
-            await _manager(request).complete_oauth(
-                owner_id, state, code, issuer_claim=iss
+            await _manager(request).complete_oauth(state, code, issuer_claim=iss)
+        except IntegrationMissing:
+            return RedirectResponse(
+                url=f"{target}?oauth=error&reason=integration_missing",
+                status_code=303,
             )
         except (IntegrationTransportDenied, MCPServerUnavailable) as exc:
             reason = quote(getattr(exc, "code", "oauth_exchange_failed"))
@@ -323,10 +345,28 @@ def install_integrations(
     async def update_integration(
         request: Request,
         integration_id: UUID,
-        body: IntegrationUpdate,
         owner_id: UUID = Owner,
     ) -> Integration:
-        return await _manager(request).update(owner_id, integration_id, body)
+        manager = _manager(request)
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError, UnicodeDecodeError:
+            raise HTTPException(status_code=422) from None
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422)
+        if any(key in payload for key in _MAIL_MCP_IMMUTABLE_EXTRA_FIELDS):
+            current = await manager.get(owner_id, integration_id)
+            if is_mail_mcp_integration(current):
+                status, message = _STATUS["mail_mcp_managed_fields_immutable"]
+                return _error(
+                    request, status, "mail_mcp_managed_fields_immutable", message
+                )
+            raise HTTPException(status_code=422)
+        try:
+            body = IntegrationUpdate.model_validate(payload)
+        except ValidationError:
+            raise HTTPException(status_code=422) from None
+        return await manager.update(owner_id, integration_id, body)
 
     @app.delete("/api/v1/integrations/{integration_id}")
     async def delete_integration(
@@ -339,7 +379,9 @@ def install_integrations(
     async def start_oauth(
         request: Request, integration_id: UUID, owner_id: UUID = Owner
     ) -> OAuthAuthorization:
-        origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+        origin = getattr(request.app.state, "origin", None)
+        if not isinstance(origin, str) or not origin:
+            origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
         redirect_uri = f"{origin.rstrip('/')}/api/v1/integrations/oauth/callback"
         url = await _manager(request).start_oauth(
             owner_id, integration_id, redirect_uri

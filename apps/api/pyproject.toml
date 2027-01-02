@@ -10,6 +10,7 @@ dependencies = [
     "pda-attachments",
     "pda-decision-providers",
     "pda-emotion",
+    "pda-file-storage",
     "pda-mail",
     "pda-mcp",
     "pda-memory",
@@ -19,6 +20,7 @@ dependencies = [
     "pda-scheduler",
     "pda-security",
     "pda-speech",
+    "pda-watchdog",
     "pda-worker",
     "fido2>=2.3,<3",
     "websockets>=14,<17",
@@ -29,6 +31,7 @@ pda-agent-runtime = { workspace = true }
 pda-attachments = { workspace = true }
 pda-decision-providers = { workspace = true }
 pda-emotion = { workspace = true }
+pda-file-storage = { workspace = true }
 pda-mail = { workspace = true }
 pda-mcp = { workspace = true }
 pda-memory = { workspace = true }
@@ -38,6 +41,7 @@ pda-providers = { workspace = true }
 pda-scheduler = { workspace = true }
 pda-security = { workspace = true }
 pda-speech = { workspace = true }
+pda-watchdog = { workspace = true }
 pda-worker = { workspace = true }
 
 [build-system]

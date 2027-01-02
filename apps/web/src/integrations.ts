@@ -245,6 +245,13 @@ export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
   params_schema_invalid: "위젯 파라미터 스키마가 올바르지 않습니다.",
   params_schema_too_large: "위젯 파라미터 스키마가 허용 크기를 초과했습니다.",
   integration_storage_unavailable: "MCP 통합 저장소에 연결할 수 없습니다.",
+  mail_mcp_executable_unavailable:
+    "메일 MCP 실행 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
+  mail_mcp_config_unavailable:
+    "메일 MCP 설정 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
+  mail_mcp_managed_fields_immutable:
+    "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
+  not_mail_mcp_integration: "메일 MCP 통합만 수정할 수 있습니다.",
   invalid_request: "입력값을 확인해 주세요.",
 };
 

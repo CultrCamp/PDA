@@ -805,13 +805,40 @@ attachment_blob = Table(
     metadata,
     Column("ref", _uuid(), primary_key=True),
     Column("owner_id", _uuid(), ForeignKey("owner.id"), nullable=False),
-    Column("content_cipher", _BYTEA, nullable=False),
+    Column("content_cipher", _BYTEA, nullable=True),
     Column("key_version", Integer, nullable=False),
+    Column("storage_adapter", Text, nullable=True),
+    Column("storage_key", Text, nullable=True),
+    Column("storage_fingerprint", Text, nullable=True),
+    Column(
+        "storage_state",
+        Text,
+        nullable=False,
+        server_default=text("'stored'"),
+    ),
     Column(
         "created_at",
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    ),
+    CheckConstraint(
+        "(storage_adapter IS NULL) = (storage_key IS NULL) "
+        "AND (storage_adapter IS NULL) = (storage_fingerprint IS NULL)",
+        name="attachment_blob_storage_pair",
+    ),
+    CheckConstraint(
+        "content_cipher IS NOT NULL OR storage_adapter IS NOT NULL",
+        name="attachment_blob_storage_source",
+    ),
+    CheckConstraint(
+        "storage_state IN ('pending', 'stored', 'pending_delete')",
+        name="attachment_blob_storage_state_check",
+    ),
+    CheckConstraint(
+        "storage_state = 'stored' OR "
+        "(storage_adapter IS NOT NULL AND storage_key IS NOT NULL)",
+        name="attachment_blob_storage_required",
     ),
 )
 

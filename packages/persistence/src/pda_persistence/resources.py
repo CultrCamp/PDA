@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
+from pda_file_storage import FileStorageProvider
 from pda_persistence.alembic_runner import MigrationError, require_head
 from pda_persistence.db import create_engine, create_sessionmaker
 from pda_persistence.postgres import PostgresChat
@@ -20,6 +21,7 @@ class Wakeup:
     def __init__(self, redis: Redis, owner_id: UUID, *, key_prefix: str = "") -> None:
         self._redis = redis
         self._key = f"{key_prefix}pda:chat:{owner_id}:wakeup"
+        self._warned_unavailable = False
 
     async def reachable(self) -> bool:
         try:
@@ -35,18 +37,26 @@ class Wakeup:
                 pipe.expire(self._key, 15)
                 await pipe.execute()
         except RedisError, OSError:
-            logging.getLogger(__name__).warning("chat_wakeup_unavailable")
+            if not self._warned_unavailable:
+                self._warned_unavailable = True
+                logging.getLogger(__name__).warning("chat_wakeup_unavailable")
+        else:
+            self._warned_unavailable = False
 
-    async def wait(self) -> None:
+    async def wait(self, timeout: float = 1.0) -> None:
         try:
-            await self._redis.blpop(self._key, timeout=1)
-        except RedisError, OSError:
-            await asyncio.sleep(1)
+            await asyncio.wait_for(
+                self._redis.blpop(self._key, timeout=timeout),
+                timeout=max(timeout * 1.5, timeout + 0.5),
+            )
+        except RedisError, OSError, TimeoutError:
+            await asyncio.sleep(timeout)
 
 
 @asynccontextmanager
 async def open_chat(
     settings: ChatSettings,
+    file_storage: FileStorageProvider | None = None,
 ) -> AsyncGenerator[tuple[PostgresChat, Wakeup]]:
     cipher = ChatCipher.read(settings.chat_keys_ref, settings.active_key_version)
     dsn = settings.postgres_ref.read_text().strip()
@@ -65,7 +75,9 @@ async def open_chat(
             raise RuntimeError("Unsupported primary chat schema") from None
         async with redis:
             yield (
-                PostgresChat(create_sessionmaker(engine), cipher),
+                PostgresChat(
+                    create_sessionmaker(engine), cipher, file_storage=file_storage
+                ),
                 Wakeup(redis, settings.owner_id),
             )
     finally:

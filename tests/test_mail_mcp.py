@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from email.message import EmailMessage
 from uuid import UUID, uuid4
 
@@ -20,6 +21,7 @@ from pda_mail.model import (
 from pda_mail.service import MailAccountService
 from pda_mail.transport import ImapEndpoint, SmtpEndpoint
 from pda_mail_mcp import MailMCPDependencies, create_mail_server
+from pda_mail_mcp.__main__ import _parse_account_ids, _parser, main
 from pda_persistence.mail_memory import InMemoryMailStore
 
 IMAP_SECRET = "imap-plaintext-secret"
@@ -830,5 +832,150 @@ def test_mail_mark_read_caps_result_size_by_shrinking_folder() -> None:
         assert folder.startswith(data["folder"])
         assert data["marked_read"] is True
         assert reader.mark_read_calls == [(folder, 7)]
+
+    asyncio.run(exercise())
+
+
+def test_cli_parser_parses_repeatable_account_ids() -> None:
+    parser = _parser()
+    assert _parse_account_ids(parser.parse_args([]).account_ids) is None
+    first, second = uuid4(), uuid4()
+    single = parser.parse_args(["--account-id", str(first)])
+    assert _parse_account_ids(single.account_ids) == frozenset({first})
+    repeated = parser.parse_args(
+        [
+            "--account-id",
+            str(first),
+            "--account-id",
+            str(second),
+            "--account-id",
+            str(first),
+        ]
+    )
+    assert _parse_account_ids(repeated.account_ids) == frozenset({first, second})
+
+
+def test_cli_rejects_invalid_account_id_without_echoing_input(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    value = "not-a-uuid-secret-value"
+    code = main(["--account-id", value])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.strip() == "mail_mcp_invalid_account_id"
+    assert value not in err
+
+
+def test_mail_list_accounts_filters_when_allowed_account_ids_set() -> None:
+    async def exercise() -> None:
+        deps, account_id, _reader = await _dependencies()
+        other = await deps.accounts.create_account(
+            deps.owner_id,
+            MailAccountCreate.model_validate(
+                {
+                    "label": "personal",
+                    "mode": "imap",
+                    "enabled": True,
+                    "access": {"read": True, "write": False},
+                    "imap": {
+                        "host": "imap.example.test",
+                        "port": 993,
+                        "username": "reader@example.test",
+                        "password": IMAP_SECRET,
+                    },
+                }
+            ),
+        )
+        async with Client(create_mail_server(deps)) as client:
+            unscoped = await client.call_tool("mail_list_accounts", {})
+        assert {item["id"] for item in unscoped.structured_content["accounts"]} == {
+            str(account_id),
+            str(other.id),
+        }
+        scoped = replace(deps, allowed_account_ids=frozenset({other.id}))
+        async with Client(create_mail_server(scoped)) as client:
+            filtered = await client.call_tool("mail_list_accounts", {})
+        assert filtered.structured_content == {
+            "accounts": [
+                {
+                    "id": str(other.id),
+                    "label": "personal",
+                    "mode": "imap",
+                    "enabled": True,
+                    "access": {"read": True, "write": False},
+                }
+            ]
+        }
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "tool_name", ["mail_search", "mail_get", "mail_mark_read", "mail_send"]
+)
+def test_tools_deny_accounts_outside_allowed_scope(tool_name: str) -> None:
+    async def exercise() -> None:
+        sender = FakeSender()
+        deps, account_id, reader = await _dependencies(
+            allowlist=["ops@example.test"], sender=sender
+        )
+        scoped = replace(deps, allowed_account_ids=frozenset({uuid4()}))
+        server = create_mail_server(scoped)
+        arguments: dict[str, object] = {"account_id": str(account_id)}
+        if tool_name == "mail_search":
+            arguments["query"] = "hello"
+        elif tool_name == "mail_send":
+            arguments.update(to=["ops@example.test"], subject="Hello", body="Body")
+        else:
+            arguments["uid"] = 1
+        async with Client(server) as client:
+            with pytest.raises(ToolError, match="^mail_account_access_denied$"):
+                await client.call_tool(tool_name, arguments)
+        assert reader.search_calls == []
+        assert reader.fetch_calls == []
+        assert reader.mark_read_calls == []
+        assert sender.sent == []
+
+    asyncio.run(exercise())
+
+
+def test_scoped_account_is_allowed_as_normal() -> None:
+    async def exercise() -> None:
+        sender = FakeSender()
+        deps, account_id, _reader = await _dependencies(
+            messages={7: _raw_message()},
+            allowlist=["ops@example.test"],
+            sender=sender,
+        )
+        scoped = replace(deps, allowed_account_ids=frozenset({account_id}))
+        server = create_mail_server(scoped)
+        async with Client(server) as client:
+            accounts = await client.call_tool("mail_list_accounts", {})
+            search = await client.call_tool(
+                "mail_search", {"account_id": str(account_id)}
+            )
+            get = await client.call_tool(
+                "mail_get", {"account_id": str(account_id), "uid": 7}
+            )
+            mark = await client.call_tool(
+                "mail_mark_read", {"account_id": str(account_id), "uid": 7}
+            )
+            send = await client.call_tool(
+                "mail_send",
+                {
+                    "account_id": str(account_id),
+                    "to": ["ops@example.test"],
+                    "subject": "Hello",
+                    "body": "Body",
+                },
+            )
+        assert [item["id"] for item in accounts.structured_content["accounts"]] == [
+            str(account_id)
+        ]
+        assert search.structured_content["account_id"] == str(account_id)
+        assert get.structured_content["message"]["uid"] == 7
+        assert mark.structured_content["marked_read"] is True
+        assert send.structured_content["account_id"] == str(account_id)
+        assert len(sender.sent) == 1
 
     asyncio.run(exercise())

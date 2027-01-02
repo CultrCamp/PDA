@@ -208,3 +208,20 @@ Phase는 GitHub 마일스톤 기준으로 구분한다. 마일스톤이 지정�
 - 검증 결과: PR #587 관련 Python 테스트 248 passed·212 passed(2 skipped, PGlite 환경 오류 3)·60 passed(PGlite 환경 오류 4), ruff·ty 통과. PR #588 329 passed·398 passed·213 passed, ruff·ty 통과. PGlite 기반 테스트는 이 환경에 Node/npm ci가 없어 실행하지 못했다.
 - 미검증: 실제 Bifrost 연동에서 `podman_ps` 등 22개 도구 결과가 전체 필드로 모델에 도착하는지 서버 재시작·Refresh 후 수동 확인 필요.
 - Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
+
+## 2027-01-02 WidgetRail 위젯 수동 닫기 (ADR-051)
+
+- 범위: 2027-01-02 사용자 지시(`@to-spec`) — "위젯 하나씩/전부 수동으로 닫는 기능 추가해 줘". 상세 스펙은 [WidgetRail 위젯 수동 닫기 스펙](specs/widget-rail-manual-close-spec.md), 결정은 [ADR-051](adrs/ADR-051.md), 사용자 스토리는 [US-32](user_story/US-32.md)을 따른다.
+- 변경: WidgetRail과 대화 이력 위젯 영역에 개별 `닫기`와 보이는 위젯이 2개 이상일 때 `모두 닫기` 컨트롤을 추가했다. 닫힘 상태는 현재 위젯 세트(턴)에만 적용하고 텍스트만 있는 후속 턴에서는 유지하며, 새 위젯 세트·새로고침·대화 전환·다른 기기에서는 초기화한다. 위젯 읽기 전용·저장·재생·placement 계약과 서버 API·DB·실시간 이벤트는 변경하지 않았다. FR-13.57·FR-06 참조, IA §2·§6, ADR-051, US-32, 스펙을 갱신했다.
+- 검증 결과: `npm --prefix apps/web run typecheck` 통과, `npm --prefix apps/web run lint` 통과(기존 경고 3건만 존재), `npm --prefix apps/web test` 584 passed(develop 병합 후), `npm --prefix apps/web run build` 통과, `npm --prefix apps/web run test:e2e -- e2e/chat.spec.ts -g "widget"` 5 passed. E2E는 현재 서버 고정 포트 9444와 하네스 origin 랜덤 포트 불일치 때문에 하네스 origin 포트를 임시로 9444에 맞춰 실행한 뒤 원복했다.
+- 미검증: 전체 E2E 스위트, `responsive-layout` 전용 E2E, 실제 모바일·다른 기기 수동 검증. `tests/capture_e2e_server.py`는 서버 고정 포트와 origin 포트 불일치가 남아 있어 기본 상태에서 실제 서버 E2E 실행이 불가하다(기존 문제).
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.
+
+## 2027-01-02 MCP OAuth2 콜백 리디렉트 처리 (ADR-030 추가 승인)
+
+- 범위: 2027-01-02 사용자 지시(`@to-spec`) — "MCP Oauth 인증 redirect 어떻게 잡아야해"로 확인한 MCP OAuth2 Authorization Code 콜백의 인증 경계 문제를 "코드 수정하고 @to-spec 문서 수정해" 지시로 수정했다. 상세 스펙은 [MCP OAuth2 콜백 리디렉트 처리 스펙](specs/mcp-oauth-callback-redirect-spec.md), 결정은 [ADR-030](adrs/ADR-030.md) 추가 승인 섹션, 사용자 스토리는 [US-22](user_story/US-22.md)(US-22.27~31)를 따른다.
+- 변경(구현): `GET /api/v1/integrations/oauth/callback`을 owner 세션·CSRF·device proof 의존성 없는 공개 라우트로 바꾸고, MCP 관리자 `complete_oauth`가 호출자 owner ID 대신 단일 사용 pending state의 `owner_id`·`integration_id`로 소유자와 통합을 정하도록 했다. pending 통합이 삭제됐으면 `integration_missing` 오류로 리디렉트한다. 인증 시작의 `redirect_uri`는 요청 헤더 대신 설정 origin으로 만든다. PKCE S256·RFC 8707 `resource`·`iss` 검증·HTTPS/SSRF 검증·고정 same-origin 리디렉트는 유지한다.
+- 변경(문서만): FR-11 OAuth2 MUST에 콜백 공개 경로·state 바인딩·redirect URI 고정 문장 추가, ADR-030 추가 승인 섹션, SECURITY §4, US-22 스토리 5개와 목록, mcp-oauth-auto-discovery-spec 후속 표기, SRS 버전 1.21, 이 ROADMAP 기록.
+- 검증 결과: `uv run --locked pytest -q tests/test_mcp_api.py tests/test_mcp_manager.py` 77 passed, MCP 관련 9개 테스트 파일 257 passed, `uv run --locked ruff check apps/api apps/worker packages tests deploy` 통과. 변경 파일 `ty check`의 12건 진단은 모두 기존 줄에서 발생했다. `ruff format --check`는 기존 기준선에서 여러 파일이 걸리며 이번 변경 구간은 지적되지 않았다.
+- 미검증: 실제 외부 IdP·MCP 서버 대상 브라우저 인증 흐름, 브라우저 E2E, 멀티 워커 환경의 pending state 공유(범위 밖).
+- Exit criteria 상태: 어느 Phase의 exit criteria 완료도 이 변경으로 선언하지 않는다.

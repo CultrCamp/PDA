@@ -354,6 +354,8 @@ def main() -> int:
                 "pda_api.server",
                 "--config",
                 str(config_path),
+                "--port",
+                str(port),
             ],
             cwd=str(ROOT),
             stdout=subprocess.PIPE,

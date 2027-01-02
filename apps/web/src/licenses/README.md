@@ -17,6 +17,7 @@
 - `texts/schemes/*.txt` — 내장 컬러 스킴의 MIT 라이선스 전문
 - `texts/models/*.txt` — 번들 캐릭터 `LICENSE.md` 원문 바이트 복사본
 - `texts/server/*.txt` — 서버 런타임 패키지의 원문 라이선스 전문(생성 파일)
+- `texts/web/*.txt` — 웹 런타임 패키지의 원문 라이선스 전문(바이트 동일 사본은 첫 패키지 id로 공유)
 - `texts.ts` — 텍스트 자산을 `?raw`로 묶어 내보내는 모듈
 - `serverTexts.ts` — 서버 런타임 텍스트 자산을 `?raw`로 묶어 내보내는 모듈(생성 파일)
 - `../../scripts/extract-server-licenses.py` — 서버 런타임 고지 생성 스크립트
@@ -32,7 +33,7 @@ uv run --locked python apps/web/scripts/extract-server-licenses.py
 ```
 
 - 고정 대상 환경은 Linux/CPython 3.15(`sys_platform=linux`, `platform_system=Linux`, `os_name=posix`, `implementation_name=cpython`, `platform_python_implementation=CPython`, `python_version=3.15`, `python_full_version=3.15.0`)이다.
-- `uv.lock`의 `[manifest].members` 워크스페이스 구성원 20개에서 시작해 `dependencies`와 요청된 `optional-dependencies` extra를 너비 우선 탐색한다. `dev-dependencies`는 절대 따라가지 않으며, 알 수 없는 마커 변수·문법은 오류로 처리한다.
+- `uv.lock`의 `[manifest].members` 워크스페이스 구성원 22개에서 시작해 `dependencies`와 요청된 `optional-dependencies` extra를 너비 우선 탐색한다. `dev-dependencies`는 절대 따라가지 않으며, 알 수 없는 마커 변수·문법은 오류로 처리한다.
 - 탐색으로 도달한 `source.registry` 제3자 패키지를 이름순으로 모두 항목화한다. 현재 기준 79개 항목이 생성되며 `httpx2`를 포함한다.
 - 라이선스 식별자는 `METADATA`의 `License-Expression`, SPDX 형식의 `License` 헤더, 검증된 명시적 보정(`aiosqlite`, `exceptiongroup`, `fido2`, `jinja2`, `markdown-it-py`, `mdurl`, `pyperclip`) 순서로 결정한다.
 - 저작권 고지는 선택한 라이선스 파일에서 `Copyright`로 시작하는 줄을 수집해 플레이스홀더(`[yyyy]`, `CURRENT_YEAR`, `YOUR_NAME`, `name of copyright owner`)를 제외하고, 이메일이 아닌 `<...>` 구간을 제거한 뒤 대소문자 구분 없이 중복 제거한다. 고지가 없으면 `Author`, `Author-email`, `Maintainer`, `Maintainer-email` 중 첫 값으로 대체한다.
@@ -60,6 +61,12 @@ uv run --locked python apps/web/scripts/extract-server-licenses.py
 6. 배포 산출물에서 제외되는 항목은 `manifest.ts`의 `excluded`에 사유와 함께 기록한다. 개발 전용 의존성은 `package.json`의 직접 `devDependencies`와 일치해야 한다.
 7. 내용이 바뀌면 `manifest.ts`의 `updatedAt`을 갱신 기준일(UTC `YYYY-MM-DD`)로 수정한다.
 8. `apps/web`에서 `npm run lint && npm run typecheck && npm test`를 실행하고, 루트에서 `uv run --locked pytest tests/test_server_runtime_licenses.py`를 실행한다. 커버리지 테스트는 새 의존성·텍스트 누락 시 실패한다.
+
+### 웹 런타임 라이브러리 갱신
+
+- `entries/webRuntime.ts`는 `apps/web/package.json`의 `dependencies`에서 시작해 `package-lock.json`의 `dependencies`·`optionalDependencies`를 따라간 프로덕션 클로저 전체와 `@pda/live2d-adapter`의 런타임 클로저(`@mediapipe/tasks-vision`, `pinyin-pro`)를 항목화한다. `devDependencies`라도 프로덕션 클로저에 포함되면(예: `@types/hast`, `@types/mdast`) 제외하지 않고 런타임 항목으로 고지한다.
+- 각 패키지의 설치 버전·라이선스는 `package-lock.json`과 일치시키고, 저작권 고지는 설치된 라이선스 파일의 `Copyright` 줄에서 가져온다. `sourceUrl`은 설치된 `package.json`의 `repository`를 `https://github.com/<owner>/<repo>` 루트로 정규화한 값과 일치시킨다.
+- 라이선스 원문은 설치된 패키지의 라이선스 파일을 바이트 그대로 `texts/web/web-<패키지>.txt`에 복사하고, 바이트가 같은 원문은 첫 패키지의 id를 공유한다. `texts.ts`에 등록한다.
 
 ### 내장 컬러 스킴 갱신
 

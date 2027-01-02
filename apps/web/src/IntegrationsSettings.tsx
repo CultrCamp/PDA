@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IntegrationCard } from "./IntegrationCard";
 import { IntegrationCreateDialog } from "./IntegrationCreateDialog";
+import { MailAccountsSection } from "./MailAccountsSection";
+import { MailMCPDialog } from "./MailMCPDialog";
+import { MAIL_MCP_DISCOVERY_FAILED_MESSAGE, summarizeMailMCPs } from "./mailMcp";
+import type { MailAccountItem } from "./mailApi";
 import {
   INTEGRATION_ERROR_LABELS,
   POST_CREATE_FAILURE_CODES,
@@ -20,9 +24,19 @@ import { Button } from "./ui/primitives";
 
 type LoadFailure = { kind: IntegrationLoadState; message: string };
 
-export function IntegrationsSettings() {
-  const [list, setList] = useState<IntegrationList | null>(null);
-  const [loading, setLoading] = useState(true);
+export type IntegrationsSettingsProps = {
+  initialIntegrations?: IntegrationList | null;
+  initialMailAccounts?: MailAccountItem[] | null;
+};
+
+export function IntegrationsSettings({
+  initialIntegrations,
+  initialMailAccounts,
+}: IntegrationsSettingsProps = {}) {
+  const [list, setList] = useState<IntegrationList | null>(
+    () => initialIntegrations ?? null,
+  );
+  const [loading, setLoading] = useState(() => initialIntegrations == null);
   const [loadFailure, setLoadFailure] = useState<LoadFailure | null>(null);
   const [online, setOnline] = useState(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
@@ -31,7 +45,12 @@ export function IntegrationsSettings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
-  const loadedRef = useRef(false);
+  const [mailMCPOpen, setMailMCPOpen] = useState(false);
+  const [editingMailMCP, setEditingMailMCP] = useState<IntegrationItem | null>(null);
+  const [mailAccounts, setMailAccounts] = useState<MailAccountItem[]>(
+    () => initialMailAccounts ?? [],
+  );
+  const loadedRef = useRef(initialIntegrations != null);
 
   const refresh = useCallback(async () => {
     if (!loadedRef.current) setLoading(true);
@@ -88,6 +107,44 @@ export function IntegrationsSettings() {
     setCreateOpen(false);
     setError("");
   }, []);
+
+  const openCreateMailMCP = useCallback(() => {
+    setEditingMailMCP(null);
+    setMailMCPOpen(true);
+  }, []);
+
+  const openEditMailMCP = useCallback((integration: IntegrationItem) => {
+    setEditingMailMCP(integration);
+    setMailMCPOpen(true);
+  }, []);
+
+  const closeMailMCPDialog = useCallback(() => {
+    setMailMCPOpen(false);
+    setEditingMailMCP(null);
+  }, []);
+
+  const handleMailAccountsChange = useCallback((accounts: MailAccountItem[]) => {
+    setMailAccounts(accounts);
+  }, []);
+
+  const handleMailMCPSaved = useCallback(
+    async (saved: IntegrationItem) => {
+      setError("");
+      setNotice(`${saved.label} MCP 설정을 저장했습니다.`);
+      setMailMCPOpen(false);
+      setEditingMailMCP(null);
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const handleMailMCPDiscoveryFailure = useCallback(async () => {
+    setError("");
+    setNotice(MAIL_MCP_DISCOVERY_FAILED_MESSAGE);
+    setMailMCPOpen(false);
+    setEditingMailMCP(null);
+    await refresh();
+  }, [refresh]);
 
   async function handleCreate(payload: IntegrationCreatePayload) {
     setBusyId("create");
@@ -231,6 +288,53 @@ export function IntegrationsSettings() {
         />
       )}
 
+      {mailMCPOpen && (
+        <MailMCPDialog
+          key={editingMailMCP?.id ?? "create"}
+          open={mailMCPOpen}
+          editing={editingMailMCP}
+          accounts={mailAccounts}
+          existingIntegrations={list?.items ?? []}
+          onClose={closeMailMCPDialog}
+          onSaved={handleMailMCPSaved}
+          onDiscoveryFailure={handleMailMCPDiscoveryFailure}
+        />
+      )}
+
+      <MailAccountsSection
+        initialState={
+          initialMailAccounts !== undefined
+            ? {
+                accounts: initialMailAccounts,
+                loading: initialMailAccounts === null,
+              }
+            : undefined
+        }
+        onAccountsChange={handleMailAccountsChange}
+      />
+
+      <section aria-label="메일 MCP" className="provider-section">
+        <div className="provider-section-header">
+          <h2>메일 MCP</h2>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            className="provider-add-button"
+            onClick={openCreateMailMCP}
+            aria-label="메일 MCP 추가"
+            title="메일 MCP 추가"
+          >
+            메일 MCP 추가
+          </Button>
+        </div>
+        {loading ? (
+          <p role="status">메일 MCP 통합을 불러오는 중입니다.</p>
+        ) : list === null ? null : (
+          <p className="provider-meta">{summarizeMailMCPs(list.items).text}</p>
+        )}
+      </section>
+
       <section aria-label="등록된 MCP 통합 목록" className="provider-section">
         <div className="provider-section-header">
           <h2>등록된 MCP 통합</h2>
@@ -266,6 +370,7 @@ export function IntegrationsSettings() {
                 onUpdate={handleUpdate}
                 onDelete={handleDelete}
                 onRefreshManifest={handleRefreshManifest}
+                onEditMailMCP={openEditMailMCP}
               />
             ))}
           </ul>

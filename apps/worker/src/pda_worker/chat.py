@@ -63,7 +63,12 @@ from pda_memory import (
     PersonalityExperienceContext,
     PersonalityExperienceRole,
 )
-from pda_persistence.chat import ChatRole, ChatUnavailable, TurnAttachment
+from pda_persistence.chat import (
+    AttachmentStorageUnavailable,
+    ChatRole,
+    ChatUnavailable,
+    TurnAttachment,
+)
 from pda_persistence.parts import (
     StoredPart,
     TextPart,
@@ -170,6 +175,8 @@ def with_attachment_context(
 def _reply_failure_code(exc: Exception) -> str:
     if isinstance(exc, ToolLoopError):
         return exc.code
+    if isinstance(exc, AttachmentStorageUnavailable):
+        return "storage_unavailable"
     if isinstance(exc, LLMGatewayBusy):
         return "provider_busy"
     if isinstance(exc, LLMProviderError):
@@ -184,6 +191,9 @@ _TOOL_LOOP_LIMIT_CODES: frozenset[str] = frozenset(
 _FAILURE_STAGES: frozenset[str] = frozenset(
     {"llm", "tool", "reply_parse", "widget", "persist"}
 )
+# Align the renewal timeout with the database statement timeout so a slow
+# but healthy database is not misreported as lease loss.
+_LEASE_RENEW_TIMEOUT_SECONDS = 5.0
 _SAFE_CHAT_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
@@ -210,14 +220,14 @@ def _chat_failure_reason(exc: Exception, *, persistence_code: str) -> str:
         return _safe_chat_reason(exc.code, default="operation_failed")
     if isinstance(exc, ValueError):
         return "reply_failed"
+    if isinstance(exc, AttachmentStorageUnavailable):
+        return "storage_unavailable"
     if isinstance(exc, ChatUnavailable):
         return "unavailable"
     return _safe_chat_reason(persistence_code, default="operation_failed")
 
 
-def _chat_failure_stage(
-    exc: Exception, lifecycle: ChatTurnLifecycle
-) -> str:
+def _chat_failure_stage(exc: Exception, lifecycle: ChatTurnLifecycle) -> str:
     hint = lifecycle.failure_stage_hint
     if hint in _FAILURE_STAGES:
         return hint
@@ -233,7 +243,7 @@ def _chat_failure_stage(
         return "widget"
     if isinstance(exc, ValueError):
         return "reply_parse"
-    if isinstance(exc, ChatUnavailable):
+    if isinstance(exc, (AttachmentStorageUnavailable, ChatUnavailable)):
         return "persist"
     return "llm"
 
@@ -261,9 +271,7 @@ def _turn_trace_scope(claim: Claim) -> AbstractContextManager[Any]:
     )
 
 
-def _spawn_task[T](
-    coro: Coroutine[Any, Any, T], *, name: str
-) -> asyncio.Task[T]:
+def _spawn_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
     """Schedule a background task with an explicit copy of the trace context."""
 
     if get_trace() is None:
@@ -336,9 +344,7 @@ class ChatWorker:
         self._principal_mode = principal_mode
         self._chat_logging = chat_logging
         if content_policy is not None and content_sink is not None:
-            raise ValueError(
-                "Specify either content_policy or content_sink, not both"
-            )
+            raise ValueError("Specify either content_policy or content_sink, not both")
         if content_policy is None:
             content_policy = ContentCapturePolicy(
                 ContentCaptureConfig(chat_logging=chat_logging),
@@ -446,22 +452,20 @@ class ChatWorker:
             await self._process(claim)
             return True
 
-    async def run(self, wakeup: Wakeup) -> None:
+    async def run(self, wakeup: Wakeup, poll_interval: float = 1.0) -> None:
         while True:
             try:
                 if await self.tick():
                     continue
             except ChatUnavailable:
                 logging.getLogger(__name__).warning("chat_worker_storage_unavailable")
-            await wakeup.wait()
+            await wakeup.wait(poll_interval)
 
     async def _process(self, claim: Claim) -> None:
         with _turn_trace_scope(claim):
             lifecycle = ChatTurnLifecycle(turn_id=str(claim.turn.id))
             lifecycle.mark_claimed()
-            lifecycle.mark_started(
-                queue_wait_ms=_persisted_queue_wait_ms(claim)
-            )
+            lifecycle.mark_started(queue_wait_ms=_persisted_queue_wait_ms(claim))
             try:
                 reply, history, parts = await self._maintained_reply(
                     claim, lifecycle=lifecycle
@@ -499,6 +503,7 @@ class ChatWorker:
                     await self._apply_memory(claim, history, reply)
                     await self._apply_personality(claim, history, reply)
             except (
+                AttachmentStorageUnavailable,
                 LLMProviderError,
                 LLMGatewayBusy,
                 ValueError,
@@ -574,9 +579,7 @@ class ChatWorker:
                 lifecycle.finish(
                     outcome="failed",
                     reason=lifecycle.failure_reason_hint
-                    or _chat_failure_reason(
-                        exc, persistence_code="operation_failed"
-                    ),
+                    or _chat_failure_reason(exc, persistence_code="operation_failed"),
                     failure_stage=_chat_failure_stage(exc, lifecycle),
                     cancelled=False,
                 )
@@ -584,7 +587,7 @@ class ChatWorker:
 
     async def _renew_lease(self, claim: Claim) -> bool:
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(_LEASE_RENEW_TIMEOUT_SECONDS):
                 return await self._store.renew_lease(claim)
         except TimeoutError as exc:
             raise ChatUnavailable from exc
@@ -673,11 +676,12 @@ class ChatWorker:
     ) -> tuple[str | None, list[tuple[ChatRole, str]], tuple[StoredPart, ...]]:
         captured: list[list[tuple[ChatRole, str]]] = []
         cancelled = False
+        lease_lost = False
 
         async def emit(deltas: tuple[ReplyDelta, ...] | list[ReplyDelta]) -> bool:
             nonlocal cancelled
             for delta in deltas:
-                if cancelled:
+                if cancelled or lease_lost:
                     return False
                 if delta.field == "chat":
                     accepted = await self._store.delta(claim, delta.text)
@@ -699,9 +703,13 @@ class ChatWorker:
             return await emit((delta,))
 
         async def check_cancelled() -> bool:
+            nonlocal lease_lost
+            if lease_lost:
+                raise ChatUnavailable
             try:
                 return await self._renew_lease(claim)
             except ChatUnavailable:
+                lease_lost = True
                 if lifecycle is not None:
                     lifecycle.set_failure_hint(
                         stage="persist", reason="cancel_confirmation_failed"
@@ -802,9 +810,7 @@ class ChatWorker:
                             for call in calls
                         ],
                     },
-                    dedup_key=(
-                        f"chat_logging.attempt:{claim.turn.id}:{attempt_index}"
-                    ),
+                    dedup_key=(f"chat_logging.attempt:{claim.turn.id}:{attempt_index}"),
                 )
 
             def on_raw_final(raw_text: str) -> None:
@@ -859,6 +865,10 @@ class ChatWorker:
                         dedup_key=f"chat_logging.failed:{claim.turn.id}",
                     )
                 raise
+            if lease_lost:
+                # The lease was lost while the stream drained; never finalize
+                # content or widgets for a turn this worker no longer owns.
+                raise ChatUnavailable
             if result is None:
                 if capture_chat and not final_captured:
                     self._capture_chat_content(
@@ -873,9 +883,7 @@ class ChatWorker:
                 return None
             if capture_chat and not final_captured:
                 completed_raw = (
-                    pending_final_raw
-                    if pending_final_raw is not None
-                    else result.raw
+                    pending_final_raw if pending_final_raw is not None else result.raw
                 )
                 completed_dedup_key = (
                     pending_final_dedup_key
@@ -911,29 +919,42 @@ class ChatWorker:
             return result.intermediate_chat + result.content.chat, parts
 
         async def renew() -> None:
+            nonlocal lease_lost
             while True:
                 await asyncio.sleep(self._lease_renew_interval_seconds)
                 # Cancellation is enforced by the delta publisher; renewal only
                 # extends the lease. Never close/cancel the upstream stream here:
                 # drain it to completion so the slot is released only when the
-                # provider confirms termination.
+                # provider confirms termination. Cancelling the consumer would
+                # poison the slot as consumer_cancelled for providers that
+                # cannot confirm remote cancellation.
                 try:
                     await self._renew_lease(claim)
                 except ChatUnavailable:
+                    lease_lost = True
                     if lifecycle is not None:
                         lifecycle.set_failure_hint(
                             stage="persist", reason="cancel_confirmation_failed"
                         )
-                    raise
+                    return
 
         work = _spawn_task(reply(), name="chat-turn-work")
         renewal = _spawn_task(renew(), name="chat-turn-lease-renewal")
         try:
-            done, _ = await asyncio.wait(
-                (work, renewal), return_when=asyncio.FIRST_COMPLETED
-            )
-            if renewal in done:
-                await renewal
+            while not work.done():
+                done, _ = await asyncio.wait(
+                    (work, renewal), return_when=asyncio.FIRST_COMPLETED
+                )
+                if renewal in done:
+                    # renew() completes only after recording lease loss. Do not
+                    # cancel the in-flight stream: let it drain to completion so
+                    # the gateway releases the slot normally on stream end.
+                    await renewal
+                    # Drain errors are superseded by the lease-loss failure.
+                    await asyncio.gather(work, return_exceptions=True)
+                    break
+            if lease_lost:
+                raise ChatUnavailable
             result = await work
             history = captured[-1] if captured else []
             if result is None:
@@ -943,8 +964,9 @@ class ChatWorker:
         finally:
             work.cancel()
             renewal.cancel()
-            # Cleanup also closes a cancelled upstream stream. Gateway alone
-            # records its termination/unknown state; this never frees its slot.
+            # Cleanup also closes a cancelled upstream stream (only when the
+            # worker itself is cancelled). Gateway alone records its
+            # termination/unknown state; this never frees its slot.
             await asyncio.gather(work, renewal, return_exceptions=True)
 
     async def _render_parts(

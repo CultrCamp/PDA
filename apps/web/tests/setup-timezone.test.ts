@@ -13,6 +13,10 @@ type BootstrapStatus = {
     origin: string;
     timezone: string;
     auth_mode: "enforce" | "disabled";
+    file_storage: {
+      adapter_type: "system_file_io";
+      root_dir: string;
+    };
   };
 };
 
@@ -99,6 +103,10 @@ function bootstrapStatus(timezone: string): BootstrapStatus {
       origin: "https://localhost:9444",
       timezone,
       auth_mode: "enforce",
+      file_storage: {
+        adapter_type: "system_file_io",
+        root_dir: "/var/lib/pda/files",
+      },
     },
   };
 }

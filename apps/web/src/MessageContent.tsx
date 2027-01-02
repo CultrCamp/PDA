@@ -1,7 +1,8 @@
-import type { MessagePart, TextPart } from "./chat";
-import { MathText } from "./MathRenderer";
+import { useMemo, useState } from "react";
+import type { MessagePart, TextPart, WidgetPart } from "./chat";
+import { MarkdownText } from "./MarkdownText";
 import { WidgetFrame } from "./WidgetFrame";
-import { widgetParts } from "./widgets";
+import { widgetParts, widgetSetSignature } from "./widgets";
 
 export interface MessageContentProps {
   readonly text: string;
@@ -32,7 +33,7 @@ export function MessageContent({
     <>
       {rendered.map((part, index) =>
         part.text ? (
-          <MathText
+          <MarkdownText
             key={`text-${index}`}
             text={part.text}
             className={className}
@@ -46,16 +47,53 @@ export function MessageContent({
 
 export function WidgetScreen({
   parts,
+  setKey,
 }: {
   readonly parts: readonly MessagePart[] | undefined;
+  readonly setKey?: string | null;
 }) {
-  const widgets = widgetParts(parts);
+  const widgets = useMemo(() => widgetParts(parts), [parts]);
   if (widgets.length === 0) return null;
   return (
-    <section className="widget-screen" aria-label="위젯 레일">
-      {widgets.map((part, index) => (
-        <WidgetFrame key={`widget-${index}`} part={part} />
-      ))}
+    <WidgetScreenContent key={setKey ?? widgetSetSignature(widgets)} widgets={widgets} />
+  );
+}
+
+function WidgetScreenContent({ widgets }: { readonly widgets: readonly WidgetPart[] }) {
+  const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set<number>());
+  const visible = widgets
+    .map((part, index) => ({ part, index }))
+    .filter(({ index }) => !closed.has(index));
+  if (visible.length === 0) return null;
+  return (
+    <section className="widget-screen-region" aria-label="위젯 레일">
+      {visible.length > 1 && (
+        <div className="widget-screen-actions">
+          <button
+            type="button"
+            className="chip chip-sm"
+            onClick={() => setClosed(new Set(widgets.map((_, index) => index)))}
+          >
+            모두 닫기
+          </button>
+        </div>
+      )}
+      <div className="widget-screen">
+        {visible.map(({ part, index }) => (
+          <WidgetFrame
+            key={`widget-${index}`}
+            part={part}
+            position={index + 1}
+            onClose={() =>
+              setClosed((previous) => {
+                const next = new Set(previous);
+                next.add(index);
+                return next;
+              })
+            }
+          />
+        ))}
+      </div>
     </section>
   );
 }
