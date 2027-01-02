@@ -51,6 +51,10 @@ jobs:
             type=ref,event=tag,enable=${{ github.event_name == 'release' }}
             type=raw,value=latest,enable=${{ github.event_name == 'release' }}
 
+      - name: Resolve short git hash
+        id: git_hash
+        run: echo "hash=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push multi-architecture image
         uses: docker/build-push-action@v7
         with:
@@ -58,6 +62,8 @@ jobs:
           file: Containerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            git_hash=${{ steps.git_hash.outputs.hash }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=container-${{ github.event_name }}
