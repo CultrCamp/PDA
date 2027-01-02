@@ -378,7 +378,7 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 
 - **보존:** `auth_audit`·`provider_audit`·`tool_audit`·`notification_audit`은 설치 수명 동안 보존하며 자동 삭제·회전하지 않는다. 로그 파일 회전(`server.logging.retention_days`)과 감사 테이블은 별개이며, 감사 행 삭제는 운영 정책상 허용되지 않는다.
 - **append-only:** `PUBLIC` 역할에서 UPDATE·DELETE·TRUNCATE 권한을 회수한 상태를 유지한다(`0048_notification_audit_append_only`와 기존 auth/provider/tool audit REVOKE 마이그레이션). 애플리케이션 코드는 감사 테이블에 INSERT와 SELECT만 수행한다.
-- **무결성 점검:** 인증된 소유자는 `GET /api/v1/ops/audit/integrity`로 네 감사 테이블의 append-only 권한(`can_update`·`can_delete`·`can_truncate`)과 행 수를 확인한다. `append_only`가 `false`이거나 `unavailable`이면 권한 회귀·저장소 장애를 조사한다. 감사 조회·점검 응답은 `Cache-Control: no-store`이며 비밀·원문을 포함하지 않는다.
+- **무결성 점검:** 인증된 소유자는 `/settings/operations`의 감사 무결성 카드 또는 `GET /api/v1/ops/audit/integrity`로 네 감사 테이블의 append-only 권한(`can_update`·`can_delete`·`can_truncate`)과 행 수를 확인한다. `append_only`가 `false`이거나 `unavailable`이면 권한 회귀·저장소 장애를 조사한다. 감사 조회·점검 응답은 `Cache-Control: no-store`이며 비밀·원문을 포함하지 않는다.
 - **백업:** 감사 테이블은 PostgreSQL 백업에 함께 포함한다. 인증 감사는 기존 `capture_auth_backup_manifest`(같은 시점의 `auth_meta`, `auth_audit` 행 수, `auth_revocation` 원장)와 `verify_and_apply_auth_restore` 대조 절차를 따른다(위 인증 백업 매니페스트 절).
 
 ## 9. 운영 점검 및 릴리스
