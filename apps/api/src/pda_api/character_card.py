@@ -15,6 +15,8 @@ from pda_agent_runtime.character_card import (
 )
 from pda_agent_runtime.llm_gateway import LLMGatewayBusy
 from pda_agent_runtime.provider_router import LLMQuotaExceeded
+from pda_persistence.env_config import DEFAULT_LOCALE
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderRepository
 from pda_providers.llm import (
     LLMCompleted,
@@ -28,11 +30,19 @@ from pda_worker.runtime import build_router_from_provider_store
 class CharacterCardServiceError(Exception):
     """A character-card fill failed with a user-visible HTTP error."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        message_key: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.message_key = message_key
 
 
 class CharacterCardService:
@@ -59,7 +69,16 @@ class CharacterCardService:
         character_card: str,
         *,
         request_id: UUID | None = None,
+        locale: str = DEFAULT_LOCALE,
     ) -> CharacterCardFill:
+        def error(status_code: int, code: str, key: str) -> CharacterCardServiceError:
+            return CharacterCardServiceError(
+                status_code,
+                code,
+                translate_server_message(key, locale),
+                message_key=key,
+            )
+
         try:
             router = await build_router_from_provider_store(
                 self._provider_store,
@@ -71,10 +90,8 @@ class CharacterCardService:
                 include_stream_usage=self._include_stream_usage,
             )
         except ValueError as exc:
-            raise CharacterCardServiceError(
-                409,
-                "provider_unconfigured",
-                "채울 모델로 사용할 등록 LLM Provider가 없습니다.",
+            raise error(
+                409, "provider_unconfigured", "card_fill.provider_unconfigured"
             ) from exc
 
         request = build_character_card_fill_request(
@@ -96,42 +113,24 @@ class CharacterCardService:
                     elif isinstance(event, LLMCompleted):
                         completed = True
         except CharacterCardFillError as exc:
-            raise CharacterCardServiceError(
-                502,
-                "invalid_model_output",
-                "모델 응답을 성격 말투로 해석하지 못했습니다.",
+            raise error(
+                502, "invalid_model_output", "card_fill.invalid_model_output"
             ) from exc
         except LLMGatewayBusy as exc:
-            raise CharacterCardServiceError(
-                409,
-                "provider_busy",
-                "다른 LLM 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.",
-            ) from exc
+            raise error(409, "provider_busy", "card_fill.provider_busy") from exc
         except LLMQuotaExceeded as exc:
-            raise CharacterCardServiceError(
-                429,
-                "quota_exceeded",
-                "LLM 사용 한도에 도달해 채우지 못했습니다.",
-            ) from exc
+            raise error(429, "quota_exceeded", "card_fill.quota_exceeded") from exc
         except LLMProviderError as exc:
             _, code = classify_llm_error(exc)
-            raise CharacterCardServiceError(
-                503,
-                code,
-                "중립 모델 호출에 실패해 채우지 못했습니다.",
-            ) from exc
+            raise error(503, code, "card_fill.provider_error") from exc
 
         if not completed:
-            raise CharacterCardServiceError(
-                502,
-                "invalid_model_output",
-                "모델 응답을 성격 말투로 해석하지 못했습니다.",
+            raise error(
+                502, "invalid_model_output", "card_fill.invalid_model_output"
             )
         try:
             return parse_character_card_fill("".join(chunks))
         except CharacterCardFillError as exc:
-            raise CharacterCardServiceError(
-                502,
-                "invalid_model_output",
-                "모델 응답을 성격 말투로 해석하지 못했습니다.",
+            raise error(
+                502, "invalid_model_output", "card_fill.invalid_model_output"
             ) from exc

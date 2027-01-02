@@ -26,6 +26,7 @@ import type {
   VocalizationEvent,
 } from "./characterSpeech";
 import { Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 const MAX_FALLBACK_BINDINGS = 4;
 
@@ -95,6 +96,7 @@ export function CharacterSpeechPanel({
   disabled?: boolean;
   sources?: SpeechSourceOption[];
 }) {
+  const { t } = useI18n();
   const [profile, setProfile] = useState<CharacterSpeechProfile | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loading, setLoading] = useState(true);
@@ -118,7 +120,7 @@ export function CharacterSpeechPanel({
       setDraft(draftFromProfile(next));
     } catch (reason) {
       if (requestId !== requestRef.current) return;
-      setError(errorMessage(reason, "표현 프로파일을 불러오지 못했습니다."));
+      setError(errorMessage(reason, t("speech.profile.loadError")));
     } finally {
       if (requestId === requestRef.current) setLoading(false);
     }
@@ -320,7 +322,7 @@ export function CharacterSpeechPanel({
       );
       setProfile(updated);
       setDraft(draftFromProfile(updated));
-      setStatus("표현 프로파일을 저장했습니다.");
+      setStatus(t("speech.profile.saved"));
     } catch (reason) {
       if (
         reason instanceof ChatRequestError &&
@@ -328,11 +330,9 @@ export function CharacterSpeechPanel({
         reason.code === "speech_profile_version_conflict"
       ) {
         setConflict(true);
-        setError(
-          "다른 기기에서 표현 프로파일을 먼저 변경했습니다. 최신 값을 불러온 뒤 다시 저장해 주세요.",
-        );
+        setError(t("speech.profile.conflict"));
       } else {
-        setError(errorMessage(reason, "표현 프로파일을 저장하지 못했습니다."));
+        setError(errorMessage(reason, t("speech.profile.saveError")));
       }
     } finally {
       setSaving(false);
@@ -353,15 +353,13 @@ export function CharacterSpeechPanel({
     : (availableEmotions[0] ?? "");
 
   return (
-    <section aria-label="표현 프로파일" className="speech-profile-panel">
+    <section aria-label={t("speech.profile.aria")} className="speech-profile-panel">
       <h3>
-        표현 프로파일{" "}
+        {t("speech.profile.title")}{" "}
         {profile && <span className="speech-version">v{profile.version}</span>}
       </h3>
-      <p className="provider-meta">
-        음성과 별도로 말투와 감정 표현 강도를 설정합니다.
-      </p>
-      {loading && !draft && <p role="status">표현 프로파일을 불러오는 중…</p>}
+      <p className="provider-meta">{t("speech.profile.note")}</p>
+      {loading && !draft && <p role="status">{t("speech.profile.loading")}</p>}
       {error && <p role="alert">{error}</p>}
       {conflict && (
         <Button
@@ -371,17 +369,17 @@ export function CharacterSpeechPanel({
           disabled={disabled || loading}
           onClick={() => void load()}
         >
-          최신 값 불러오기
+          {t("speech.profile.reloadLatest")}
         </Button>
       )}
       {status && <p role="status">{status}</p>}
       {draft && (
-        <form aria-label="표현 프로파일 편집" onSubmit={(event) => void save(event)}>
+        <form aria-label={t("speech.profile.editAria")} onSubmit={(event) => void save(event)}>
           <fieldset className="speech-fieldset">
-            <legend>표현 6축</legend>
+            <legend>{t("speech.expression.title")}</legend>
             <div className="speech-grid">
               <label htmlFor="speech-expression-expressiveness">
-                표현력
+                {t("speech.expression.expressiveness")}
                 <input
                   id="speech-expression-expressiveness"
                   type="number"
@@ -399,7 +397,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-expression-warmth">
-                온기
+                {t("speech.expression.warmth")}
                 <input
                   id="speech-expression-warmth"
                   type="number"
@@ -417,7 +415,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-expression-playfulness">
-                장난기
+                {t("speech.expression.playfulness")}
                 <input
                   id="speech-expression-playfulness"
                   type="number"
@@ -435,7 +433,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-expression-assertiveness">
-                자기주장
+                {t("speech.expression.assertiveness")}
                 <input
                   id="speech-expression-assertiveness"
                   type="number"
@@ -453,7 +451,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-expression-formality">
-                격식
+                {t("speech.expression.formality")}
                 <input
                   id="speech-expression-formality"
                   type="number"
@@ -471,7 +469,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-expression-restraint">
-                감정 절제
+                {t("speech.expression.restraint")}
                 <input
                   id="speech-expression-restraint"
                   type="number"
@@ -492,10 +490,10 @@ export function CharacterSpeechPanel({
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>기본 운율</legend>
+            <legend>{t("speech.baseline.title")}</legend>
             <div className="speech-grid">
               <label htmlFor="speech-baseline-language">
-                언어 코드
+                {t("speech.baseline.language")}
                 <input
                   id="speech-baseline-language"
                   type="text"
@@ -506,7 +504,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-baseline-rate">
-                말하기 속도
+                {t("speech.baseline.rate")}
                 <input
                   id="speech-baseline-rate"
                   type="number"
@@ -524,7 +522,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-baseline-pitch-offset">
-                피치 오프셋(반음)
+                {t("speech.baseline.pitchOffset")}
                 <input
                   id="speech-baseline-pitch-offset"
                   type="number"
@@ -545,7 +543,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-baseline-pitch-variation">
-                피치 변화
+                {t("speech.baseline.pitchVariation")}
                 <input
                   id="speech-baseline-pitch-variation"
                   type="number"
@@ -563,7 +561,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-baseline-volume">
-                볼륨(데시벨)
+                {t("speech.baseline.volume")}
                 <input
                   id="speech-baseline-volume"
                   type="number"
@@ -581,7 +579,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-baseline-breathiness">
-                숨결
+                {t("speech.baseline.breathiness")}
                 <input
                   id="speech-baseline-breathiness"
                   type="number"
@@ -602,10 +600,10 @@ export function CharacterSpeechPanel({
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>습관 4종</legend>
+            <legend>{t("speech.habits.title")}</legend>
             <div className="speech-grid">
               <label htmlFor="speech-habit-hesitation">
-                비언어 머뭇거림
+                {t("speech.habits.hesitation")}
                 <input
                   id="speech-habit-hesitation"
                   type="number"
@@ -623,7 +621,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-habit-laughter">
-                웃음
+                {t("speech.habits.laughter")}
                 <input
                   id="speech-habit-laughter"
                   type="number"
@@ -641,7 +639,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-habit-sigh">
-                한숨
+                {t("speech.habits.sigh")}
                 <input
                   id="speech-habit-sigh"
                   type="number"
@@ -656,7 +654,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-habit-dramatic-pauses">
-                극적 멈춤
+                {t("speech.habits.dramaticPauses")}
                 <input
                   id="speech-habit-dramatic-pauses"
                   type="number"
@@ -677,10 +675,10 @@ export function CharacterSpeechPanel({
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>정책</legend>
+            <legend>{t("speech.policy.title")}</legend>
             <div className="speech-grid">
               <label htmlFor="speech-policy-max-intensity">
-                최대 강도
+                {t("speech.policy.maxIntensity")}
                 <input
                   id="speech-policy-max-intensity"
                   type="number"
@@ -698,7 +696,7 @@ export function CharacterSpeechPanel({
                 />
               </label>
               <label htmlFor="speech-policy-transition-smoothing">
-                전환 완화
+                {t("speech.policy.transitionSmoothing")}
                 <input
                   id="speech-policy-transition-smoothing"
                   type="number"
@@ -729,7 +727,7 @@ export function CharacterSpeechPanel({
                   updatePolicy("preserve_voice_identity", e.target.checked)
                 }
               />
-              음색 정체성 보존
+              {t("speech.policy.preserveVoiceIdentity")}
             </label>
             <label className="speech-checkbox" htmlFor="speech-dsp-allowed">
               <input
@@ -743,12 +741,12 @@ export function CharacterSpeechPanel({
                   )
                 }
               />
-              후처리 DSP
+              {t("speech.policy.dsp")}
             </label>
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>비활성화한 비언어 표현</legend>
+            <legend>{t("speech.disabledVocalizations.title")}</legend>
             <div className="speech-checkbox-grid">
               {DISABLED_VOCALIZATIONS.map((event) => (
                 <label
@@ -770,7 +768,7 @@ export function CharacterSpeechPanel({
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>필수 표현</legend>
+            <legend>{t("speech.requiredFeatures.title")}</legend>
             <div className="speech-checkbox-grid">
               {REQUIRED_FEATURES.map((feature) => (
                 <label
@@ -794,7 +792,7 @@ export function CharacterSpeechPanel({
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>대체 바인딩</legend>
+            <legend>{t("speech.fallback.title")}</legend>
             <ul className="speech-override-list">
               {draft.fallback_bindings.map((binding, index) => {
                 const currentId = binding.provider_id ?? "";
@@ -810,7 +808,7 @@ export function CharacterSpeechPanel({
                 return (
                   <li key={index} className="speech-override-row">
                     <label htmlFor={`speech-fallback-provider-${index}`}>
-                      음성 소스
+                      {t("speech.fallback.provider")}
                       <select
                         id={`speech-fallback-provider-${index}`}
                         disabled={disabled || saving}
@@ -840,7 +838,7 @@ export function CharacterSpeechPanel({
                       </select>
                     </label>
                     <label htmlFor={`speech-fallback-model-${index}`}>
-                      모델
+                      {t("speech.fallback.model")}
                       <input
                         id={`speech-fallback-model-${index}`}
                         type="text"
@@ -849,7 +847,7 @@ export function CharacterSpeechPanel({
                       />
                     </label>
                     <label htmlFor={`speech-fallback-voice-${index}`}>
-                      음성
+                      {t("speech.fallback.voice")}
                       <input
                         id={`speech-fallback-voice-${index}`}
                         type="text"
@@ -870,7 +868,7 @@ export function CharacterSpeechPanel({
                       ))}
                     </datalist>
                     <label htmlFor={`speech-fallback-language-${index}`}>
-                      언어
+                      {t("speech.fallback.language")}
                       <input
                         id={`speech-fallback-language-${index}`}
                         type="text"
@@ -885,7 +883,7 @@ export function CharacterSpeechPanel({
                       />
                     </label>
                     <label htmlFor={`speech-fallback-region-${index}`}>
-                      리전
+                      {t("speech.fallback.region")}
                       <input
                         id={`speech-fallback-region-${index}`}
                         type="text"
@@ -905,9 +903,11 @@ export function CharacterSpeechPanel({
                       size="sm"
                       disabled={disabled || saving}
                       onClick={() => removeFallbackBinding(index)}
-                      aria-label={`대체 바인딩 ${index + 1} 삭제`}
+                      aria-label={t("speech.fallback.removeAria", {
+                        index: index + 1,
+                      })}
                     >
-                      삭제
+                      {t("speech.remove")}
                     </Button>
                   </li>
                 );
@@ -925,16 +925,14 @@ export function CharacterSpeechPanel({
               }
               onClick={() => addFallbackBinding()}
             >
-              대체 바인딩 추가
+              {t("speech.fallback.add")}
             </Button>
           </fieldset>
 
           <fieldset className="speech-fieldset">
-            <legend>감정별 오버라이드</legend>
+            <legend>{t("speech.overrides.title")}</legend>
             {overrideKeys.length === 0 && (
-              <p className="provider-meta">
-                설정된 감정 오버라이드가 없습니다.
-              </p>
+              <p className="provider-meta">{t("speech.overrides.empty")}</p>
             )}
             <ul className="speech-override-list">
               {overrideKeys.map((key) => {
@@ -946,7 +944,7 @@ export function CharacterSpeechPanel({
                       {CANONICAL_EMOTION_LABELS[key]}
                     </strong>
                     <label htmlFor={`speech-override-intensity-${key}`}>
-                      강도 배율
+                      {t("speech.overrides.intensityMultiplier")}
                       <input
                         id={`speech-override-intensity-${key}`}
                         type="number"
@@ -968,7 +966,7 @@ export function CharacterSpeechPanel({
                       />
                     </label>
                     <label htmlFor={`speech-override-rate-${key}`}>
-                      속도 배율
+                      {t("speech.overrides.rateMultiplier")}
                       <input
                         id={`speech-override-rate-${key}`}
                         type="number"
@@ -995,9 +993,11 @@ export function CharacterSpeechPanel({
                       size="sm"
                       disabled={disabled || saving}
                       onClick={() => removeOverride(key)}
-                      aria-label={`${CANONICAL_EMOTION_LABELS[key]} 오버라이드 삭제`}
+                      aria-label={t("speech.removeOverrideAria", {
+                        emotion: CANONICAL_EMOTION_LABELS[key],
+                      })}
                     >
-                      삭제
+                      {t("speech.remove")}
                     </Button>
                   </li>
                 );
@@ -1006,7 +1006,7 @@ export function CharacterSpeechPanel({
             {availableEmotions.length > 0 && (
               <div className="character-motion-row">
                 <label htmlFor="speech-override-add">
-                  추가할 감정
+                  {t("speech.overrides.addLabel")}
                   <select
                     id="speech-override-add"
                     disabled={disabled || saving}
@@ -1030,7 +1030,7 @@ export function CharacterSpeechPanel({
                     if (selectedNewEmotion) addOverride(selectedNewEmotion);
                   }}
                 >
-                  감정 오버라이드 추가
+                  {t("speech.overrides.add")}
                 </Button>
               </div>
             )}
@@ -1038,8 +1038,10 @@ export function CharacterSpeechPanel({
 
           <Button type="submit" variant="primary" size="sm" disabled={disabled || saving || loading}>
             {saving
-              ? "저장 중…"
-              : `표현 프로파일 저장${profile ? ` (v${profile.version})` : ""}`}
+              ? t("speech.profile.saving")
+              : profile
+                ? t("speech.profile.saveVersion", { version: profile.version })
+                : t("speech.profile.save")}
           </Button>
         </form>
       )}

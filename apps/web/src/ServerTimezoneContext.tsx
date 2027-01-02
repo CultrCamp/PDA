@@ -12,6 +12,7 @@ import { readServerTimezone, ServerTimezoneRequestError } from "./serverTimezone
 import type { ServerTimezoneView } from "./serverTimezoneApi";
 import { isTimezoneUnconfirmed, resolveDisplayTimezone } from "./serverTimezoneFormat.ts";
 import { Button } from "./ui/primitives";
+import { t } from "./i18n/store.ts";
 
 export type ServerTimezoneStatus =
   | "idle"
@@ -123,19 +124,19 @@ export function ServerTimezoneProvider({
       if (seq !== seqRef.current || controller.signal.aborted) return null;
       if (failure instanceof ServerTimezoneRequestError) {
         if (failure.status === 0) {
-          dispatch({ type: "failed", message: "서버에 연결할 수 없습니다." });
+          dispatch({ type: "failed", message: t("server.timezone.networkError") });
         } else if (failure.status === 401 || failure.status === 403) {
-          dispatch({ type: "failed", message: "인증을 다시 확인해 주세요." });
+          dispatch({ type: "failed", message: t("server.timezone.authError") });
         } else {
           dispatch({
             type: "failed",
-            message: "서버 시간대를 불러올 수 없습니다.",
+            message: t("server.timezone.loadFallback"),
           });
         }
       } else {
         dispatch({
           type: "failed",
-          message: "서버 시간대를 불러올 수 없습니다.",
+          message: t("server.timezone.loadFallback"),
         });
       }
       return null;
@@ -207,16 +208,16 @@ export function TimezoneUnconfirmedNotice({
   if (failed) {
     return (
       <div className="state-banner state-banner-stale" role="alert">
-        <span>{state.error ?? "서버 시간대를 불러올 수 없습니다."}</span>
+        <span>{state.error ?? t("server.timezone.loadFallback")}</span>
         <Button size="sm" onClick={onRetry}>
-          시간대 다시 불러오기
+          {t("server.timezone.retry")}
         </Button>
       </div>
     );
   }
   return (
     <p className="state-banner state-banner-stale" role="status">
-      서버 시간대를 확인하는 중입니다.
+      {t("server.timezone.checking")}
     </p>
   );
 }

@@ -3,6 +3,7 @@ import type { MessagePart, TextPart, WidgetPart } from "./chat";
 import { MarkdownText } from "./MarkdownText";
 import { WidgetFrame } from "./WidgetFrame";
 import { widgetParts, widgetSetSignature } from "./widgets";
+import { useI18n } from "./i18n/store.ts";
 
 export interface MessageContentProps {
   readonly text: string;
@@ -60,13 +61,14 @@ export function WidgetScreen({
 }
 
 function WidgetScreenContent({ widgets }: { readonly widgets: readonly WidgetPart[] }) {
+  const { t } = useI18n();
   const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set<number>());
   const visible = widgets
     .map((part, index) => ({ part, index }))
     .filter(({ index }) => !closed.has(index));
   if (visible.length === 0) return null;
   return (
-    <section className="widget-screen-region" aria-label="위젯 레일">
+    <section className="widget-screen-region" aria-label={t("widget.rail")}>
       {visible.length > 1 && (
         <div className="widget-screen-actions">
           <button
@@ -74,7 +76,7 @@ function WidgetScreenContent({ widgets }: { readonly widgets: readonly WidgetPar
             className="chip chip-sm"
             onClick={() => setClosed(new Set(widgets.map((_, index) => index)))}
           >
-            모두 닫기
+            {t("widget.closeAll")}
           </button>
         </div>
       )}

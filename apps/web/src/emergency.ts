@@ -1,8 +1,10 @@
+import { t } from "./i18n/store.ts";
+
 export type EmergencyBannerState = "emergency" | "read_only" | null;
 
 export function emergencyBannerLabel(banner: EmergencyBannerState): string | null {
-  if (banner === "emergency") return "비상";
-  if (banner === "read_only") return "읽기 전용";
+  if (banner === "emergency") return t("emergency.emergency");
+  if (banner === "read_only") return t("emergency.readOnly");
   return null;
 }
 

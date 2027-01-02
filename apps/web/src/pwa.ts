@@ -1,6 +1,8 @@
+import { t } from "./i18n/store.ts";
+
 export const PWA_CACHE_PREFIX = "pda-shell-";
 
-export type SyncStatusLabel = "오프라인" | "연결 끊김" | "다시 연결 중" | "확인 중" | "최신";
+export type SyncStatusLabel = string;
 
 export interface SyncStatusInput {
   readonly online: boolean;
@@ -15,10 +17,12 @@ export function syncStatusLabel({
   synced,
   reconnecting = false,
 }: SyncStatusInput): SyncStatusLabel {
-  if (!online) return "오프라인";
-  if (!connected) return reconnecting ? "다시 연결 중" : "연결 끊김";
-  if (!synced) return "확인 중";
-  return "최신";
+  if (!online) return t("pwa.sync.offline");
+  if (!connected) {
+    return reconnecting ? t("pwa.sync.reconnecting") : t("pwa.sync.disconnected");
+  }
+  if (!synced) return t("pwa.sync.checking");
+  return t("pwa.sync.latest");
 }
 
 export type InstallSupportStatus =
@@ -99,15 +103,15 @@ export function detectInstallSupport(env: InstallEnvironment): InstallSupportInf
   if (env.standalone) {
     return {
       status: "installed",
-      label: "앱 설치됨",
-      guidance: "설치된 PWA 모드로 실행 중입니다. 오프라인에서는 정적 화면만 유지됩니다.",
+      label: t("pwa.install.installedLabel"),
+      guidance: t("pwa.install.installedGuidance"),
     };
   }
   if (env.hasPromptEvent) {
     return {
       status: "prompt-ready",
-      label: "PWA 설치",
-      guidance: "이 기기에 앱을 설치해 독립 창과 빠른 재접속을 사용할 수 있습니다.",
+      label: t("pwa.install.promptReadyLabel"),
+      guidance: t("pwa.install.promptReadyGuidance"),
     };
   }
   const isIos = /iphone|ipad|ipod/i.test(env.userAgent);
@@ -115,16 +119,16 @@ export function detectInstallSupport(env: InstallEnvironment): InstallSupportInf
   if (isIos && isSafari && env.isSecureContext) {
     return {
       status: "ios-manual",
-      label: "홈 화면 추가 안내",
-      guidance: "Safari 하단 공유 버튼을 누른 뒤 '홈 화면에 추가'를 선택해 설치해 주세요.",
+      label: t("pwa.install.iosManualLabel"),
+      guidance: t("pwa.install.iosManualGuidance"),
     };
   }
   return {
     status: "unsupported",
-    label: "설치 미지원 안내",
+    label: t("pwa.install.unsupportedLabel"),
     guidance: env.isSecureContext
-      ? "현재 브라우저에서 직접 설치 프롬프트가 지원되지 않거나 이미 설치 조건을 충족하지 않습니다. 브라우저 메뉴의 '앱 설치' 또는 HTTPS 지원 Chromium/Safari를 이용해 주세요."
-      : "HTTPS 보안 연결이 아니어서 앱 설치와 오프라인 사용이 지원되지 않습니다. HTTPS 환경에서 접속해 주세요.",
+      ? t("pwa.install.unsupportedGuidance")
+      : t("pwa.install.unsupportedGuidanceInsecure"),
   };
 }
 

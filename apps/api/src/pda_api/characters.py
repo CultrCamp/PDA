@@ -13,6 +13,7 @@ from pda_api.character_activation import (
     safe_character_audit_reason,
 )
 from pda_api.character_card import CharacterCardService, CharacterCardServiceError
+from pda_api.server_locale import current_locale
 from pda_persistence.characters import (
     ActiveCharacterMeta,
     CharacterActivate,
@@ -25,6 +26,7 @@ from pda_persistence.characters import (
     VoiceUpdate,
 )
 from pda_persistence.chat import ChatUnavailable
+from pda_persistence.i18n import translate_server_message
 from pda_security.audit_bridge import emit_audit_write_failed, normalize_trace_id
 
 _AUDIT_METHODS: dict[str, str] = {
@@ -145,6 +147,7 @@ def install_characters(
             owner,
             body.character_card,
             request_id=request.state.trace_id,
+            locale=current_locale(request.app),
         )
         return CharacterCardFillResponse(tone=result.tone)
 
@@ -172,6 +175,7 @@ def install_characters(
             idempotency_key=idempotency_key,
             trace_id=request.state.trace_id,
             request_id=getattr(request.state, "request_id", None),
+            locale=current_locale(request.app),
         )
         return ActiveCharacterView(**state.character.model_dump(), active=state.active)
 
@@ -322,23 +326,26 @@ def install_characters(
 
     @app.exception_handler(CharacterConflict)
     async def conflict(request: Request, exc: CharacterConflict):
+        locale = current_locale(request.app)
         code = str(exc) or "idempotency_conflict"
         return JSONResponse(
             status_code=409,
             content={
                 "code": code,
-                "message": "구성 연결·버전 또는 처리 중인 대화를 확인해 주세요.",
+                "message": translate_server_message("character.conflict", locale),
                 "trace_id": str(request.state.trace_id),
             },
         )
 
     @app.exception_handler(CharacterBundleInvalid)
     async def bundle_invalid(request: Request, exc: CharacterBundleInvalid):
+        locale = current_locale(request.app)
         return JSONResponse(
             status_code=400,
             content={
                 "code": exc.code,
-                "message": exc.message or "캐릭터 묶음을 활성화할 수 없습니다.",
+                "message": exc.message
+                or translate_server_message("character.bundle_invalid", locale),
                 "trace_id": str(request.state.trace_id),
             },
         )
@@ -347,22 +354,32 @@ def install_characters(
     async def validation_unavailable(
         request: Request, exc: CharacterValidationUnavailable
     ):
+        locale = current_locale(request.app)
+        message = exc.message
+        if exc.message_key is not None:
+            default_message = translate_server_message(exc.message_key, "ko")
+            if message == default_message:
+                message = translate_server_message(exc.message_key, locale)
         return JSONResponse(
             status_code=503,
             content={
                 "code": exc.code,
-                "message": exc.message,
+                "message": message,
                 "trace_id": str(request.state.trace_id),
             },
         )
 
     @app.exception_handler(CharacterCardServiceError)
     async def card_fill_error(request: Request, exc: CharacterCardServiceError):
+        locale = current_locale(request.app)
+        message = exc.message
+        if exc.message_key is not None:
+            message = translate_server_message(exc.message_key, locale)
         return JSONResponse(
             status_code=exc.status_code,
             content={
                 "code": exc.code,
-                "message": exc.message,
+                "message": message,
                 "trace_id": str(request.state.trace_id),
             },
         )

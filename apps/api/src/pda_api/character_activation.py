@@ -31,6 +31,8 @@ from pda_persistence.characters import (
     activation_request_hash,
 )
 from pda_persistence.chat import ChatMissing, ChatUnavailable
+from pda_persistence.env_config import DEFAULT_LOCALE
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderNotFound, ProviderUnavailable
 from pda_security.audit_bridge import (
     AuditBridgeResult,
@@ -582,15 +584,24 @@ class CharacterValidationUnavailable(Exception):
     def __init__(
         self,
         code: str = "character_validation_unavailable",
-        message: str = "캐릭터 묶음을 미리 검증할 수 없습니다.",
+        message: str | None = None,
+        *,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         self.code = code
-        self.message = message
+        self.message_key = "character_activation.validation_unavailable"
+        self.message = (
+            message
+            if message is not None
+            else translate_server_message(self.message_key, locale)
+        )
         super().__init__(code)
 
 
-def _invalid(code: str, message: str) -> CharacterBundleInvalid:
-    return CharacterBundleInvalid(code, message)
+def _invalid(
+    code: str, message_key: str, locale: str = DEFAULT_LOCALE
+) -> CharacterBundleInvalid:
+    return CharacterBundleInvalid(code, translate_server_message(message_key, locale))
 
 
 class CharacterActivationValidator:
@@ -628,7 +639,13 @@ class CharacterActivationValidator:
         if self._providers_store is None:
             self._providers_store = getattr(self._app.state, "providers_store", None)
 
-    async def validate(self, owner_id: UUID, target: CharacterBundle) -> None:
+    async def validate(
+        self,
+        owner_id: UUID,
+        target: CharacterBundle,
+        *,
+        locale: str = DEFAULT_LOCALE,
+    ) -> None:
         self._resolve_stores()
         if (
             self._models_path is None
@@ -636,35 +653,46 @@ class CharacterActivationValidator:
             or not self._models_path.is_dir()
             or self._models_path.is_symlink()
         ):
-            raise CharacterValidationUnavailable()
+            raise CharacterValidationUnavailable(locale=locale)
         if self._speech_profiles is None or self._providers_store is None:
-            raise CharacterValidationUnavailable()
-        self._validate_personality(target)
-        self._validate_live2d(target)
-        await self._validate_voice(owner_id, target)
-        await self._validate_speech_profile(owner_id, target)
+            raise CharacterValidationUnavailable(locale=locale)
+        self._validate_personality(target, locale=locale)
+        self._validate_live2d(target, locale=locale)
+        await self._validate_voice(owner_id, target, locale=locale)
+        await self._validate_speech_profile(owner_id, target, locale=locale)
 
-    def _validate_personality(self, target: CharacterBundle) -> None:
+    def _validate_personality(
+        self, target: CharacterBundle, *, locale: str = DEFAULT_LOCALE
+    ) -> None:
         if target.personality.core_version != 1:
             raise _invalid(
                 "character_bundle_invalid",
-                "캐릭터 성격 코어 버전을 지원할 수 없습니다.",
+                "character_activation.core_version_unsupported",
+                locale,
             )
         tone = target.personality.tone.strip()
         if not 1 <= len(tone) <= 500:
             raise _invalid(
-                "character_bundle_invalid", "성격 말투 범위가 올바르지 않습니다."
+                "character_bundle_invalid", "character_activation.tone_invalid", locale
             )
         if len(target.personality.system_prompt) > 16000:
             raise _invalid(
-                "character_bundle_invalid", "System prompt 길이가 제한을 초과했습니다."
+                "character_bundle_invalid",
+                "character_activation.system_prompt_too_long",
+                locale,
             )
         if not 1 <= len(target.name.strip()) <= 128:
             raise _invalid(
-                "character_bundle_invalid", "캐릭터 이름 범위가 올바르지 않습니다."
+                "character_bundle_invalid", "character_activation.name_invalid", locale
             )
 
-    def _safe_child(self, root: Path, relative: PurePosixPath) -> Path:
+    def _safe_child(
+        self,
+        root: Path,
+        relative: PurePosixPath,
+        *,
+        locale: str = DEFAULT_LOCALE,
+    ) -> Path:
         text = relative.as_posix()
         if (
             relative.is_absolute()
@@ -673,7 +701,9 @@ class CharacterActivationValidator:
             or any(part in ("", ".", "..") for part in relative.parts)
         ):
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_path_invalid",
+                locale,
             )
         resolved_root = root.resolve()
         candidate = root.joinpath(*relative.parts)
@@ -682,7 +712,8 @@ class CharacterActivationValidator:
         except ValueError:
             raise _invalid(
                 "live2d_asset_unavailable",
-                "Live2D 경로가 모델 디렉터리를 벗어났습니다.",
+                "character_activation.live2d_path_escape",
+                locale,
             ) from None
         current = root
         for part in relative.parts:
@@ -690,43 +721,58 @@ class CharacterActivationValidator:
             if current.is_symlink():
                 raise _invalid(
                     "live2d_asset_unavailable",
-                    "Live2D 심볼릭 링크는 사용할 수 없습니다.",
+                    "character_activation.live2d_symlink",
+                    locale,
                 )
         return candidate
 
-    def _validate_live2d(self, target: CharacterBundle) -> None:
+    def _validate_live2d(
+        self, target: CharacterBundle, *, locale: str = DEFAULT_LOCALE
+    ) -> None:
         assert self._models_path is not None
         rig_path = target.live2d.rig_path
         if not rig_path.startswith("/models/"):
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_path_invalid",
+                locale,
             )
         relative = PurePosixPath(rig_path[len("/models/") :])
         if len(relative.parts) != 2:
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D 경로가 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_path_invalid",
+                locale,
             )
-        rig_file = self._safe_child(self._models_path, relative)
+        rig_file = self._safe_child(self._models_path, relative, locale=locale)
         pack_dir = rig_file.parent
         try:
             stat = rig_file.stat()
         except OSError:
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D rig 파일을 찾을 수 없습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_rig_missing",
+                locale,
             ) from None
         if not rig_file.is_file() or stat.st_size <= 0 or stat.st_size > MAX_RIG_BYTES:
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D rig 파일 크기가 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_rig_size_invalid",
+                locale,
             )
         try:
             rig = json.loads(rig_file.read_text(encoding="utf-8"))
         except OSError, UnicodeError, json.JSONDecodeError:
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D rig 파일을 읽을 수 없습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_rig_unreadable",
+                locale,
             ) from None
         if not isinstance(rig, dict):
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_rig_invalid",
+                locale,
             )
         schema = rig.get("schema")
         model_name = rig.get("modelName")
@@ -742,14 +788,18 @@ class CharacterActivationValidator:
             or len(parts) > MAX_RIG_PARTS
         ):
             raise _invalid(
-                "live2d_asset_unavailable", "Live2D rig 형식이 올바르지 않습니다."
+                "live2d_asset_unavailable",
+                "character_activation.live2d_rig_invalid",
+                locale,
             )
         seen_ids: set[str] = set()
         total_bytes = 0
         for part in parts:
             if not isinstance(part, dict):
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D part 형식이 올바르지 않습니다."
+                    "live2d_asset_unavailable",
+                    "character_activation.live2d_part_invalid",
+                    locale,
                 )
             part_id = part.get("id")
             src = part.get("src")
@@ -761,15 +811,19 @@ class CharacterActivationValidator:
                 or not src.strip()
             ):
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D part 형식이 올바르지 않습니다."
+                    "live2d_asset_unavailable",
+                    "character_activation.live2d_part_invalid",
+                    locale,
                 )
             seen_ids.add(part_id)
-            part_file = self._safe_child(pack_dir, PurePosixPath(src))
+            part_file = self._safe_child(pack_dir, PurePosixPath(src), locale=locale)
             try:
                 part_stat = part_file.stat()
             except OSError:
                 raise _invalid(
-                    "live2d_asset_unavailable", "Live2D part 파일을 찾을 수 없습니다."
+                    "live2d_asset_unavailable",
+                    "character_activation.live2d_part_missing",
+                    locale,
                 ) from None
             if (
                 not part_file.is_file()
@@ -778,35 +832,51 @@ class CharacterActivationValidator:
             ):
                 raise _invalid(
                     "live2d_asset_unavailable",
-                    "Live2D part 파일 크기가 올바르지 않습니다.",
+                    "character_activation.live2d_part_size_invalid",
+                    locale,
                 )
             total_bytes += int(part_stat.st_size)
             if total_bytes > MAX_RIG_PARTS_BYTES:
                 raise _invalid(
                     "live2d_asset_unavailable",
-                    "Live2D 묶음 용량이 제한을 초과했습니다.",
+                    "character_activation.live2d_bundle_too_large",
+                    locale,
                 )
 
-    async def _provider(self, owner_id: UUID, provider_id: UUID):
+    async def _provider(
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        *,
+        locale: str = DEFAULT_LOCALE,
+    ):
         assert self._providers_store is not None
         try:
             return await self._providers_store.get_provider(owner_id, provider_id)
         except ProviderNotFound:
             return None
         except ProviderUnavailable:
-            raise CharacterValidationUnavailable() from None
+            raise CharacterValidationUnavailable(locale=locale) from None
         except Exception:  # noqa: BLE001 - store failures must fail closed.
-            raise CharacterValidationUnavailable() from None
+            raise CharacterValidationUnavailable(locale=locale) from None
 
-    async def _validate_voice(self, owner_id: UUID, target: CharacterBundle) -> None:
+    async def _validate_voice(
+        self,
+        owner_id: UUID,
+        target: CharacterBundle,
+        *,
+        locale: str = DEFAULT_LOCALE,
+    ) -> None:
         provider_id = target.voice.provider_id
         if provider_id is None:
             if target.voice.voice is not None or target.voice.style is not None:
                 raise _invalid(
-                    "voice_source_unavailable", "음성 Provider가 설정되지 않았습니다."
+                    "voice_source_unavailable",
+                    "character_activation.voice_provider_unset",
+                    locale,
                 )
             return
-        provider = await self._provider(owner_id, provider_id)
+        provider = await self._provider(owner_id, provider_id, locale=locale)
         if (
             provider is None
             or not provider.enabled
@@ -815,7 +885,8 @@ class CharacterActivationValidator:
         ):
             raise _invalid(
                 "voice_source_unavailable",
-                "활성화된 TTS Provider를 사용할 수 없습니다.",
+                "character_activation.tts_provider_unavailable",
+                locale,
             )
         voice = target.voice.voice
         if (
@@ -825,35 +896,45 @@ class CharacterActivationValidator:
         ):
             raise _invalid(
                 "voice_source_unavailable",
-                "선택한 음성을 Provider에서 사용할 수 없습니다.",
+                "character_activation.voice_unavailable",
+                locale,
             )
 
     async def _validate_speech_profile(
-        self, owner_id: UUID, target: CharacterBundle
+        self,
+        owner_id: UUID,
+        target: CharacterBundle,
+        *,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         assert self._speech_profiles is not None
         try:
             profile = await self._speech_profiles.get(owner_id, target.id)
         except ChatMissing:
             raise _invalid(
-                "speech_profile_invalid", "저장된 음성 프로파일을 찾을 수 없습니다."
+                "speech_profile_invalid",
+                "character_activation.speech_profile_missing",
+                locale,
             ) from None
         except ChatUnavailable:
-            raise CharacterValidationUnavailable() from None
+            raise CharacterValidationUnavailable(locale=locale) from None
         except Exception:  # noqa: BLE001 - store failures must fail closed.
-            raise CharacterValidationUnavailable() from None
+            raise CharacterValidationUnavailable(locale=locale) from None
         if profile.character_id != str(target.id):
             raise _invalid(
                 "speech_profile_invalid",
-                "음성 프로파일 소유 캐릭터가 일치하지 않습니다.",
+                "character_activation.speech_profile_owner_mismatch",
+                locale,
             )
         for binding in profile.fallback_bindings:
             provider_id = binding.provider_id
             if provider_id is None or not binding.model_id:
                 raise _invalid(
-                    "speech_profile_invalid", "대체 음성 바인딩이 올바르지 않습니다."
+                    "speech_profile_invalid",
+                    "character_activation.fallback_binding_invalid",
+                    locale,
                 )
-            provider = await self._provider(owner_id, provider_id)
+            provider = await self._provider(owner_id, provider_id, locale=locale)
             if (
                 provider is None
                 or not provider.enabled
@@ -861,7 +942,9 @@ class CharacterActivationValidator:
                 or provider.capability_models.get("tts") != binding.model_id
             ):
                 raise _invalid(
-                    "speech_profile_invalid", "대체 음성 Provider를 사용할 수 없습니다."
+                    "speech_profile_invalid",
+                    "character_activation.fallback_provider_unavailable",
+                    locale,
                 )
             if (
                 binding.voice is not None
@@ -870,7 +953,8 @@ class CharacterActivationValidator:
             ):
                 raise _invalid(
                     "speech_profile_invalid",
-                    "대체 음성 바인딩의 음성을 사용할 수 없습니다.",
+                    "character_activation.fallback_voice_unavailable",
+                    locale,
                 )
 
 
@@ -971,11 +1055,13 @@ class CharacterActivationService:
             raise ChatUnavailable
         return store
 
-    def _validation(self) -> CharacterActivationValidator:
+    def _validation(
+        self, locale: str = DEFAULT_LOCALE
+    ) -> CharacterActivationValidator:
         if self._validator is not None:
             return self._validator
         if self._app is None:
-            raise CharacterValidationUnavailable()
+            raise CharacterValidationUnavailable(locale=locale)
         configured = getattr(self._app.state, "character_activation_validator", None)
         if configured is not None and hasattr(configured, "validate"):
             return configured
@@ -983,7 +1069,7 @@ class CharacterActivationService:
         speech_profiles = getattr(self._app.state, "speech_profiles", None)
         providers_store = getattr(self._app.state, "providers_store", None)
         if models_path is None or speech_profiles is None or providers_store is None:
-            raise CharacterValidationUnavailable()
+            raise CharacterValidationUnavailable(locale=locale)
         return CharacterActivationValidator(
             models_path=models_path,
             characters=getattr(self._app.state, "characters", None),
@@ -1000,6 +1086,7 @@ class CharacterActivationService:
         idempotency_key: UUID,
         trace_id: UUID | None = None,
         request_id: str | UUID | None = None,
+        locale: str = DEFAULT_LOCALE,
     ) -> ActiveCharacterState:
         characters = self._characters_store()
         request_hash = activation_request_hash(character_id, body)
@@ -1073,7 +1160,11 @@ class CharacterActivationService:
                 and target.version != body.expected_bundle_version
             ):
                 raise CharacterConflict("character_version_conflict")
-            await self._validation().validate(owner_id, target)
+            validator = self._validation(locale)
+            if isinstance(validator, CharacterActivationValidator):
+                await validator.validate(owner_id, target, locale=locale)
+            else:
+                await validator.validate(owner_id, target)
         except Exception as exc:
             self._record_switch_failure(
                 owner_id,

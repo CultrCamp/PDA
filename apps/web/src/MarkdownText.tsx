@@ -8,6 +8,8 @@ import rehypeHighlight from "rehype-highlight";
 import { MathNode } from "./MathRenderer";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { prepareChatMarkdown, remarkChatMath } from "./markdownMath";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
 
 const REHYPE_PLUGINS: PluggableList = [rehypeHighlight];
 
@@ -30,7 +32,7 @@ function codeElement(node: Element | undefined): Element | undefined {
   );
 }
 
-function createComponents(partial: boolean): Components {
+function createComponents(partial: boolean, t: I18n["t"]): Components {
   return {
     pre({ node, children }) {
       const code = codeElement(node);
@@ -51,7 +53,7 @@ function createComponents(partial: boolean): Components {
           className="markdown-scroll markdown-code-scroll"
           tabIndex={0}
           role="group"
-          aria-label="코드 블록"
+          aria-label={t("markdown.codeBlock")}
         >
           <pre>{children}</pre>
         </div>
@@ -84,7 +86,7 @@ function createComponents(partial: boolean): Components {
           className="markdown-scroll markdown-table-scroll"
           tabIndex={0}
           role="region"
-          aria-label="표"
+          aria-label={t("markdown.table")}
         >
           <table {...props} />
         </div>
@@ -123,8 +125,12 @@ export interface MarkdownTextProps {
  * KaTeX math rules and horizontal scrolling for wide blocks inside the bubble.
  */
 export function MarkdownText({ text, className, partial = false }: MarkdownTextProps) {
+  const { t } = useI18n();
   const prepared = useMemo(() => prepareChatMarkdown(text), [text]);
-  const components = useMemo<Components>(() => createComponents(partial), [partial]);
+  const components = useMemo<Components>(
+    () => createComponents(partial, t),
+    [partial, t],
+  );
   const remarkPlugins = useMemo<PluggableList>(
     () => [remarkGfm, [remarkChatMath, prepared.tokens]],
     [prepared.tokens],

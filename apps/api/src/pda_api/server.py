@@ -62,6 +62,7 @@ from pda_api.provider_service import (
 )
 from pda_api.providers import install_providers
 from pda_api.runtime_info import configure_runtime_info
+from pda_api.server_locale import ServerLocaleService
 from pda_api.server_timezone import ServerTimezoneService
 from pda_api.setup import SetupSettings, backfill_setup_completion, install_setup
 from pda_api.setup_token import announce_setup_token
@@ -144,6 +145,7 @@ from pda_persistence.env_config import (
     ensure_vapid_keys,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import (
     CONFIG_FILE_ENV,
     InstallConfig,
@@ -183,6 +185,10 @@ from pda_persistence.resources import Wakeup
 from pda_persistence.retention import PostgresRetentionStore, RetentionService
 from pda_persistence.routing import RoutingChat
 from pda_persistence.schema import owner
+from pda_persistence.server_locale import (
+    PostgresServerLocaleStore,
+    ServerLocaleResolver,
+)
 from pda_persistence.server_timezone import (
     PostgresServerTimezoneStore,
     ServerTimezoneResolver,
@@ -230,6 +236,21 @@ _TRANSIENT_REPLAY_FAILURES: frozenset[str] = frozenset(
     {"stabilization_failed", "target_state_unavailable"}
 )
 _ATTACHMENT_REAP_INTERVAL_SECONDS = 60.0
+
+
+def build_server_briefing_item(readiness_state: str, locale: str) -> BriefingItem:
+    """Build the localized server status briefing item for the active locale."""
+    readiness = {
+        "ready": translate_server_message("briefing.readiness_ready", locale),
+        "blocked": translate_server_message("briefing.readiness_blocked", locale),
+        "stale": translate_server_message("briefing.readiness_stale", locale),
+        "missing": translate_server_message("briefing.readiness_missing", locale),
+    }.get(readiness_state, readiness_state)
+    return BriefingItem(
+        kind="server",
+        title=translate_server_message("briefing.title", locale),
+        detail=readiness,
+    )
 
 
 def build_content_capture(
@@ -684,6 +705,19 @@ def create_server_app(
             app.state.server_timezone_store = timezone_store
             app.state.server_timezone_resolver = timezone_resolver
             app.state.server_timezone_service = timezone_service
+            locale_store = PostgresServerLocaleStore(sessions)
+            locale_resolver = ServerLocaleResolver(
+                locale_store,
+                resolved_config_path,
+                fallback_locale=config.locale,
+            )
+            await locale_resolver.initialize()
+            locale_service = ServerLocaleService(
+                locale_store, locale_resolver, resolved_config_path
+            )
+            app.state.server_locale_store = locale_store
+            app.state.server_locale_resolver = locale_resolver
+            app.state.server_locale_service = locale_service
             setup_state = PostgresSetupStateStore(sessions)
             app.state.setup_state = setup_state
             auth_store = PostgresNormalizedAuthStore(sessions)
@@ -943,17 +977,9 @@ def create_server_app(
                     return []
                 if health.status is None:
                     return []
-                readiness = {
-                    "ready": "정상",
-                    "blocked": "차단됨",
-                    "stale": "응답 지연",
-                    "missing": "상태 없음",
-                }.get(health.readiness_state, health.readiness_state)
                 return [
-                    BriefingItem(
-                        kind="server",
-                        title="서버 상태",
-                        detail=readiness,
+                    build_server_briefing_item(
+                        health.readiness_state, locale_resolver.locale
                     )
                 ]
 
@@ -1057,7 +1083,10 @@ def create_server_app(
                         )
                         raise InstallConfigError(
                             "provider_apply_failed",
-                            "설치용 Provider 설정을 적용할 수 없습니다.",
+                            translate_server_message(
+                                "providers.install_apply_failed",
+                                locale_resolver.locale,
+                            ),
                         ) from None
                     logger.info("install_providers_applied count=%s", applied_providers)
                 await chat_store.ensure_owner_conversation(owner_exists)
@@ -1103,12 +1132,16 @@ def create_server_app(
                 await backfill_setup_completion(
                     config_path=resolved_config_path,
                     server=config.model_copy(
-                        update={"timezone": timezone_resolver.timezone_name}
+                        update={
+                            "timezone": timezone_resolver.timezone_name,
+                            "locale": locale_resolver.locale,
+                        }
                     ),
                     state=setup_state,
                     repository=provider_store,
                     owner_id=owner_exists,
                     timezone_service=timezone_service,
+                    locale_service=locale_service,
                 )
 
             reconcile_receipts = getattr(
@@ -1675,6 +1708,9 @@ def create_server_app(
                 app.state.server_timezone_service = None
                 app.state.server_timezone_resolver = None
                 app.state.server_timezone_store = None
+                app.state.server_locale_service = None
+                app.state.server_locale_resolver = None
+                app.state.server_locale_store = None
                 app.state.content_policy = None
                 app.state.content_sink = None
                 app.state.audit_sessions = None

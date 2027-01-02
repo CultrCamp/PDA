@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n/store.ts";
 import { AUTH_TYPE_LABELS, OAUTH2_FLOW_LABELS } from "./integrations";
 import type { MCPServerAuthForm, MCPServerAuthType, OAuth2Flow } from "./integrations";
 
@@ -31,6 +32,7 @@ export function MCPServerAuthFields({
   clearSecret = false,
   onClearSecretChange,
 }: MCPServerAuthFieldsProps) {
+  const { t } = useI18n();
   function patch(next: Partial<MCPServerAuthForm>) {
     onChange({ ...value, ...next });
   }
@@ -41,13 +43,13 @@ export function MCPServerAuthFields({
       <summary>
         <span className="provider-auth-summary-label">
           <span className="provider-auth-chevron" aria-hidden="true" />
-          MCP HTTP 인증
+          {t("integrations.auth.summary")}
         </span>
         <span className="provider-meta">{AUTH_TYPE_LABELS[value.authType]}</span>
       </summary>
       <div className="provider-auth-body">
         <div className="provider-form-row">
-          <label htmlFor={`${idPrefix}-auth-type`}>인증 방식</label>
+          <label htmlFor={`${idPrefix}-auth-type`}>{t("integrations.auth.method")}</label>
           <select
             id={`${idPrefix}-auth-type`}
             value={value.authType}
@@ -62,7 +64,7 @@ export function MCPServerAuthFields({
         </div>
         {value.authType === "header" && (
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-auth-header`}>Header 이름</label>
+            <label htmlFor={`${idPrefix}-auth-header`}>{t("integrations.auth.headerName")}</label>
             <input
               id={`${idPrefix}-auth-header`}
               value={value.authHeader}
@@ -75,7 +77,7 @@ export function MCPServerAuthFields({
         )}
         {value.authType === "query" && (
           <div className="provider-form-row">
-            <label htmlFor={`${idPrefix}-auth-query`}>쿼리 파라미터 이름</label>
+            <label htmlFor={`${idPrefix}-auth-query`}>{t("integrations.auth.queryParamName")}</label>
             <input
               id={`${idPrefix}-auth-query`}
               value={value.authQueryParam}
@@ -89,7 +91,7 @@ export function MCPServerAuthFields({
         {value.authType === "oauth2" && (
           <>
             <div className="provider-form-row">
-              <label htmlFor={`${idPrefix}-oauth2-flow`}>인증 흐름</label>
+              <label htmlFor={`${idPrefix}-oauth2-flow`}>{t("integrations.auth.flow")}</label>
               <select
                 id={`${idPrefix}-oauth2-flow`}
                 value={value.oauth2Flow}
@@ -104,7 +106,7 @@ export function MCPServerAuthFields({
             </div>
             {value.oauth2Flow === "authorization_code" && (
               <div className="provider-form-row">
-                <label htmlFor={`${idPrefix}-oauth2-authorization-url`}>인증 URL</label>
+                <label htmlFor={`${idPrefix}-oauth2-authorization-url`}>{t("integrations.auth.authorizationUrl")}</label>
                 <input
                   id={`${idPrefix}-oauth2-authorization-url`}
                   type="url"
@@ -116,7 +118,7 @@ export function MCPServerAuthFields({
               </div>
             )}
             <div className="provider-form-row">
-              <label htmlFor={`${idPrefix}-oauth2-token-url`}>토큰 URL</label>
+              <label htmlFor={`${idPrefix}-oauth2-token-url`}>{t("integrations.auth.tokenUrl")}</label>
               <input
                 id={`${idPrefix}-oauth2-token-url`}
                 type="url"
@@ -127,7 +129,7 @@ export function MCPServerAuthFields({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor={`${idPrefix}-oauth2-client-id`}>클라이언트 ID</label>
+              <label htmlFor={`${idPrefix}-oauth2-client-id`}>{t("integrations.auth.clientId")}</label>
               <input
                 id={`${idPrefix}-oauth2-client-id`}
                 value={value.oauth2ClientId}
@@ -136,7 +138,7 @@ export function MCPServerAuthFields({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor={`${idPrefix}-oauth2-scope`}>권한 범위 (선택)</label>
+              <label htmlFor={`${idPrefix}-oauth2-scope`}>{t("integrations.auth.scope")}</label>
               <input
                 id={`${idPrefix}-oauth2-scope`}
                 value={value.oauth2Scope}
@@ -169,14 +171,15 @@ export function MCPServerAuthFields({
               checked={clearSecret}
               onChange={(event) => onClearSecretChange(event.target.checked)}
             />
-            저장된 비밀값 삭제
+            {t("integrations.auth.clearStoredSecret")}
           </label>
         )}
         <p className="provider-meta">
-          {value.authType === "oauth2"
-            ? "OAuth2 항목을 비워두면 서버가 자동으로 설정합니다. "
-            : ""}
-          비밀값은 서버에 암호화 저장되며 저장 후 다시 표시하지 않습니다.
+          {t(
+            value.authType === "oauth2"
+              ? "integrations.auth.noteOAuth2"
+              : "integrations.auth.note",
+          )}
         </p>
       </div>
     </details>

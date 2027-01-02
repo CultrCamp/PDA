@@ -1,5 +1,6 @@
 import { emergencyBannerLabel } from "./emergency";
 import type { EmergencyBannerState } from "./emergency";
+import { useI18n } from "./i18n/store.ts";
 
 export interface EmergencyBannerProps {
   readonly banner: EmergencyBannerState;
@@ -14,6 +15,7 @@ export function formatSnapshotAt(snapshotAt: string | null | undefined): string 
 }
 
 export function EmergencyBanner({ banner, snapshotAt = null }: EmergencyBannerProps) {
+  const { t } = useI18n();
   const label = emergencyBannerLabel(banner);
   if (label === null || banner === null) return null;
   const synced = formatSnapshotAt(snapshotAt);
@@ -27,7 +29,9 @@ export function EmergencyBanner({ banner, snapshotAt = null }: EmergencyBannerPr
       {synced !== null && (
         <>
           {" "}
-          <span className="emergency-banner-snapshot">동기화 {synced}</span>
+          <span className="emergency-banner-snapshot">
+            {t("emergency.synced", { synced })}
+          </span>
         </>
       )}
     </div>

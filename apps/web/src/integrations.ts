@@ -1,3 +1,6 @@
+import { t } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
+
 export type IntegrationKind = "mcp_stdio" | "mcp_http" | "native";
 export type IntegrationSource = "user" | "bundled";
 export type MCPServerAuthType = "none" | "bearer" | "oauth2" | "header" | "query";
@@ -167,95 +170,234 @@ export type WidgetList = { items: WidgetSpecItem[] };
 export type IntegrationLoadState = "error" | "denied" | "stale" | "degraded";
 
 export const KIND_LABELS: Record<IntegrationKind, string> = {
-  mcp_http: "MCP · Streamable HTTP",
-  mcp_stdio: "MCP · STDIO",
-  native: "Native adapter",
+  get mcp_http() {
+    return t("integrations.kind.mcpHttp");
+  },
+  get mcp_stdio() {
+    return t("integrations.kind.mcpStdio");
+  },
+  get native() {
+    return t("integrations.kind.native");
+  },
 };
 
 export const AUTH_TYPE_LABELS: Record<MCPServerAuthType, string> = {
-  none: "인증 없음",
-  bearer: "Bearer 토큰",
-  header: "사용자 Header",
-  query: "쿼리 파라미터",
-  oauth2: "OAuth2",
+  get none() {
+    return t("integrations.authType.none");
+  },
+  get bearer() {
+    return t("integrations.authType.bearer");
+  },
+  get header() {
+    return t("integrations.authType.header");
+  },
+  get query() {
+    return t("integrations.authType.query");
+  },
+  get oauth2() {
+    return t("integrations.authType.oauth2");
+  },
 };
 
 export const OAUTH2_FLOW_LABELS: Record<OAuth2Flow, string> = {
-  client_credentials: "Client Credentials",
-  authorization_code: "Authorization Code (PKCE)",
+  get client_credentials() {
+    return t("integrations.oauthFlow.clientCredentials");
+  },
+  get authorization_code() {
+    return t("integrations.oauthFlow.authorizationCode");
+  },
 };
 
 export const EFFECT_LABELS: Record<string, string> = {
-  server_read: "서버 읽기",
-  knowledge_read: "지식 읽기",
-  web_search: "웹 검색",
-  weather_read: "날씨 읽기",
-  server_write: "서버 쓰기",
-  email_read: "이메일 읽기",
-  email_write: "이메일 쓰기",
-  email_delete: "이메일 삭제",
-  email_move: "이메일 이동",
-  payment: "결제",
-  shell: "셸",
-  docker_socket: "Docker 소켓",
-  calendar_read: "일정 읽기",
-  calendar_write: "일정 쓰기",
-  task_read: "할 일 읽기",
-  task_write: "할 일 쓰기",
-  task_delete: "할 일 삭제",
-  reminder_write: "리마인더 쓰기",
-  document_read: "문서 읽기",
-  document_write: "문서 쓰기",
-  smart_home_read: "스마트홈 읽기",
-  smart_home_write: "스마트홈 쓰기",
-  message_send: "메시지 발송",
-  user_mcp: "사용자 MCP",
+  get server_read() {
+    return t("integrations.effect.serverRead");
+  },
+  get knowledge_read() {
+    return t("integrations.effect.knowledgeRead");
+  },
+  get web_search() {
+    return t("integrations.effect.webSearch");
+  },
+  get weather_read() {
+    return t("integrations.effect.weatherRead");
+  },
+  get server_write() {
+    return t("integrations.effect.serverWrite");
+  },
+  get email_read() {
+    return t("integrations.effect.emailRead");
+  },
+  get email_write() {
+    return t("integrations.effect.emailWrite");
+  },
+  get email_delete() {
+    return t("integrations.effect.emailDelete");
+  },
+  get email_move() {
+    return t("integrations.effect.emailMove");
+  },
+  get payment() {
+    return t("integrations.effect.payment");
+  },
+  get shell() {
+    return t("integrations.effect.shell");
+  },
+  get docker_socket() {
+    return t("integrations.effect.dockerSocket");
+  },
+  get calendar_read() {
+    return t("integrations.effect.calendarRead");
+  },
+  get calendar_write() {
+    return t("integrations.effect.calendarWrite");
+  },
+  get task_read() {
+    return t("integrations.effect.taskRead");
+  },
+  get task_write() {
+    return t("integrations.effect.taskWrite");
+  },
+  get task_delete() {
+    return t("integrations.effect.taskDelete");
+  },
+  get reminder_write() {
+    return t("integrations.effect.reminderWrite");
+  },
+  get document_read() {
+    return t("integrations.effect.documentRead");
+  },
+  get document_write() {
+    return t("integrations.effect.documentWrite");
+  },
+  get smart_home_read() {
+    return t("integrations.effect.smartHomeRead");
+  },
+  get smart_home_write() {
+    return t("integrations.effect.smartHomeWrite");
+  },
+  get message_send() {
+    return t("integrations.effect.messageSend");
+  },
+  get user_mcp() {
+    return t("integrations.effect.userMcp");
+  },
 };
 
 export const INTEGRATION_ERROR_LABELS: Record<string, string> = {
-  integration_missing: "요청한 MCP 통합을 찾을 수 없습니다.",
-  integration_label_conflict: "같은 이름의 MCP 통합이 이미 있습니다.",
-  command_not_allowed: "STDIO 실행 명령을 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
-  cwd_not_allowed: "STDIO 작업 디렉터리를 사용할 수 없습니다. 서버 설정을 확인해 주세요.",
-  endpoint_not_allowed: "MCP 서버 주소를 사용할 수 없습니다. HTTPS 주소인지 확인해 주세요.",
-  auth_not_allowed: "MCP HTTP 통합에만 인증을 설정할 수 있습니다.",
-  secret_required: "인증 방식에 필요한 비밀값을 입력해 주세요.",
-  auth_header_required: "인증 헤더 이름을 확인해 주세요.",
-  auth_query_param_required: "인증 쿼리 파라미터 이름을 확인해 주세요.",
-  oauth2_token_url_required: "토큰 URL을 입력해 주세요.",
-  oauth2_token_url_invalid: "토큰 URL은 HTTPS여야 합니다.",
-  oauth2_authorization_url_required: "인증 URL을 입력해 주세요.",
-  oauth2_authorization_url_invalid: "인증 URL은 HTTPS여야 합니다.",
-  oauth2_client_id_required: "클라이언트 ID를 입력해 주세요.",
-  oauth_discovery_failed: "MCP 서버의 OAuth 설정을 자동으로 찾지 못했습니다.",
-  oauth_registration_failed: "OAuth 클라이언트를 자동으로 등록하지 못했습니다.",
-  oauth_not_configured: "인증 설정이 완료되지 않았습니다.",
-  oauth_state_invalid: "인증 상태가 유효하지 않거나 만료되었습니다.",
-  oauth_exchange_failed: "토큰 교환에 실패했습니다.",
-  oauth_not_authorized: "인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요.",
-  oauth_token_refresh_failed: "토큰을 갱신하지 못했습니다. 다시 인증해 주세요.",
-  integration_disabled: "비활성화된 MCP 통합입니다.",
-  secret_missing: "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요.",
-  discovery_failed: "MCP 서버에서 도구 목록을 가져오지 못했습니다.",
-  template_invalid: "위젯 템플릿 형식이 올바르지 않습니다.",
-  template_too_large: "위젯 템플릿이 허용 크기를 초과했습니다.",
-  template_required: "위젯 템플릿이 필요합니다.",
-  guideline_required: "위젯 가이드라인이 필요합니다.",
-  guideline_too_large: "위젯 가이드라인이 허용 크기를 초과했습니다.",
-  params_schema_invalid: "위젯 파라미터 스키마가 올바르지 않습니다.",
-  params_schema_too_large: "위젯 파라미터 스키마가 허용 크기를 초과했습니다.",
-  integration_storage_unavailable: "MCP 통합 저장소에 연결할 수 없습니다.",
-  mail_mcp_executable_unavailable:
-    "메일 MCP 실행 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
-  mail_mcp_config_unavailable:
-    "메일 MCP 설정 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
-  mail_mcp_managed_fields_immutable:
-    "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
-  not_mail_mcp_integration: "메일 MCP 통합만 수정할 수 있습니다.",
-  invalid_request: "입력값을 확인해 주세요.",
+  get integration_missing() {
+    return t("integrations.errorCode.integrationMissing");
+  },
+  get integration_label_conflict() {
+    return t("integrations.errorCode.integrationLabelConflict");
+  },
+  get command_not_allowed() {
+    return t("integrations.errorCode.commandNotAllowed");
+  },
+  get cwd_not_allowed() {
+    return t("integrations.errorCode.cwdNotAllowed");
+  },
+  get endpoint_not_allowed() {
+    return t("integrations.errorCode.endpointNotAllowed");
+  },
+  get auth_not_allowed() {
+    return t("integrations.errorCode.authNotAllowed");
+  },
+  get secret_required() {
+    return t("integrations.errorCode.secretRequired");
+  },
+  get auth_header_required() {
+    return t("integrations.errorCode.authHeaderRequired");
+  },
+  get auth_query_param_required() {
+    return t("integrations.errorCode.authQueryParamRequired");
+  },
+  get oauth2_token_url_required() {
+    return t("integrations.errorCode.oauth2TokenUrlRequired");
+  },
+  get oauth2_token_url_invalid() {
+    return t("integrations.errorCode.oauth2TokenUrlInvalid");
+  },
+  get oauth2_authorization_url_required() {
+    return t("integrations.errorCode.oauth2AuthorizationUrlRequired");
+  },
+  get oauth2_authorization_url_invalid() {
+    return t("integrations.errorCode.oauth2AuthorizationUrlInvalid");
+  },
+  get oauth2_client_id_required() {
+    return t("integrations.errorCode.oauth2ClientIdRequired");
+  },
+  get oauth_discovery_failed() {
+    return t("integrations.errorCode.oauthDiscoveryFailed");
+  },
+  get oauth_registration_failed() {
+    return t("integrations.errorCode.oauthRegistrationFailed");
+  },
+  get oauth_not_configured() {
+    return t("integrations.errorCode.oauthNotConfigured");
+  },
+  get oauth_state_invalid() {
+    return t("integrations.errorCode.oauthStateInvalid");
+  },
+  get oauth_exchange_failed() {
+    return t("integrations.errorCode.oauthExchangeFailed");
+  },
+  get oauth_not_authorized() {
+    return t("integrations.errorCode.oauthNotAuthorized");
+  },
+  get oauth_token_refresh_failed() {
+    return t("integrations.errorCode.oauthTokenRefreshFailed");
+  },
+  get integration_disabled() {
+    return t("integrations.errorCode.integrationDisabled");
+  },
+  get secret_missing() {
+    return t("integrations.errorCode.secretMissing");
+  },
+  get discovery_failed() {
+    return t("integrations.errorCode.discoveryFailed");
+  },
+  get template_invalid() {
+    return t("integrations.errorCode.templateInvalid");
+  },
+  get template_too_large() {
+    return t("integrations.errorCode.templateTooLarge");
+  },
+  get template_required() {
+    return t("integrations.errorCode.templateRequired");
+  },
+  get guideline_required() {
+    return t("integrations.errorCode.guidelineRequired");
+  },
+  get guideline_too_large() {
+    return t("integrations.errorCode.guidelineTooLarge");
+  },
+  get params_schema_invalid() {
+    return t("integrations.errorCode.paramsSchemaInvalid");
+  },
+  get params_schema_too_large() {
+    return t("integrations.errorCode.paramsSchemaTooLarge");
+  },
+  get integration_storage_unavailable() {
+    return t("integrations.errorCode.integrationStorageUnavailable");
+  },
+  get mail_mcp_executable_unavailable() {
+    return t("integrations.mailMcp.error.executableUnavailable");
+  },
+  get mail_mcp_config_unavailable() {
+    return t("integrations.mailMcp.error.configUnavailable");
+  },
+  get mail_mcp_managed_fields_immutable() {
+    return t("integrations.mailMcp.error.managedFieldsImmutable");
+  },
+  get not_mail_mcp_integration() {
+    return t("integrations.mailMcp.error.notMailMcpIntegration");
+  },
+  get invalid_request() {
+    return t("integrations.errorCode.invalidRequest");
+  },
 };
 
-/** 등록은 저장됐지만 설정 확인 단계에서 실패할 수 있는 오류 코드. */
+/** Error codes where registration was saved but the verification step failed. */
 export const POST_CREATE_FAILURE_CODES: ReadonlySet<string> = new Set([
   "discovery_failed",
 ]);
@@ -294,9 +436,11 @@ export function integrationErrorMessage(
   const body = payload as { code?: unknown; message?: unknown; detail?: unknown };
   const code = typeof body.code === "string" ? body.code : "integration_request_failed";
   const mapped = INTEGRATION_ERROR_LABELS[code];
-  const message =
-    mapped ??
-    (typeof body.message === "string" && body.message ? body.message : fallback);
+  const serverMessage =
+    typeof body.message === "string" && body.message.trim() !== ""
+      ? body.message
+      : "";
+  const message = mapped ?? (serverMessage || fallback);
   return { code, message };
 }
 
@@ -305,9 +449,12 @@ export function effectLabel(effect: string): string {
 }
 
 export function summarizeToolEffects(tools: readonly IntegrationToolItem[]): string {
-  if (tools.length === 0) return "도구 없음";
+  if (tools.length === 0) return t("integrations.tools.none");
   const effects = [...new Set(tools.map((tool) => effectLabel(tool.effect)))];
-  return `${tools.length}개 도구 · ${effects.join(", ")}`;
+  return t("integrations.tools.summary", {
+    count: tools.length,
+    effects: effects.join(", "),
+  });
 }
 
 export function authSummary(item: IntegrationItem): string {
@@ -381,10 +528,40 @@ export function formatArgsInput(args: readonly string[]): string {
   return args.join("\n");
 }
 
+// Bundled MCP labels are stored by the server as Korean display names. Match
+// those stored labels and their English kind aliases so bundled integrations
+// can be displayed in the current locale without translating user-defined
+// integration names.
+const BUNDLED_INTEGRATION_LABEL_KEYS: Record<string, MessageKey> = {
+  "\uC2DC\uACC4": "integrations.bundled.clock",
+  clock: "integrations.bundled.clock",
+  "\uB2EC\uB825": "integrations.bundled.calendar",
+  calendar: "integrations.bundled.calendar",
+  "\uC77C\uC815": "integrations.bundled.schedule",
+  schedule: "integrations.bundled.schedule",
+};
+
+export function resolveIntegrationLabel(item: {
+  source?: string;
+  label: string;
+}): string {
+  if (item.source !== "bundled") return item.label;
+  const trimmed = item.label.trim();
+  const key =
+    BUNDLED_INTEGRATION_LABEL_KEYS[trimmed] ??
+    BUNDLED_INTEGRATION_LABEL_KEYS[trimmed.toLowerCase()];
+  return key ? t(key) : item.label;
+}
+
 export function transportSummary(item: IntegrationItem): string {
-  if (item.kind === "mcp_http") return item.endpoint ?? "(서버 주소 미설정)";
-  if (item.kind === "mcp_stdio") {
-    return [item.command ?? "", ...item.args].filter(Boolean).join(" ") || "(실행 명령 미설정)";
+  if (item.kind === "mcp_http") {
+    return item.endpoint ?? t("integrations.transport.endpointUnset");
   }
-  return "서버 내장 어댑터";
+  if (item.kind === "mcp_stdio") {
+    return (
+      [item.command ?? "", ...item.args].filter(Boolean).join(" ") ||
+      t("integrations.transport.commandUnset")
+    );
+  }
+  return t("integrations.transport.nativeAdapter");
 }

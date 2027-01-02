@@ -1,7 +1,13 @@
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { MCPServerAuthFields } from "./MCPServerAuthFields";
-import { authPayloadFromForm, emptyAuthForm, parseArgsInput } from "./integrations";
+import {
+  KIND_LABELS,
+  authPayloadFromForm,
+  emptyAuthForm,
+  parseArgsInput,
+} from "./integrations";
 import type {
   IntegrationCreatePayload,
   IntegrationKind,
@@ -23,6 +29,7 @@ export function IntegrationCreateDialog({
   onClose,
   onCreate,
 }: IntegrationCreateDialogProps) {
+  const { t } = useI18n();
   const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [label, setLabel] = useState("");
@@ -77,22 +84,22 @@ export function IntegrationCreateDialog({
         aria-labelledby="integration-create-title"
       >
         <div className="provider-modal-header">
-          <h2 id="integration-create-title">새 MCP 등록</h2>
+          <h2 id="integration-create-title">{t("integrations.create.title")}</h2>
           <Button
             ref={closeButtonRef}
             type="button"
             size="sm"
             className="chip"
             onClick={onClose}
-            aria-label="새 MCP 등록 닫기"
+            aria-label={t("integrations.create.closeAria")}
           >
-            닫기
+            {t("integrations.create.close")}
           </Button>
         </div>
         {error && <p className="notice" role="alert">{error}</p>}
         <form onSubmit={(event) => void handleSubmit(event)} className="provider-form">
           <div className="provider-form-row">
-            <label htmlFor="integration-label">이름</label>
+            <label htmlFor="integration-label">{t("integrations.create.label")}</label>
             <input
               id="integration-label"
               value={label}
@@ -103,21 +110,21 @@ export function IntegrationCreateDialog({
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor="integration-kind">종류</label>
+            <label htmlFor="integration-kind">{t("integrations.create.kind")}</label>
             <select
               id="integration-kind"
               value={kind}
               onChange={(event) => setKind(event.target.value as IntegrationKind)}
             >
-              <option value="mcp_http">MCP · Streamable HTTP</option>
-              <option value="mcp_stdio">MCP · STDIO</option>
-              <option value="native">Native adapter</option>
+              <option value="mcp_http">{KIND_LABELS.mcp_http}</option>
+              <option value="mcp_stdio">{KIND_LABELS.mcp_stdio}</option>
+              <option value="native">{KIND_LABELS.native}</option>
             </select>
           </div>
           {kind === "mcp_http" && (
             <>
               <div className="provider-form-row">
-                <label htmlFor="integration-endpoint">서버 주소</label>
+                <label htmlFor="integration-endpoint">{t("integrations.create.endpoint")}</label>
                 <input
                   id="integration-endpoint"
                   type="url"
@@ -134,16 +141,16 @@ export function IntegrationCreateDialog({
                 onChange={setAuth}
                 secret={secret}
                 onSecretChange={setSecret}
-                secretLabel="비밀값 (토큰·비밀번호)"
+                secretLabel={t("integrations.create.secretLabel")}
                 secretRequired={secretRequired}
-                secretPlaceholder="서버 암호화 저장 (저장 후 표시되지 않음)"
+                secretPlaceholder={t("integrations.create.secretPlaceholder")}
               />
             </>
           )}
           {kind === "mcp_stdio" && (
             <>
               <div className="provider-form-row">
-                <label htmlFor="integration-command">실행 명령</label>
+                <label htmlFor="integration-command">{t("integrations.create.command")}</label>
                 <input
                   id="integration-command"
                   value={command}
@@ -154,7 +161,7 @@ export function IntegrationCreateDialog({
                 />
               </div>
               <div className="provider-form-row">
-                <label htmlFor="integration-args">인수 (한 줄에 하나)</label>
+                <label htmlFor="integration-args">{t("integrations.create.args")}</label>
                 <textarea
                   id="integration-args"
                   value={argsText}
@@ -164,12 +171,12 @@ export function IntegrationCreateDialog({
                 />
               </div>
               <div className="provider-form-row">
-                <label htmlFor="integration-cwd">작업 디렉터리</label>
+                <label htmlFor="integration-cwd">{t("integrations.create.cwd")}</label>
                 <input
                   id="integration-cwd"
                   value={cwd}
                   onChange={(event) => setCwd(event.target.value)}
-                  placeholder="/srv/mcp (허용된 경로)"
+                  placeholder={t("integrations.create.cwdPlaceholder")}
                   maxLength={1024}
                 />
               </div>
@@ -182,14 +189,16 @@ export function IntegrationCreateDialog({
                 checked={enabled}
                 onChange={(event) => setEnabled(event.target.checked)}
               />
-              활성
+              {t("integrations.create.enabled")}
             </label>
           </div>
           <p className="provider-meta">
-            등록 후 바로 사용할 수 있습니다. 위젯 지원은 자동으로 판단됩니다.
+            {t("integrations.create.note")}
           </p>
           <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
-            {busy ? "저장 중" : "MCP 등록"}
+            {busy
+              ? t("integrations.create.submitting")
+              : t("integrations.create.submit")}
           </Button>
         </form>
       </section>

@@ -24,6 +24,7 @@ from pda_api.auth import AuthSettings, install_auth
 from pda_api.main import create_app
 from pda_api.provider_service import ProviderAPISettings
 from pda_api.providers import install_providers
+from pda_api.server_locale import ServerLocaleService
 from pda_api.server_timezone import ServerTimezoneError, ServerTimezoneService
 from pda_api.setup import (
     SetupSettings,
@@ -33,6 +34,7 @@ from pda_api.setup import (
 from pda_file_storage import S3CompatibleConfig, SystemFileIOConfig
 from pda_persistence.auth_store import MemoryNormalizedAuthStore
 from pda_persistence.env_config import ServerEnvConfig
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import (
     InstallConfig,
     load_install_config,
@@ -43,6 +45,12 @@ from pda_persistence.providers import (
     ProviderCapabilityView,
     ProviderCreateRecord,
     UsagePolicyConfig,
+)
+from pda_persistence.server_locale import (
+    InMemoryServerLocaleStore,
+    ServerLocaleRecord,
+    ServerLocaleResolver,
+    ServerLocaleSnapshot,
 )
 from pda_persistence.server_timezone import (
     InMemoryServerTimezoneStore,
@@ -143,6 +151,24 @@ def _attach_timezone(
     app.state.server_timezone_resolver = resolver
     app.state.server_timezone_service = service
     return tz_store, resolver
+
+
+def _attach_locale(
+    client: TestClient,
+    config_path: Path,
+    *,
+    locale: str = "ko",
+) -> tuple[InMemoryServerLocaleStore, ServerLocaleResolver]:
+    locale_store = InMemoryServerLocaleStore()
+    asyncio.run(locale_store.sync_from_yaml(locale))
+    resolver = ServerLocaleResolver(locale_store, config_path, fallback_locale="ko")
+    resolver.set_snapshot(ServerLocaleSnapshot(locale, 1))
+    service = ServerLocaleService(locale_store, resolver, config_path)
+    app = cast(FastAPI, client.app)
+    app.state.server_locale_store = locale_store
+    app.state.server_locale_resolver = resolver
+    app.state.server_locale_service = service
+    return locale_store, resolver
 
 
 def _server_input(postgres_dsn: str, redis_url: str | None) -> dict[str, object]:
@@ -897,6 +923,180 @@ def test_backfill_setup_completion_returns_false_when_timezone_sync_fails(
     assert "setup_completion_backfill_failed code=storage_unavailable" in caplog.text
     assert SECRET not in caplog.text
     assert resolver.initialized is False
+
+
+def test_setup_errors_follow_active_server_locale(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    _attach_locale(client, config_path, locale="ja")
+    with client:
+        register_owner(client, token, Authenticator())
+        invalid = _post_setup(
+            client,
+            "/server/validate",
+            {
+                "origin": "http://insecure.example.test",
+                "timezone": "Mars/Phobos",
+                "postgres": {
+                    "host": "db.example.test",
+                    "port": 70000,
+                    "database": "app",
+                    "username": "user",
+                    "password": "secret",
+                },
+                "redis": None,
+            },
+        )
+        assert invalid.status_code == 200
+        errors = {item["field"]: item for item in invalid.json()["errors"]}
+        assert errors["origin"]["message"] == translate_server_message(
+            "invalid_origin", "ja"
+        )
+        assert errors["timezone"]["message"] == translate_server_message(
+            "invalid_timezone", "ja"
+        )
+        assert errors["postgres.port"]["message"] == translate_server_message(
+            "invalid_postgres_port", "ja"
+        )
+
+        unreachable = _post_setup(
+            client,
+            "/server/validate",
+            _server_input("postgresql://user:secret@127.0.0.1:1/app", None),
+        )
+        assert unreachable.status_code == 200
+        assert unreachable.json()["errors"] == [
+            {
+                "field": "postgres",
+                "code": "postgres_unreachable",
+                "message": translate_server_message("postgres_unreachable", "ja"),
+            }
+        ]
+
+        blocked = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert blocked.status_code == 422
+        assert blocked.json()["code"] == "provider_test_required"
+        assert blocked.json()["message"] == translate_server_message(
+            "provider_test_required", "ja"
+        )
+
+        bad_csrf = client.post(
+            "/api/v1/setup/server/validate",
+            json=_server_input(postgres_dsn, fake_redis_url),
+            headers={"Origin": ORIGIN, "X-CSRF-Token": "wrong"},
+        )
+        assert bad_csrf.status_code == 403
+        assert bad_csrf.json()["code"] == "csrf_rejected"
+        assert bad_csrf.json()["message"] == translate_server_message(
+            "csrf_rejected", "ja"
+        )
+
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert completed.status_code == 200
+        again = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert again.status_code == 409
+        assert again.json()["code"] == "setup_already_completed"
+        assert again.json()["message"] == translate_server_message(
+            "setup_already_completed", "ja"
+        )
+
+
+def test_setup_complete_preserves_put_locale_and_syncs_locale_store(
+    tmp_path: Path, postgres_dsn: str, fake_redis_url: str
+) -> None:
+    client, config_path, token = _make_app(
+        tmp_path, postgres_dsn=postgres_dsn, redis_url=fake_redis_url
+    )
+    server = ServerEnvConfig.model_validate(
+        {
+            **postgres_fields(postgres_dsn),
+            **redis_fields(fake_redis_url),
+            "origin": ORIGIN,
+            "timezone": "Asia/Seoul",
+        }
+    )
+    write_install_config(config_path, InstallConfig(server=server, providers=()))
+    locale_store, resolver = _attach_locale(client, config_path, locale="ko")
+    with client:
+        register_owner(client, token, Authenticator())
+        updated = client.put(
+            "/api/v1/settings/locale",
+            json={"locale": "ja", "expected_version": 1},
+            headers=_headers(client),
+        )
+        assert updated.status_code == 200
+        assert updated.json() == {"locale": "ja", "version": 2}
+        assert load_install_config(config_path).server.locale == "ja"
+
+        provider_id = _create_provider(client)
+        assert _test_provider(client, provider_id).json()["status"] == "ok"
+        completed = _post_setup(
+            client, "/complete", _server_input(postgres_dsn, fake_redis_url)
+        )
+        assert completed.status_code == 200
+
+        view = client.get("/api/v1/settings/locale")
+        assert view.status_code == 200
+        assert view.json()["locale"] == "ja"
+        assert view.json()["version"] == 2
+
+    assert load_install_config(config_path).server.locale == "ja"
+    assert asyncio.run(locale_store.get()) == ServerLocaleRecord("ja", 2)
+    assert resolver.locale == "ja"
+    assert resolver.snapshot.version == 2
+
+
+def test_auth_status_warning_and_errors_follow_active_server_locale(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    app = create_app(origin=ORIGIN)
+    store = MemoryNormalizedAuthStore()
+    install_auth(
+        app,
+        AuthSettings(origin=ORIGIN, mode="disabled", attempt_limit=200),
+        store,
+    )
+    locale_store = InMemoryServerLocaleStore()
+    asyncio.run(locale_store.sync_from_yaml("ja"))
+    resolver = ServerLocaleResolver(locale_store, config_path, fallback_locale="ko")
+    resolver.set_snapshot(ServerLocaleSnapshot("ja", 1))
+    app.state.server_locale_store = locale_store
+    app.state.server_locale_resolver = resolver
+    app.state.server_locale_service = ServerLocaleService(
+        locale_store, resolver, config_path
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        status = client.get("/api/v1/auth/status")
+        assert status.status_code == 200
+        assert status.json()["warning"] == translate_server_message(
+            "auth_disabled_warning", "ja"
+        )
+
+        rejected = client.post("/api/v1/auth/complete", json={})
+        assert rejected.status_code == 403
+        assert rejected.json()["code"] == "origin_rejected"
+        assert rejected.json()["message"] == translate_server_message(
+            "auth_generic_error", "ja"
+        )
+
+        store.available = False
+        unavailable = client.get("/api/v1/auth/status")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["message"] == translate_server_message(
+            "auth_storage_unavailable", "ja"
+        )
 
 
 def test_setup_complete_preserves_custom_file_storage(

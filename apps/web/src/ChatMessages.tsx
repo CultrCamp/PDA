@@ -7,6 +7,7 @@ import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatTimeInZone } from "./serverTimezoneFormat";
 import { AttachmentChip } from "./ui/AttachmentChip";
 import { Button, CompanionAvatar } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 export interface ChatMessagesProps {
   readonly latestTurn: Message | undefined;
@@ -34,6 +35,7 @@ export function ChatMessages({
   conversation,
   onReconnect,
 }: ChatMessagesProps) {
+  const { t } = useI18n();
   const timeZone = useDisplayTimezone();
   const avatarUrl = conversation?.character
     ? resolveCharacterAvatarModel(conversation.character).avatarUrl
@@ -44,16 +46,16 @@ export function ChatMessages({
         <div className="empty-state">
           <h2>
             {authDenied
-              ? "세션 인증이 필요합니다"
+              ? t("chat.messages.empty.auth")
               : loadError
-                ? "대화를 열 수 없어요"
+                ? t("chat.messages.empty.loadError")
                 : conversation
-                  ? "어떤 이야기를 나눌까요?"
-                  : "대화를 불러오는 중"}
+                  ? t("chat.messages.empty.ready")
+                  : t("chat.messages.empty.loading")}
           </h2>
           {loadError && (
             <Button variant="secondary" size="sm" onClick={onReconnect}>
-              다시 연결
+              {t("chat.messages.reconnect")}
             </Button>
           )}
         </div>
@@ -64,11 +66,15 @@ export function ChatMessages({
             {formatTimeInZone(latestTurn.created_at, timeZone)}
           </span>
           <div className="chat-bubble chat-bubble-user">
-            <section className="user-caption" aria-label="내 발화" tabIndex={0}>
+            <section
+              className="user-caption"
+              aria-label={t("chat.messages.userCaption")}
+              tabIndex={0}
+            >
               <MarkdownText text={latestTurn.text} className="user-caption-text" />
             </section>
             {latestTurn.attachments && latestTurn.attachments.length > 0 && (
-              <ul className="user-attachments" aria-label="내 첨부">
+              <ul className="user-attachments" aria-label={t("chat.messages.userAttachments")}>
                 {latestTurn.attachments.map((item) => (
                   <AttachmentChip key={item.id} attachment={item} />
                 ))}
@@ -79,17 +85,23 @@ export function ChatMessages({
       )}
       <div className="chat-message chat-message-assistant">
         <CompanionAvatar name={conversation?.persona_name ?? "Main"} src={avatarUrl} />
-        <section className="agent-caption" aria-label="에이전트 응답">
+        <section className="agent-caption" aria-label={t("chat.messages.agentCaption")}>
           {inProgress && latestTurn && (
             <div className="progress">
-              <span>{latestTurn.state === "queued" ? "응답 대기 중" : "응답 작성 중"}</span>
+              <span>
+                {latestTurn.state === "queued"
+                  ? t("chat.messages.waiting")
+                  : t("chat.messages.writing")}
+              </span>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => onCancel(latestTurn.turn_id)}
                 disabled={cancelling.includes(latestTurn.turn_id)}
               >
-                {cancelling.includes(latestTurn.turn_id) ? "중지 요청 중" : "응답 중지"}
+                {cancelling.includes(latestTurn.turn_id)
+                  ? t("chat.messages.cancelRequesting")
+                  : t("chat.messages.cancelReply")}
               </Button>
             </div>
           )}
@@ -110,7 +122,7 @@ export function ChatMessages({
               </p>
             )}
             {latestTurn?.state === "cancelled" && (
-              <p className="caption-text reply-state">응답이 중지되었습니다.</p>
+              <p className="caption-text reply-state">{t("chat.messages.cancelled")}</p>
             )}
           </div>
         </section>

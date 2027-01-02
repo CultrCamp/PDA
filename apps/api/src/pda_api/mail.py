@@ -19,6 +19,7 @@ from pda_api.mail_mcp import (
     build_mail_mcp_stdio_spec,
     is_mail_mcp_integration,
 )
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_mail.model import (
     MailAccountCreate,
@@ -38,6 +39,7 @@ from pda_mcp.model import (
     IntegrationUpdate,
 )
 from pda_mcp.store import InMemoryIntegrationStore
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.mail_memory import InMemoryMailStore
 
 logger = logging.getLogger(__name__)
@@ -116,13 +118,23 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
     @app.exception_handler(MailMissing)
     async def mail_missing(request: Request, _exc: MailMissing):
         return error_response(
-            request, 404, "not_found", "요청한 메일 계정을 찾을 수 없습니다."
+            request,
+            404,
+            "not_found",
+            translate_server_message(
+                "mail.not_found", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(MailConflict)
     async def mail_conflict(request: Request, exc: MailConflict):
         return error_response(
-            request, 409, exc.code, "같은 이름의 메일 계정이 이미 있습니다."
+            request,
+            409,
+            exc.code,
+            translate_server_message(
+                "mail.conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(MailUnavailable)
@@ -137,22 +149,36 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error_response(
-            request, 503, "storage_unavailable", "메일 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "mail.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(MailPolicyDenied)
     async def mail_policy_denied(request: Request, exc: MailPolicyDenied):
-        return error_response(
-            request,
-            403,
-            exc.code,
-            _POLICY_STATUS.get(exc.code, "메일 정책상 허용되지 않은 작업입니다."),
-        )
+        locale = current_locale(request.app)
+        key = f"mail.{exc.code}"
+        message = translate_server_message(key, locale)
+        if message == key:
+            message = translate_server_message("mail.policy_fallback", locale)
+            if message == "mail.policy_fallback":
+                message = _POLICY_STATUS.get(
+                    exc.code, "메일 정책상 허용되지 않은 작업입니다."
+                )
+        return error_response(request, 403, exc.code, message)
 
     @app.exception_handler(MailMCPRuntimeError)
     async def mail_mcp_runtime(request: Request, exc: MailMCPRuntimeError):
         return error_response(
-            request, 503, exc.code, "메일 MCP를 실행할 수 없습니다."
+            request,
+            503,
+            exc.code,
+            translate_server_message(
+                "mail.mcp_runtime_error", current_locale(request.app)
+            ),
         )
 
     Owner = Annotated[UUID, Depends(authorize)]
@@ -256,7 +282,9 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
                 request,
                 422,
                 "not_mail_mcp_integration",
-                "메일 MCP 통합만 수정할 수 있습니다.",
+                translate_server_message(
+                    "mail.not_mail_mcp_integration", current_locale(request.app)
+                ),
             )
         fields = body.model_fields_set
         for field_name in ("label", "account_ids", "enabled"):
@@ -265,7 +293,9 @@ def install_mail(app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]) 
                     request,
                     422,
                     "invalid_request",
-                    "메일 MCP 설정 값은 null일 수 없습니다.",
+                    translate_server_message(
+                        "mail.mcp_null_field", current_locale(request.app)
+                    ),
                 )
         updates: dict[str, object] = {}
         if "label" in fields and body.label is not None:

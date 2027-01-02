@@ -12,6 +12,8 @@ import {
 } from "./authApi";
 import type { AuthDevice } from "./authApi";
 import { getDeviceKeyState, isDeviceKeySupported } from "./deviceKey.ts";
+import { formatDateTime } from "./i18n/format.ts";
+import { t as translate, useI18n } from "./i18n/store.ts";
 import { useCommandAction } from "./useCommandAction";
 import { Button } from "./ui/primitives";
 
@@ -62,38 +64,42 @@ export function deviceTrustState(
 export function deviceTrustLabel(state: DeviceTrustState): string {
   switch (state) {
     case "trusted":
-      return "신뢰된 기기";
+      return translate("security.device.trusted");
     case "untrusted":
-      return "임시 세션 (미등록)";
+      return translate("security.device.untrusted");
     case "unsupported":
-      return "기기 키 미지원";
+      return translate("security.device.unsupported");
     case "revoked":
-      return "기기 신뢰 해제됨";
+      return translate("security.device.revoked");
     case "missing":
-      return "기기 키 없음";
+      return translate("security.device.missing");
   }
 }
 
 export function assuranceLevelLabel(level: number | undefined): string {
-  return (level ?? 0) >= 1 ? "보안 수준: 높음" : "보안 수준: 기본";
+  return (level ?? 0) >= 1
+    ? translate("security.device.assuranceHigh")
+    : translate("security.device.assuranceBasic");
 }
 
 export function stepUpLabel(required: boolean): string {
-  return required ? "본인 확인: 필요" : "본인 확인: 완료";
+  return required
+    ? translate("security.device.stepUpRequired")
+    : translate("security.device.stepUpDone");
 }
 
 export function deviceTrustStateLabel(state: string | null | undefined): string {
   switch (state) {
     case "trusted":
-      return "신뢰됨";
+      return translate("security.device.state.trusted");
     case "expired":
-      return "만료됨";
+      return translate("security.device.state.expired");
     case "revoked":
-      return "폐기됨";
+      return translate("security.device.state.revoked");
     case "pending":
-      return "대기";
+      return translate("security.device.state.pending");
     default:
-      return "상태 확인 불가";
+      return translate("security.device.state.unknown");
   }
 }
 
@@ -115,17 +121,17 @@ export function deviceKeyStateLabel(state: unknown): string {
   switch (keyStateValue(state)) {
     case "active":
     case "ready":
-      return "키 상태: 활성";
+      return translate("security.device.key.active");
     case "retired":
     case "grace":
-      return "키 상태: 교체됨";
+      return translate("security.device.key.retired");
     case "revoked":
-      return "키 상태: 폐기됨";
+      return translate("security.device.key.revoked");
     case "missing":
     case "none":
-      return "키 상태: 없음";
+      return translate("security.device.key.missing");
     default:
-      return "키 상태: 확인 불가";
+      return translate("security.device.key.unknown");
   }
 }
 
@@ -138,7 +144,7 @@ export function passkeySyncKindLabel(kind: string | null | undefined): string {
     case "be_1":
     case "backup":
     case "backup_eligible":
-      return "동기화 패스키";
+      return translate("security.passkey.sync.synced");
     case "device_bound":
     case "device-bound":
     case "device":
@@ -146,9 +152,9 @@ export function passkeySyncKindLabel(kind: string | null | undefined): string {
     case "be0":
     case "be_0":
     case "non_synced":
-      return "기기 귀속 패스키";
+      return translate("security.passkey.sync.deviceBound");
     default:
-      return "종류 확인 불가";
+      return translate("security.passkey.sync.unknown");
   }
 }
 
@@ -168,18 +174,12 @@ function timestampIso(value: string | number | null | undefined): string | null 
 
 export function formatSecurityTimestamp(
   value: string | number | null | undefined,
-  fallback = "기록 없음",
+  fallback = translate("security.timestamp.none"),
 ): string {
   const iso = timestampIso(value);
   if (!iso) return fallback;
-  try {
-    return new Intl.DateTimeFormat("ko-KR", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(new Date(iso));
-  } catch {
-    return fallback;
-  }
+  const formatted = formatDateTime(iso);
+  return formatted === "-" ? fallback : formatted;
 }
 
 export interface SecuritySettingsProps {
@@ -199,6 +199,7 @@ export function SecuritySettings({
   initialDevices,
   initialPasskeys,
 }: SecuritySettingsProps) {
+  const { t } = useI18n();
   const [passkeyName, setPasskeyName] = useState("");
   const [codes, setCodes] = useState<string[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -313,19 +314,17 @@ export function SecuritySettings({
   return (
     <div className="settings-grid">
       <div className="ui-card settings-card">
-        <h2>이 기기</h2>
+        <h2>{t("security.device.title")}</h2>
         <p className="auth-note">{deviceTrustLabel(trustState)}</p>
         <p className="auth-note">{assuranceLevelLabel(deviceStatus?.assuranceLevel)}</p>
         {deviceStatus?.stepUpRequired !== undefined && (
           <p className="auth-note">{stepUpLabel(deviceStatus.stepUpRequired)}</p>
         )}
         {trustState === "unsupported" && (
-          <p className="auth-note">
-            이 브라우저에서는 기기 신뢰 등록을 사용할 수 없습니다. 임시 세션으로 계속 사용할 수 있습니다.
-          </p>
+          <p className="auth-note">{deviceTrustErrorMessage("unsupported")}</p>
         )}
         {trustState === "revoked" && (
-          <p className="auth-note">다시 로그인해 주세요.</p>
+          <p className="auth-note">{t("security.device.reloginNote")}</p>
         )}
         {trustState === "missing" && (
           <p className="auth-note">{deviceTrustErrorMessage("missing")}</p>
@@ -336,7 +335,7 @@ export function SecuritySettings({
           disabled={busy || registrationDisabled}
           onClick={() => void runMapped(() => registerTrustedDevice({ clientType: "web" }))}
         >
-          이 기기 신뢰 등록
+          {t("security.device.register")}
         </Button>
       </div>
       <form
@@ -349,25 +348,25 @@ export function SecuritySettings({
           });
         }}
       >
-        <h2>Passkey 추가</h2>
+        <h2>{t("security.passkey.addTitle")}</h2>
         <label className="settings-field-row" htmlFor="passkey-name">
-          <span>Passkey 이름</span>
+          <span>{t("security.passkey.nameLabel")}</span>
           <input
             id="passkey-name"
             value={passkeyName}
             onChange={(event) => setPasskeyName(event.target.value)}
             required
             maxLength={80}
-            placeholder="예: iPhone, 노트북"
+            placeholder={t("security.passkey.namePlaceholder")}
           />
         </label>
         <Button type="submit" variant="primary" size="sm" disabled={busy}>
-          Passkey 추가
+          {t("security.passkey.addButton")}
         </Button>
       </form>
       <div className="ui-card settings-card">
         <div className="settings-card-head">
-          <h2>등록된 기기</h2>
+          <h2>{t("security.devices.title")}</h2>
         </div>
         <ul className="auth-list">
           {devices.map((device) => (
@@ -376,9 +375,11 @@ export function SecuritySettings({
                 <span>{device.name}</span>
                 <span className="auth-note">
                   {device.client_type} · {deviceTrustStateLabel(device.trust_state)} ·{" "}
-                  {assuranceLevelLabel(device.assurance_level)} · 마지막 사용{" "}
-                  {formatSecurityTimestamp(device.last_seen_at)} ·{" "}
-                  {deviceKeyStateLabel(device.key_state)}
+                  {assuranceLevelLabel(device.assurance_level)} ·{" "}
+                  {t("security.device.lastUsed", {
+                    time: formatSecurityTimestamp(device.last_seen_at),
+                  })}{" "}
+                  · {deviceKeyStateLabel(device.key_state)}
                 </span>
               </div>
               {renamingDeviceId === device.id ? (
@@ -389,14 +390,14 @@ export function SecuritySettings({
                   }}
                 >
                   <input
-                    aria-label="기기 이름"
+                    aria-label={t("security.device.nameAria")}
                     value={renameValue}
                     onChange={(event) => setRenameValue(event.target.value)}
                     maxLength={120}
                     required
                   />
                   <Button type="submit" size="sm" disabled={busy}>
-                    저장
+                    {t("security.device.save")}
                   </Button>
                   <Button
                     size="sm"
@@ -404,7 +405,7 @@ export function SecuritySettings({
                     disabled={busy}
                     onClick={() => setRenamingDeviceId(null)}
                   >
-                    취소
+                    {t("security.device.cancel")}
                   </Button>
                 </form>
               ) : (
@@ -415,7 +416,7 @@ export function SecuritySettings({
                     disabled={busy}
                     onClick={() => beginRename(device)}
                   >
-                    이름 변경
+                    {t("security.device.rename")}
                   </Button>
                   <Button
                     size="sm"
@@ -423,7 +424,7 @@ export function SecuritySettings({
                     disabled={busy || device.trust_state === "revoked"}
                     onClick={() => void runWithStepUp(() => revokeDevice(device.id))}
                   >
-                    기기 폐기
+                    {t("security.device.revoke")}
                   </Button>
                 </div>
               )}
@@ -433,9 +434,9 @@ export function SecuritySettings({
       </div>
       <div className="ui-card settings-card">
         <div className="settings-card-head">
-          <h2>등록된 Passkey</h2>
+          <h2>{t("security.passkey.listTitle")}</h2>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void inspect()}>
-            Passkey·기기·세션 새로고침
+            {t("security.passkey.refresh")}
           </Button>
         </div>
         <ul className="auth-list">
@@ -444,11 +445,16 @@ export function SecuritySettings({
               <div>
                 <span>{item.label || "Passkey"}</span>
                 <span className="auth-note">
-                  {passkeySyncKindLabel(item.sync_kind)} · 등록{" "}
-                  {formatSecurityTimestamp(item.created_at)} · 최근 사용{" "}
-                  {item.last_used_at
-                    ? formatSecurityTimestamp(item.last_used_at)
-                    : "없음"}
+                  {passkeySyncKindLabel(item.sync_kind)} ·{" "}
+                  {t("security.passkey.registered", {
+                    time: formatSecurityTimestamp(item.created_at),
+                  })}{" "}
+                  ·{" "}
+                  {t("security.passkey.lastUsed", {
+                    time: item.last_used_at
+                      ? formatSecurityTimestamp(item.last_used_at)
+                      : t("security.passkey.lastUsedNone"),
+                  })}
                 </span>
               </div>
               <Button
@@ -459,18 +465,22 @@ export function SecuritySettings({
                   void runAuthorized(() => command("revoke-credential", { id: item.id }))
                 }
               >
-                Passkey 삭제
+                {t("security.passkey.delete")}
               </Button>
             </li>
           ))}
         </ul>
       </div>
       <div className="ui-card settings-card">
-        <h2>세션</h2>
+        <h2>{t("security.sessions.title")}</h2>
         <ul className="auth-list">
           {sessions.map((item) => (
             <li key={item.id}>
-              <span>{item.current ? "현재 세션" : "다른 세션"}</span>
+              <span>
+                {item.current
+                  ? t("security.sessions.current")
+                  : t("security.sessions.other")}
+              </span>
               <Button
                 size="sm"
                 variant="ghost"
@@ -485,7 +495,7 @@ export function SecuritySettings({
                   })
                 }
               >
-                세션 삭제
+                {t("security.sessions.delete")}
               </Button>
             </li>
           ))}
@@ -497,7 +507,7 @@ export function SecuritySettings({
           disabled={busy}
           onClick={() => void runAuthorized(() => command("revoke-all"))}
         >
-          모든 기기에서 로그아웃
+          {t("security.actions.logoutAll")}
         </Button>
         <Button
           size="sm"
@@ -508,15 +518,15 @@ export function SecuritySettings({
             })
           }
         >
-          복구 코드 새로 발행
+          {t("security.actions.newRecoveryCodes")}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runMapped(() => command("logout"))}>
-          로그아웃
+          {t("security.actions.logout")}
         </Button>
       </div>
       {codes.length > 0 && (
         <div className="ui-card settings-card">
-          <p>이번에만 표시됩니다. 안전한 별도 장소에 보관하세요. 이전 코드는 무효화되었습니다.</p>
+          <p>{t("security.recovery.note")}</p>
           <ul>
             {codes.map((value) => (
               <li key={value}>
@@ -525,12 +535,12 @@ export function SecuritySettings({
             ))}
           </ul>
           <Button size="sm" variant="ghost" onClick={() => setCodes([])}>
-            코드 숨기기
+            {t("security.recovery.hide")}
           </Button>
         </div>
       )}
       {error && <p role="alert">{error}</p>}
-      {busy && <p role="status">인증 요청 처리 중</p>}
+      {busy && <p role="status">{t("security.processing")}</p>}
     </div>
   );
 }

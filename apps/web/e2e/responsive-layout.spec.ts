@@ -505,7 +505,7 @@ test("Fold and Mobile keep an empty WidgetRail and scroll WidgetRail independent
   }
 });
 
-test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for app and settings shells (#593)", async ({
+test("Sidebar collapse narrows the layout rail to 41px on Desktop and Fold for app and settings shells (#593)", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -525,7 +525,7 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
       ).toHaveText(/정상/, { timeout: 20_000 });
     };
 
-    // ---- Desktop (1280x860) /app: 220px expanded -> 27px collapsed ----
+    // ---- Desktop (1280x860) /app: 220px expanded -> 41px collapsed ----
     await page.goto(`${origin}/app`);
     await waitForConnection();
     await waitForSidebarWidth(page, 220);
@@ -535,13 +535,13 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     expect(Math.abs(desktopExpanded.sidebar.width - 220)).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "사이드바 접기" }).click();
-    await waitForSidebarWidth(page, 27);
+    await waitForSidebarWidth(page, 41);
     const desktopCollapsed = await readSidebarMetrics(page);
     expect(desktopCollapsed.collapsed).toBe("true");
     expect(desktopCollapsed.layoutCollapsed).toBe("true");
-    expect(Math.abs(desktopCollapsed.sidebar.width - 27)).toBeLessThanOrEqual(1);
+    expect(Math.abs(desktopCollapsed.sidebar.width - 41)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(desktopCollapsed.main.width - desktopExpanded.main.width - 193),
+      Math.abs(desktopCollapsed.main.width - desktopExpanded.main.width - 179),
     ).toBeLessThanOrEqual(2);
 
     const expandButton = page.getByRole("button", { name: "사이드바 펼치기" });
@@ -573,7 +573,7 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
       fullPage: true,
     });
 
-    // Keyboard focus rings stay inside the 27px rail.
+    // Keyboard focus rings stay inside the 41px rail.
     const firstNavLink = page.locator(".app-sidebar .nav-item").first();
     await firstNavLink.focus();
     await page.keyboard.press("Shift+Tab");
@@ -598,9 +598,9 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     await expect(page).toHaveURL(/\/app$/);
     await expect(page.locator("main.companion")).toBeVisible();
 
-    // Reload keeps the stored collapsed state and the 27px rail.
+    // Reload keeps the stored collapsed state and the 41px rail.
     await page.reload();
-    await waitForSidebarWidth(page, 27);
+    await waitForSidebarWidth(page, 41);
     await expect(page.locator("main.companion")).toBeVisible();
     expect(await page.evaluate(() => window.localStorage.getItem("pda:sidebar-collapsed"))).toBe(
       "true",
@@ -608,7 +608,7 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     const reloaded = await readSidebarMetrics(page);
     expect(reloaded.collapsed).toBe("true");
     expect(reloaded.layoutCollapsed).toBe("true");
-    expect(Math.abs(reloaded.sidebar.width - 27)).toBeLessThanOrEqual(1);
+    expect(Math.abs(reloaded.sidebar.width - 41)).toBeLessThanOrEqual(1);
     await expect(page.getByRole("button", { name: "사이드바 펼치기" })).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -626,7 +626,7 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
       "true",
     );
 
-    // ---- Fold (1024x768) /app: 200px expanded -> 27px collapsed ----
+    // ---- Fold (1024x768) /app: 200px expanded -> 41px collapsed ----
     await page.setViewportSize({ width: 1024, height: 768 });
     await waitForSidebarWidth(page, 200);
     const foldExpanded = await readSidebarMetrics(page);
@@ -634,13 +634,13 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     expect(Math.abs(foldExpanded.sidebar.width - 200)).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "사이드바 접기" }).click();
-    await waitForSidebarWidth(page, 27);
+    await waitForSidebarWidth(page, 41);
     const foldCollapsed = await readSidebarMetrics(page);
     expect(foldCollapsed.collapsed).toBe("true");
     expect(foldCollapsed.layoutCollapsed).toBe("true");
-    expect(Math.abs(foldCollapsed.sidebar.width - 27)).toBeLessThanOrEqual(1);
+    expect(Math.abs(foldCollapsed.sidebar.width - 41)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(foldCollapsed.main.width - foldExpanded.main.width - 173),
+      Math.abs(foldCollapsed.main.width - foldExpanded.main.width - 159),
     ).toBeLessThanOrEqual(2);
     expectRailFits(foldCollapsed, "Fold /app collapsed");
 
@@ -655,7 +655,7 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
       "true",
     );
 
-    // ---- Settings shell (/settings/character): Desktop 220px -> 27px -> 220px ----
+    // ---- Settings shell (/settings/character): Desktop 220px -> 41px -> 220px ----
     await page.setViewportSize({ width: 1280, height: 860 });
     await page.goto(`${origin}/settings/character`);
     await expect(page.getByRole("heading", { name: "캐릭터 · 음성" })).toBeVisible({
@@ -670,13 +670,13 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     expect(Math.abs(settingsDesktopExpanded.sidebar.width - 220)).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "사이드바 접기" }).click();
-    await waitForSidebarWidth(page, 27);
+    await waitForSidebarWidth(page, 41);
     const settingsDesktopCollapsed = await readSidebarMetrics(page);
     expect(settingsDesktopCollapsed.layoutCollapsed).toBe("true");
-    expect(Math.abs(settingsDesktopCollapsed.sidebar.width - 27)).toBeLessThanOrEqual(1);
+    expect(Math.abs(settingsDesktopCollapsed.sidebar.width - 41)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(
-        settingsDesktopCollapsed.main.width - settingsDesktopExpanded.main.width - 193,
+        settingsDesktopCollapsed.main.width - settingsDesktopExpanded.main.width - 179,
       ),
     ).toBeLessThanOrEqual(2);
     expectRailFits(settingsDesktopCollapsed, "Desktop settings collapsed");
@@ -687,19 +687,19 @@ test("Sidebar collapse narrows the layout rail to 27px on Desktop and Fold for a
     expect(settingsDesktopReexpanded.layoutCollapsed).toBe("false");
     expect(Math.abs(settingsDesktopReexpanded.sidebar.width - 220)).toBeLessThanOrEqual(1);
 
-    // ---- Settings shell: Fold 200px -> 27px -> 200px ----
+    // ---- Settings shell: Fold 200px -> 41px -> 200px ----
     await page.setViewportSize({ width: 1024, height: 768 });
     await waitForSidebarWidth(page, 200);
     const settingsFoldExpanded = await readSidebarMetrics(page);
     expect(Math.abs(settingsFoldExpanded.sidebar.width - 200)).toBeLessThanOrEqual(1);
 
     await page.getByRole("button", { name: "사이드바 접기" }).click();
-    await waitForSidebarWidth(page, 27);
+    await waitForSidebarWidth(page, 41);
     const settingsFoldCollapsed = await readSidebarMetrics(page);
     expect(settingsFoldCollapsed.layoutCollapsed).toBe("true");
-    expect(Math.abs(settingsFoldCollapsed.sidebar.width - 27)).toBeLessThanOrEqual(1);
+    expect(Math.abs(settingsFoldCollapsed.sidebar.width - 41)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(settingsFoldCollapsed.main.width - settingsFoldExpanded.main.width - 173),
+      Math.abs(settingsFoldCollapsed.main.width - settingsFoldExpanded.main.width - 159),
     ).toBeLessThanOrEqual(2);
     expectRailFits(settingsFoldCollapsed, "Fold settings collapsed");
 

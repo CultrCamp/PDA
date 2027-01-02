@@ -28,12 +28,14 @@ import type {
 } from "./diagnostics";
 import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
 
 function FailureNotice({ failure }: { failure: DiagnosticsFailure }) {
+  const { t } = useI18n();
   if (failure.kind === "unavailable") {
     return (
       <p role="alert" className="notice diagnostics-unavailable" data-state="unavailable">
-        <strong>사용 불가</strong> · {failure.label}
+        <strong>{t("diagnostics.failure.unavailable")}</strong> · {failure.label}
       </p>
     );
   }
@@ -45,6 +47,7 @@ function FailureNotice({ failure }: { failure: DiagnosticsFailure }) {
 }
 
 export function DiagnosticsSettings() {
+  const { t } = useI18n();
   const timeZone = useDisplayTimezone();
   const [streams, setStreams] = useState<CaptureStreamSummary[] | null>(null);
   const [streamsError, setStreamsError] = useState<DiagnosticsFailure | null>(null);
@@ -78,7 +81,9 @@ export function DiagnosticsSettings() {
       if (signal?.aborted) return;
       setCaptureConfig(null);
       setCaptureError(
-        failure instanceof Error ? failure.message : "캡처 설정을 불러올 수 없습니다.",
+        failure instanceof Error
+          ? failure.message
+          : t("diagnostics.error.loadConfig"),
       );
     }
   }, []);
@@ -91,7 +96,9 @@ export function DiagnosticsSettings() {
     } catch (failure) {
       if (signal?.aborted) return;
       setCaptureError(
-        failure instanceof Error ? failure.message : "캡처 저장량을 불러올 수 없습니다.",
+        failure instanceof Error
+          ? failure.message
+          : t("diagnostics.error.loadSummary"),
       );
     }
   }, []);
@@ -121,7 +128,7 @@ export function DiagnosticsSettings() {
       setSteps(null);
       setSelectedStep(null);
       setStreamsError(
-        classifyDiagnosticsFailure(failure, "스트림을 불러올 수 없습니다."),
+        classifyDiagnosticsFailure(failure, t("diagnostics.error.loadStreams")),
       );
     }
   }, []);
@@ -166,7 +173,9 @@ export function DiagnosticsSettings() {
       },
       (failure: unknown) => {
         if (controller.signal.aborted) return;
-        setStepsError(classifyDiagnosticsFailure(failure, "단계를 불러올 수 없습니다."));
+        setStepsError(
+          classifyDiagnosticsFailure(failure, t("diagnostics.error.loadSteps")),
+        );
       },
     );
     return () => {
@@ -195,7 +204,9 @@ export function DiagnosticsSettings() {
       if (!controller.signal.aborted) setSelectedStep(detail);
     } catch (failure) {
       if (controller.signal.aborted) return;
-      setStepError(classifyDiagnosticsFailure(failure, "단계 본문을 불러올 수 없습니다."));
+      setStepError(
+        classifyDiagnosticsFailure(failure, t("diagnostics.error.loadStepBody")),
+      );
     } finally {
       if (!controller.signal.aborted) setStepLoading(false);
     }
@@ -210,7 +221,9 @@ export function DiagnosticsSettings() {
         redacted,
       });
     } catch (failure) {
-      setExportError(classifyDiagnosticsFailure(failure, "내보내기에 실패했습니다."));
+      setExportError(
+        classifyDiagnosticsFailure(failure, t("diagnostics.error.exportFailed")),
+      );
     } finally {
       setExporting(false);
     }
@@ -229,7 +242,10 @@ export function DiagnosticsSettings() {
       parsed > captureConfig.max_retention_days
     ) {
       setCaptureError(
-        `보존 기간은 ${captureConfig.min_retention_days}일에서 ${captureConfig.max_retention_days}일 사이여야 합니다.`,
+        t("diagnostics.error.retentionRange", {
+          min: captureConfig.min_retention_days,
+          max: captureConfig.max_retention_days,
+        }),
       );
       return;
     }
@@ -254,7 +270,9 @@ export function DiagnosticsSettings() {
         await Promise.all([loadCaptureConfig(), loadCaptureSummary()]);
       } else {
         setCaptureError(
-          failure instanceof Error ? failure.message : "캡처 설정을 저장할 수 없습니다.",
+          failure instanceof Error
+            ? failure.message
+            : t("diagnostics.error.saveConfig"),
         );
       }
     } finally {
@@ -277,7 +295,9 @@ export function DiagnosticsSettings() {
       await refreshStreams();
     } catch (failure) {
       setCaptureError(
-        failure instanceof Error ? failure.message : "캡처를 삭제할 수 없습니다.",
+        failure instanceof Error
+          ? failure.message
+          : t("diagnostics.error.deleteCaptures"),
       );
     } finally {
       setDeleting(false);
@@ -288,7 +308,7 @@ export function DiagnosticsSettings() {
     <div className="settings-grid diagnostics-settings">
       <section className="ui-card settings-card settings-grid-span diagnostics-capture-card">
         <div className="settings-card-head">
-          <h2>캡처</h2>
+          <h2>{t("diagnostics.capture.title")}</h2>
         </div>
         <div className="diagnostics-capture-controls">
           <label className="diagnostics-capture-toggle">
@@ -299,10 +319,10 @@ export function DiagnosticsSettings() {
               disabled={saving || captureConfig === null}
               onChange={(event) => setEnabled(event.target.checked)}
             />
-            콘텍스트 캡처
+            {t("diagnostics.capture.enabled")}
           </label>
           <label className="diagnostics-capture-retention">
-            보존 기간 (일)
+            {t("diagnostics.capture.retentionDays")}
             <input
               type="number"
               inputMode="numeric"
@@ -320,7 +340,7 @@ export function DiagnosticsSettings() {
             disabled={saving || captureConfig === null}
             onClick={() => void saveCapture()}
           >
-            저장
+            {t("diagnostics.capture.save")}
           </Button>
         </div>
         {captureError && (
@@ -331,24 +351,30 @@ export function DiagnosticsSettings() {
         {captureSummary && (
           <dl className="diagnostics-definition diagnostics-capture-summary">
             <div>
-              <dt>캡처 개수</dt>
-              <dd>{captureSummary.capture_count}개</dd>
+              <dt>{t("diagnostics.capture.count")}</dt>
+              <dd>
+                {t("diagnostics.capture.countValue", {
+                  count: captureSummary.capture_count,
+                })}
+              </dd>
             </div>
             <div>
-              <dt>저장 크기</dt>
+              <dt>{t("diagnostics.capture.storageSize")}</dt>
               <dd>{formatByteSize(captureSummary.total_bytes)}</dd>
             </div>
             <div>
-              <dt>가장 오래된 기록</dt>
+              <dt>{t("diagnostics.capture.oldest")}</dt>
               <dd>
                 {captureSummary.oldest_captured_at
                   ? formatDateTimeInZone(captureSummary.oldest_captured_at, timeZone)
-                  : "없음"}
+                  : t("operations.common.none")}
               </dd>
             </div>
           </dl>
         )}
-        <p className="diagnostics-capture-notice">임시 대화는 캡처되지 않습니다.</p>
+        <p className="diagnostics-capture-notice">
+          {t("diagnostics.capture.ephemeralNotice")}
+        </p>
         <div className="diagnostics-capture-actions">
           {confirmingDelete ? (
             <>
@@ -358,7 +384,7 @@ export function DiagnosticsSettings() {
                 disabled={deleting}
                 onClick={() => void deleteCaptures()}
               >
-                전체 삭제 확인
+                {t("diagnostics.capture.deleteConfirm")}
               </Button>
               <Button
                 size="sm"
@@ -366,7 +392,7 @@ export function DiagnosticsSettings() {
                 disabled={deleting}
                 onClick={() => setConfirmingDelete(false)}
               >
-                취소
+                {t("diagnostics.capture.cancel")}
               </Button>
             </>
           ) : (
@@ -378,7 +404,7 @@ export function DiagnosticsSettings() {
               }
               onClick={() => setConfirmingDelete(true)}
             >
-              캡처 전체 삭제
+              {t("diagnostics.capture.deleteAll")}
             </Button>
           )}
         </div>
@@ -386,20 +412,20 @@ export function DiagnosticsSettings() {
 
       <section className="ui-card settings-card">
         <div className="settings-card-head">
-          <h2>스트림</h2>
+          <h2>{t("diagnostics.streams.title")}</h2>
           <Button size="sm" variant="ghost" onClick={() => void refreshStreams()}>
-            새로고침
+            {t("diagnostics.streams.refresh")}
           </Button>
         </div>
         {streamsError && <FailureNotice failure={streamsError} />}
         {streams === null && !streamsError && (
           <p role="status" data-state="loading">
-            스트림 불러오는 중
+            {t("diagnostics.streams.loading")}
           </p>
         )}
         {streams !== null && streams.length === 0 && (
           <p role="status" data-state="empty">
-            캡처된 스트림이 없습니다.
+            {t("diagnostics.streams.empty")}
           </p>
         )}
         {streams !== null && streams.length > 0 && (
@@ -415,14 +441,18 @@ export function DiagnosticsSettings() {
                   }
                   onClick={() => setSelectedStream(stream)}
                 >
-                  <strong>{stream.character?.name ?? "캐릭터 없음"}</strong>
+                  <strong>
+                    {stream.character?.name ?? t("diagnostics.streams.noCharacter")}
+                  </strong>
                   <span className="diagnostics-meta">
                     {formatDateTimeInZone(stream.first_captured_at, timeZone)} –{" "}
                     {formatDateTimeInZone(stream.last_captured_at, timeZone)}
                   </span>
                   <span className="diagnostics-meta">
-                    {stream.step_count}단계 · 마지막{" "}
-                    {formatDateTimeInZone(stream.last_captured_at, timeZone)}
+                    {t("diagnostics.streams.meta", {
+                      count: stream.step_count,
+                      time: formatDateTimeInZone(stream.last_captured_at, timeZone),
+                    })}
                   </span>
                 </button>
               </li>
@@ -434,10 +464,10 @@ export function DiagnosticsSettings() {
       {selectedStream && (
         <section className="ui-card settings-card diagnostics-steps-card">
           <div className="settings-card-head">
-            <h2>단계</h2>
+            <h2>{t("diagnostics.steps.title")}</h2>
             <div className="diagnostics-export-controls">
               <fieldset className="diagnostics-export-mode">
-                <legend className="sr-only">내보내기 모드</legend>
+                <legend className="sr-only">{t("diagnostics.steps.exportMode")}</legend>
                 <label className="diagnostics-export-option">
                   <input
                     type="radio"
@@ -447,7 +477,7 @@ export function DiagnosticsSettings() {
                     disabled={exporting}
                     onChange={() => setRedacted(false)}
                   />
-                  원본
+                  {t("diagnostics.steps.raw")}
                 </label>
                 <label className="diagnostics-export-option">
                   <input
@@ -458,7 +488,7 @@ export function DiagnosticsSettings() {
                     disabled={exporting}
                     onChange={() => setRedacted(true)}
                   />
-                  본문 가림
+                  {t("diagnostics.steps.redacted")}
                 </label>
               </fieldset>
               <Button
@@ -467,7 +497,9 @@ export function DiagnosticsSettings() {
                 disabled={exporting || !steps || steps.steps.length === 0}
                 onClick={() => void exportStream()}
               >
-                {exporting ? "내보내는 중" : "JSON 내보내기"}
+                {exporting
+                  ? t("diagnostics.steps.exporting")
+                  : t("diagnostics.steps.exportJson")}
               </Button>
             </div>
           </div>
@@ -475,12 +507,12 @@ export function DiagnosticsSettings() {
           {stepsError && <FailureNotice failure={stepsError} />}
           {steps === null && !stepsError && (
             <p role="status" data-state="loading">
-              단계 불러오는 중
+              {t("diagnostics.steps.loading")}
             </p>
           )}
           {steps !== null && steps.steps.length === 0 && (
             <p role="status" data-state="empty">
-              캡처된 단계가 없습니다.
+              {t("diagnostics.steps.empty")}
             </p>
           )}
           {steps !== null && steps.steps.length > 0 && (
@@ -489,9 +521,11 @@ export function DiagnosticsSettings() {
                 <section
                   key={turn.turnId}
                   className="diagnostics-turn"
-                  aria-label={`턴 ${index + 1}`}
+                  aria-label={t("diagnostics.steps.turn", { number: index + 1 })}
                 >
-                  <h3 className="diagnostics-turn-title">턴 {index + 1}</h3>
+                  <h3 className="diagnostics-turn-title">
+                    {t("diagnostics.steps.turn", { number: index + 1 })}
+                  </h3>
                   <ol className="diagnostics-step-list">
                     {turn.steps.map((step) => {
                       const status = captureStepStatus(step);
@@ -516,7 +550,9 @@ export function DiagnosticsSettings() {
                                 <>
                                   {formatDateTimeInZone(step.started_at, timeZone)} ·{" "}
                                   {step.usage.total_tokens} tokens ·{" "}
-                                  {step.components.length}개 구성 요소
+                                  {t("diagnostics.steps.componentsCount", {
+                                    count: step.components.length,
+                                  })}
                                 </>
                               )}
                             </span>
@@ -540,59 +576,63 @@ export function DiagnosticsSettings() {
       {selectedStream && selectedStep && (
         <section className="ui-card settings-card settings-grid-span diagnostics-detail-card">
           <div className="settings-card-head">
-            <h2>구성 요소</h2>
+            <h2>{t("diagnostics.detail.title")}</h2>
             {stepLoading && (
               <span role="status" data-state="loading">
-                본문 불러오는 중
+                {t("diagnostics.detail.loading")}
               </span>
             )}
           </div>
           {stepError && <FailureNotice failure={stepError} />}
           <dl className="diagnostics-definition">
             <div>
-              <dt>요청 ID</dt>
+              <dt>{t("diagnostics.detail.requestId")}</dt>
               <dd>
                 <code>{selectedStep.request_id}</code>
               </dd>
             </div>
             <div>
-              <dt>추적 ID</dt>
+              <dt>{t("diagnostics.detail.traceId")}</dt>
               <dd>
                 <code>{selectedStep.trace_id}</code>
               </dd>
             </div>
             <div>
-              <dt>턴</dt>
+              <dt>{t("diagnostics.detail.turn")}</dt>
               <dd>
                 <code>{selectedStep.turn_id}</code>
               </dd>
             </div>
             <div>
-              <dt>모델</dt>
+              <dt>{t("diagnostics.detail.model")}</dt>
               <dd>{selectedStep.model}</dd>
             </div>
             <div>
-              <dt>결과</dt>
+              <dt>{t("diagnostics.detail.result")}</dt>
               <dd>
                 {captureOutcomeLabel(selectedStep.outcome)}
                 {selectedStep.error_code ? ` · ${selectedStep.error_code}` : ""}
               </dd>
             </div>
             <div>
-              <dt>사용량</dt>
+              <dt>{t("diagnostics.detail.usage")}</dt>
               <dd>
-                입력 {selectedStep.usage.input_tokens} · 출력{" "}
-                {selectedStep.usage.output_tokens} ·{" "}
-                {selectedStep.usage.measured ? "실측" : "추정"}
+                {t("diagnostics.detail.usageSummary", {
+                  input: selectedStep.usage.input_tokens,
+                  output: selectedStep.usage.output_tokens,
+                  mode: selectedStep.usage.measured
+                    ? t("diagnostics.detail.usageMeasured")
+                    : t("diagnostics.detail.usageEstimated"),
+                })}
               </dd>
             </div>
             <div>
-              <dt>설정 버전</dt>
+              <dt>{t("diagnostics.detail.settingsVersion")}</dt>
               <dd>
                 core v{selectedStep.settings.core_prompt_version} ·{" "}
                 {selectedStep.settings.bundle_version
                   ? `bundle v${selectedStep.settings.bundle_version}`
-                  : "bundle 없음"}{" "}
+                  : t("diagnostics.detail.bundleNone")}{" "}
                 · {selectedStep.settings.model}
               </dd>
             </div>
@@ -615,7 +655,9 @@ export function DiagnosticsSettings() {
                       <strong>{index + 1}</strong>
                       <span>{captureKindLabel(component.kind)}</span>
                       <code>{component.location}</code>
-                      <span>{component.chars}자</span>
+                      <span>
+                        {t("diagnostics.detail.chars", { count: component.chars })}
+                      </span>
                       <span>{component.tokens} tokens</span>
                       <span>offset {component.token_offset}</span>
                       {component.ref?.tool_call_id ? (
@@ -623,7 +665,7 @@ export function DiagnosticsSettings() {
                       ) : null}
                       {component.truncated ? (
                         <span className="diagnostics-badge" data-state="truncated">
-                          잘림
+                          {t("diagnostics.detail.truncated")}
                         </span>
                       ) : null}
                     </div>

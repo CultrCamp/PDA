@@ -1,5 +1,9 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import { LOCALE_OPTIONS } from "./i18n/locales.ts";
+import { setLocale, useI18n } from "./i18n/store.ts";
+import { isSupportedLocale } from "./i18n/types.ts";
+import type { SupportedLocale } from "./i18n/types.ts";
 import {
   draftToInput,
   emptyConnectionDraft,
@@ -26,7 +30,13 @@ type Props = {
   onRestart: () => Promise<void>;
 };
 
+export function changeBootstrapLocale(value: string): SupportedLocale | null {
+  if (!isSupportedLocale(value)) return null;
+  return setLocale(value, { persistCache: false });
+}
+
 export function BootstrapSetup({ status, onRestart }: Props) {
+  const { t, locale } = useI18n();
   const [token, setToken] = useState("");
   const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
     emptyConnectionDraft(
@@ -78,20 +88,20 @@ export function BootstrapSetup({ status, onRestart }: Props) {
       const result = await validateBootstrapConnection(token, bootstrapInput());
       if (result.valid) {
         setServerValid(true);
-        setMessage("서버 연결 정보를 확인했습니다.");
+        setMessage(t("setup.bootstrap.validated"));
       } else {
         setServerValid(false);
         const mapped: Record<string, SetupFieldError> = {};
         for (const item of result.errors) mapped[item.field] = item;
         setFieldErrors(mapped);
-        setError("서버 연결 정보를 확인해 주세요.");
+        setError(t("setup.bootstrap.invalid"));
       }
     } catch (failure) {
       setServerValid(false);
       setError(
         failure instanceof Error
           ? failure.message
-          : "서버 연결 정보를 확인할 수 없습니다.",
+          : t("setup.bootstrap.validateError"),
       );
     } finally {
       setBusy(false);
@@ -103,9 +113,9 @@ export function BootstrapSetup({ status, onRestart }: Props) {
     setError("");
     setMessage("");
     try {
-      await completeBootstrapConnection(token, bootstrapInput());
+      await completeBootstrapConnection(token, bootstrapInput(), locale);
       setRestarting(true);
-      setMessage("서버 설정을 저장했습니다. 서버를 다시 시작하는 중입니다.");
+      setMessage(t("setup.bootstrap.saved"));
       const deadline = Date.now() + 30000;
       let restarted = false;
       while (Date.now() < deadline) {
@@ -124,7 +134,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
         }
       }
       if (!restarted) {
-        setError("서버가 다시 시작되기를 기다리는 중입니다. 잠시 후 다시 확인해 주세요.");
+        setError(t("setup.bootstrap.restartTimeout"));
         return;
       }
       await onRestart();
@@ -139,7 +149,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
         setError(
           failure instanceof Error
             ? failure.message
-            : "서버 설정을 저장할 수 없습니다.",
+            : t("setup.bootstrap.saveError"),
         );
       }
     } finally {
@@ -151,7 +161,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
     return (
       <div className="setup-wizard">
         <p role="status">
-          {message || "서버 설정을 저장했습니다. 서버를 다시 시작하는 중입니다."}
+          {message || t("setup.bootstrap.saved")}
         </p>
         {error && (
           <p className="notice" role="alert">
@@ -159,7 +169,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           </p>
         )}
         <Button type="button" size="sm" hug disabled={busy} onClick={() => void onRestart()}>
-          다시 확인
+          {t("common.retry")}
         </Button>
       </div>
     );
@@ -167,17 +177,33 @@ export function BootstrapSetup({ status, onRestart }: Props) {
 
   return (
     <div className="setup-wizard">
+      <section aria-label={t("setup.locale.title")}>
+        <div className="provider-form-row">
+          <label htmlFor="bootstrap-locale">{t("setup.locale.selectLabel")}</label>
+          <select
+            id="bootstrap-locale"
+            value={locale}
+            onChange={(event) => {
+              changeBootstrapLocale(event.target.value);
+            }}
+          >
+            {LOCALE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
+
       <p role="note">
-        아직 설치용 설정 파일이 없습니다. 서버 표준 출력에 표시된 Setup Token과 서버 연결
-        정보(PostgreSQL·Redis 개별 필드)를 입력하면 서버가 설치용 YAML을 저장하고 다시
-        시작합니다. 이어서 같은 초기 설정 화면에서 소유자 Passkey와 Provider를 설정할 수
-        있습니다.
+        {t("setup.bootstrap.note")}
       </p>
 
       <form className="setup-form" onSubmit={(event) => void handleValidate(event)}>
-        <h2>서버 연결 정보</h2>
+        <h2>{t("setup.server.title")}</h2>
         <div className="provider-form-row">
-          <label htmlFor="bootstrap-token">Setup Token</label>
+          <label htmlFor="bootstrap-token">{t("setup.setupToken.label")}</label>
           <input
             id="bootstrap-token"
             type="password"
@@ -202,7 +228,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           onChange={handleFileStorageChange}
         />
         <Button type="submit" variant="primary" size="sm" hug disabled={busy}>
-          서버 연결 확인
+          {t("setup.bootstrap.validate")}
         </Button>
         {message && <p role="status">{message}</p>}
         {error && (
@@ -212,10 +238,9 @@ export function BootstrapSetup({ status, onRestart }: Props) {
         )}
       </form>
 
-      <section aria-label="서버 설정 저장">
+      <section aria-label={t("setup.bootstrap.saveSection")}>
         <p role="note">
-          서버 연결 정보를 확인한 뒤 저장하면 서버가 다시 시작되고 소유자 등록 단계로
-          이어집니다.
+          {t("setup.bootstrap.saveNote")}
         </p>
         <Button
           type="button"
@@ -225,7 +250,7 @@ export function BootstrapSetup({ status, onRestart }: Props) {
           disabled={busy || !serverValid}
           onClick={() => void handleComplete()}
         >
-          설정 저장 및 계속
+          {t("setup.bootstrap.save")}
         </Button>
       </section>
     </div>

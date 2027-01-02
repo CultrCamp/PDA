@@ -1,4 +1,5 @@
 import { chatRequest } from "./chat.ts";
+import { t } from "./i18n/store.ts";
 
 export type ExternalService = "ai" | "push" | "idp" | "mcp" | "remote_access";
 export type ExternalStatus = "available" | "unavailable" | "unconfigured" | "unknown";
@@ -19,33 +20,33 @@ export type AvailabilityRow = {
 };
 
 const EXTERNAL_ITEMS: readonly { readonly key: ExternalService; readonly label: string }[] = [
-  { key: "ai", label: "외부 AI" },
+  { key: "ai", get label() { return t("availability.external.ai"); } },
   { key: "push", label: "Push" },
   { key: "idp", label: "IdP" },
   { key: "mcp", label: "MCP" },
-  { key: "remote_access", label: "원격 접속" },
+  { key: "remote_access", get label() { return t("availability.external.remoteAccess"); } },
 ];
 
 const LOCAL_ITEMS: readonly { readonly key: LocalCapability; readonly label: string }[] = [
-  { key: "checks", label: "로컬 검사" },
-  { key: "alert", label: "로컬 알림" },
-  { key: "journal", label: "저널" },
+  { key: "checks", get label() { return t("availability.local.checks"); } },
+  { key: "alert", get label() { return t("availability.local.alert"); } },
+  { key: "journal", get label() { return t("availability.local.journal"); } },
 ];
 
 function statusLabel(status: string | undefined): string {
   switch (status) {
     case "available":
-      return "사용 가능";
+      return t("availability.state.available");
     case "unavailable":
-      return "사용 불가";
+      return t("availability.state.unavailable");
     case "unknown":
-      return "확인 불가";
+      return t("availability.state.unknown");
     case "unconfigured":
-      return "미설정";
+      return t("availability.state.unconfigured");
     case "valid":
-      return "유지";
+      return t("availability.state.valid");
     default:
-      return "확인 불가";
+      return t("availability.state.unknown");
   }
 }
 
@@ -71,7 +72,7 @@ export function availabilityRows(availability: Availability): AvailabilityRow[] 
   for (const item of LOCAL_ITEMS) {
     rows.push(row(`local.${item.key}`, item.label, availability.local?.[item.key]));
   }
-  rows.push(row("auth", "기존 인증", availability.auth));
+  rows.push(row("auth", t("availability.auth"), availability.auth));
   return rows;
 }
 
@@ -96,7 +97,7 @@ export function offlineAvailabilityRows(last?: Availability | null): Availabilit
       ),
     );
   }
-  rows.push(row("auth", "기존 인증", "valid"));
+  rows.push(row("auth", t("availability.auth"), "valid"));
   return rows;
 }
 

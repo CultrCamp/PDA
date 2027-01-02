@@ -32,6 +32,8 @@ import type {
 } from "./characterSpeech";
 import { VoicePlayer } from "./voicePlayer";
 import { Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
 
 function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
@@ -40,13 +42,14 @@ function formatNumber(value: number): string {
 function providerSourceLabel(
   providerId: string | null,
   providerKey: string | null,
+  t: I18n["t"],
 ): string {
   if (providerId === null) {
     if (providerKey && providerKey !== "injected") return providerKey;
-    if (providerKey === "injected") return "기본 소스";
-    return "소스 없음";
+    if (providerKey === "injected") return t("speech.preview.providerDefault");
+    return t("speech.preview.providerNone");
   }
-  return providerKey || "등록된 소스";
+  return providerKey || t("speech.preview.providerRegistered");
 }
 
 function speechText(result: SpeechPreviewResponse): string {
@@ -73,6 +76,7 @@ export function SpeechPreviewPanel({
   characterId: string;
   disabled?: boolean;
 }) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const [intent, setIntent] = useState<"" | IntentLabel>("");
   const [situation, setSituation] = useState<SituationLabel>("normal");
@@ -113,7 +117,7 @@ export function SpeechPreviewPanel({
 
   function stopPlayback() {
     const player = playerRef.current;
-    if (player) player.stop("미리 듣기 중지됨");
+    if (player) player.stop(t("speech.preview.stopped"));
     setPlaying(false);
   }
 
@@ -122,15 +126,15 @@ export function SpeechPreviewPanel({
     if (!audio) return;
     const chunks = splitPcmChunks(audio.data, PREVIEW_CHUNK_BYTES);
     if (chunks.length === 0) {
-      setError("미리 듣기 오디오 데이터를 재생할 수 없습니다.");
+      setError(t("speech.preview.audioError"));
       return;
     }
     if (!playerRef.current) {
       playerRef.current = new VoicePlayer((nextStatus) => {
         setPlaybackStatus(nextStatus);
         if (
-          nextStatus === "음성 재생 완료" ||
-          nextStatus === "음성 합성 결과가 없습니다."
+          nextStatus === t("speech.performance.complete") ||
+          nextStatus === t("speech.performance.noResult")
         ) {
           setPlaying(false);
         }
@@ -176,15 +180,13 @@ export function SpeechPreviewPanel({
         reason.status === 409 &&
         reason.code === "preview_in_progress"
       ) {
-        setError("미리 듣기가 이미 진행 중입니다. 잠시 후 다시 시도해 주세요.");
+        setError(t("speech.preview.inProgress"));
       } else if (
         reason instanceof ChatRequestError &&
         reason.status === 409 &&
         reason.code === "speech_profile_version_conflict"
       ) {
-        setError(
-          "표현 프로파일이 변경되었습니다. 최신 버전을 불러왔습니다. 다시 미리 들어 주세요.",
-        );
+        setError(t("speech.preview.versionConflict"));
         try {
           const latest = await readSpeechProfile(characterId);
           setProfileVersion(latest.version);
@@ -192,9 +194,9 @@ export function SpeechPreviewPanel({
           // Keep the previous version; the next request reports conflicts again.
         }
       } else if (reason instanceof ChatRequestError) {
-        setError(reason.message || "미리 듣기를 요청하지 못했습니다.");
+        setError(reason.message || t("speech.preview.requestError"));
       } else {
-        setError("미리 듣기를 요청하지 못했습니다.");
+        setError(t("speech.preview.requestError"));
       }
     } finally {
       setLoading(false);
@@ -230,24 +232,22 @@ export function SpeechPreviewPanel({
   }
   const bindingProviderLabel = (providerId: string | null): string => {
     if (providerId === null) {
-      return providerSourceLabel(null, injectedProviderKey);
+      return providerSourceLabel(null, injectedProviderKey, t);
     }
-    return providerKeys.get(providerId) ?? "등록된 소스";
+    return providerKeys.get(providerId) ?? t("speech.preview.providerRegistered");
   };
 
   return (
-    <section aria-label="발화 미리 듣기" className="speech-preview-panel">
-      <h3>발화 미리 듣기</h3>
-      <p className="provider-meta">
-        저장된 표현 설정으로 같은 문장을 미리 듣습니다.
-      </p>
+    <section aria-label={t("speech.preview.aria")} className="speech-preview-panel">
+      <h3>{t("speech.preview.title")}</h3>
+      <p className="provider-meta">{t("speech.preview.note")}</p>
       <form
         className="speech-preview-form"
-        aria-label="미리 듣기 입력"
+        aria-label={t("speech.preview.formAria")}
         onSubmit={(event) => void requestPreview(event)}
       >
         <label htmlFor="speech-preview-text">
-          문장
+          {t("speech.preview.text")}
           <input
             id="speech-preview-text"
             type="text"
@@ -255,19 +255,19 @@ export function SpeechPreviewPanel({
             disabled={disabled || loading}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="미리 들을 문장을 입력하세요."
+            placeholder={t("speech.preview.textPlaceholder")}
           />
         </label>
         <div className="speech-preview-row">
           <label htmlFor="speech-preview-intent">
-            의도
+            {t("speech.preview.intent")}
             <select
               id="speech-preview-intent"
               disabled={disabled || loading}
               value={intent}
               onChange={(e) => setIntent(e.target.value as "" | IntentLabel)}
             >
-              <option value="">자동</option>
+              <option value="">{t("speech.preview.intentAuto")}</option>
               {INTENT_KEYS.map((key) => (
                 <option key={key} value={key}>
                   {INTENT_LABELS[key]}
@@ -276,7 +276,7 @@ export function SpeechPreviewPanel({
             </select>
           </label>
           <label htmlFor="speech-preview-situation">
-            상황
+            {t("speech.preview.situation")}
             <select
               id="speech-preview-situation"
               disabled={disabled || loading}
@@ -299,10 +299,10 @@ export function SpeechPreviewPanel({
             checked={workContext}
             onChange={(e) => setWorkContext(e.target.checked)}
           />
-          업무 맥락
+          {t("speech.preview.workContext")}
         </label>
         <Button type="submit" variant="primary" size="sm" hug disabled={disabled || loading || !text.trim()}>
-          {loading ? "미리 듣는 중…" : "미리 듣기"}
+          {loading ? t("speech.preview.loading") : t("speech.preview.submit")}
         </Button>
       </form>
       {error && <p role="alert">{error}</p>}
@@ -316,7 +316,7 @@ export function SpeechPreviewPanel({
                 disabled={disabled || loading}
                 onClick={playing ? stopPlayback : play}
               >
-                {playing ? "중지" : "재생"}
+                {playing ? t("speech.preview.stop") : t("speech.preview.play")}
               </Button>
             )}
             {playbackStatus && (
@@ -327,70 +327,104 @@ export function SpeechPreviewPanel({
           </div>
           {(!result.audio || result.text_fallback) && (
             <div className="speech-preview-fallback">
-              <p role="status">
-                오디오를 생성하지 못해 텍스트 폴백으로 표시합니다.
-              </p>
+              <p role="status">{t("speech.preview.textFallback")}</p>
               <p className="speech-preview-fallback-text">
                 {speechText(result)}
               </p>
             </div>
           )}
 
-          <h4>발화 정보</h4>
+          <h4>{t("speech.preview.utteranceTitle")}</h4>
           <dl className="character-meta">
-            <dt>감정</dt>
+            <dt>{t("speech.preview.emotion")}</dt>
             <dd>
               {CANONICAL_EMOTION_LABELS[result.ir.emotion.primary]}
               {result.ir.emotion.secondary
                 ? ` / ${CANONICAL_EMOTION_LABELS[result.ir.emotion.secondary]}`
                 : ""}
-              {" · "}강도 {formatNumber(result.ir.emotion.intensity)}
+              {" · "}
+              {t("speech.preview.intensity")}{" "}
+              {formatNumber(result.ir.emotion.intensity)}
             </dd>
-            <dt>의도 / 상황</dt>
+            <dt>{t("speech.preview.intentSituation")}</dt>
             <dd>
               {INTENT_LABELS[result.ir.intent]} /{" "}
               {SITUATION_LABELS[result.ir.situation]}
             </dd>
-            <dt>업무 맥락</dt>
-            <dd>{result.ir.work_context ? "예" : "아니오"}</dd>
-            <dt>전달값</dt>
+            <dt>{t("speech.preview.workContext")}</dt>
             <dd>
-              스타일{" "}
-              {result.ir.delivery.style.length
-                ? result.ir.delivery.style.join(", ")
-                : "없음"}{" "}
-              · 속도 {formatNumber(result.ir.delivery.rate)} · 피치{" "}
-              {formatNumber(result.ir.delivery.pitch_semitones)}반음 · 볼륨{" "}
-              {formatNumber(result.ir.delivery.gain_db)}dB · 숨결{" "}
-              {formatNumber(result.ir.delivery.breathiness)} · 피치 변화{" "}
-              {formatNumber(result.ir.delivery.pitch_variation)} · 전환 완화{" "}
-              {formatNumber(result.ir.delivery.transition_smoothing)} · 음색 보존{" "}
-              {result.ir.delivery.preserve_voice_identity ? "예" : "아니오"}
+              {result.ir.work_context
+                ? t("speech.preview.yes")
+                : t("speech.preview.no")}
             </dd>
-            <dt>프로필 / 매핑 버전</dt>
+            <dt>{t("speech.preview.delivery")}</dt>
             <dd>
-              프로필 v{result.profile_version} · 매핑 v{result.mapping_version} ·
-              캐릭터 v{result.character_version}
+              {[
+                `${t("speech.preview.style")} ${
+                  result.ir.delivery.style.length
+                    ? result.ir.delivery.style.join(", ")
+                    : t("speech.preview.none")
+                }`,
+                t("speech.preview.rate", {
+                  value: formatNumber(result.ir.delivery.rate),
+                }),
+                t("speech.preview.pitchSemitones", {
+                  value: formatNumber(result.ir.delivery.pitch_semitones),
+                }),
+                t("speech.preview.volumeDb", {
+                  value: formatNumber(result.ir.delivery.gain_db),
+                }),
+                t("speech.preview.breathiness", {
+                  value: formatNumber(result.ir.delivery.breathiness),
+                }),
+                t("speech.preview.pitchVariation", {
+                  value: formatNumber(result.ir.delivery.pitch_variation),
+                }),
+                t("speech.preview.transitionSmoothing", {
+                  value: formatNumber(
+                    result.ir.delivery.transition_smoothing,
+                  ),
+                }),
+                t("speech.preview.preserveVoiceIdentity", {
+                  yes: result.ir.delivery.preserve_voice_identity
+                    ? t("speech.preview.yes")
+                    : t("speech.preview.no"),
+                }),
+              ].join(" · ")}
+            </dd>
+            <dt>{t("speech.preview.versions")}</dt>
+            <dd>
+              {t("speech.preview.versionsValue", {
+                profile: result.profile_version,
+                mapping: result.mapping_version,
+                character: result.character_version,
+              })}
             </dd>
           </dl>
 
-          <h5>세그먼트</h5>
+          <h5>{t("speech.preview.segmentsTitle")}</h5>
           <ol className="speech-segment-list">
             {result.ir.segments.map((segment) => {
               if (segment.type === "speech") {
                 return (
                   <li key={segment.id}>
                     <span className="speech-segment-type">
-                      말하기
+                      {t("speech.preview.segmentSpeech")}
                     </span>
                     {segment.text}
                     {segment.emotion && (
                       <span className="provider-meta">
                         {" "}·{" "}
-                        {CANONICAL_EMOTION_LABELS[segment.emotion.primary]} 강도{" "}
+                        {CANONICAL_EMOTION_LABELS[segment.emotion.primary]}{" "}
+                        {t("speech.preview.intensity")}{" "}
                         {formatNumber(segment.emotion.intensity)}
                         {segment.emotion.secondary
-                          ? ` · 보조 ${CANONICAL_EMOTION_LABELS[segment.emotion.secondary]}`
+                          ? ` · ${t("speech.preview.secondaryEmotion", {
+                              emotion:
+                                CANONICAL_EMOTION_LABELS[
+                                  segment.emotion.secondary
+                                ],
+                            })}`
                           : ""}
                       </span>
                     )}
@@ -401,7 +435,7 @@ export function SpeechPreviewPanel({
                 return (
                   <li key={segment.id}>
                     <span className="speech-segment-type">
-                      멈춤
+                      {t("speech.preview.segmentPause")}
                     </span>
                     {segment.duration_ms}ms
                   </li>
@@ -410,45 +444,44 @@ export function SpeechPreviewPanel({
               return (
                 <li key={segment.id}>
                   <span className="speech-segment-type">
-                    비언어
+                    {t("speech.preview.segmentVocalization")}
                   </span>
-                  {VOCALIZATION_LABELS[segment.event]} · 강도{" "}
+                  {VOCALIZATION_LABELS[segment.event]} ·{" "}
+                  {t("speech.preview.intensity")}{" "}
                   {formatNumber(segment.intensity)}
                 </li>
               );
             })}
           </ol>
 
-          <h4>표현 결과 및 손실</h4>
+          <h4>{t("speech.preview.resultTitle")}</h4>
           <dl className="character-meta">
-            <dt>템플릿</dt>
-            <dd>
-              {result.compiled.template_family}
-            </dd>
-            <dt>매핑 버전</dt>
+            <dt>{t("speech.preview.template")}</dt>
+            <dd>{result.compiled.template_family}</dd>
+            <dt>{t("speech.preview.mappingVersion")}</dt>
             <dd>v{result.mapping_version}</dd>
-            <dt>음성 모델</dt>
+            <dt>{t("speech.preview.voiceModel")}</dt>
             <dd>
               {result.compiled.provider} · {result.compiled.model}
             </dd>
-            <dt>음성 / 언어</dt>
+            <dt>{t("speech.preview.voiceLanguage")}</dt>
             <dd>
-              {result.compiled.voice ?? "지정 없음"} /{" "}
+              {result.compiled.voice ?? t("speech.preview.unspecified")} /{" "}
               {result.compiled.language}
             </dd>
-            <dt>컴파일된 지시</dt>
-            <dd>{result.compiled.instruction ?? "없음"}</dd>
+            <dt>{t("speech.preview.compiledInstruction")}</dt>
+            <dd>{result.compiled.instruction ?? t("speech.preview.none")}</dd>
             {result.compiled.preset_style && (
               <>
-                <dt>프리셋 스타일</dt>
+                <dt>{t("speech.preview.presetStyle")}</dt>
                 <dd>{result.compiled.preset_style}</dd>
               </>
             )}
           </dl>
 
-          <h5>표현 손실</h5>
+          <h5>{t("speech.preview.lossTitle")}</h5>
           {featureEntries.length === 0 ? (
-            <p className="provider-meta">보고된 손실이 없습니다.</p>
+            <p className="provider-meta">{t("speech.preview.noLoss")}</p>
           ) : (
             <ul className="speech-loss-list">
               {featureEntries.map(([feature, outcome]) => {
@@ -457,11 +490,16 @@ export function SpeechPreviewPanel({
                   outcome,
                   result.loss_report.warnings,
                 );
+                const outcomeLabel = lossOutcomeLabel(outcome);
+                const featureLabel = featureNameLabel(feature);
                 return (
                   <li key={feature} data-outcome={outcome}>
-                    <span>{lossOutcomeLabel(outcome)}</span> ·{" "}
-                    {featureNameLabel(feature)}
-                    {reason ? ` · 요청됨 · 사유 ${reasonCodeLabel(reason)}` : ""}
+                    <span>{outcomeLabel}</span> · {featureLabel}
+                    {reason
+                      ? ` · ${t("speech.preview.requestedReason", {
+                          reason: reasonCodeLabel(reason),
+                        })}`
+                      : ""}
                   </li>
                 );
               })}
@@ -469,7 +507,7 @@ export function SpeechPreviewPanel({
           )}
           {result.loss_report.warnings.length > 0 && (
             <div>
-              <h5>경고</h5>
+              <h5>{t("speech.preview.warningsTitle")}</h5>
               <ul className="speech-loss-list">
                 {result.loss_report.warnings.map((warning) => (
                   <li key={warning}>{reasonCodeLabel(warning)}</li>
@@ -480,49 +518,59 @@ export function SpeechPreviewPanel({
 
           {resolution && (
             <>
-              <h4>음성 선택</h4>
+              <h4>{t("speech.preview.selectionTitle")}</h4>
               <dl className="character-meta">
-                <dt>결과</dt>
+                <dt>{t("speech.preview.outcome")}</dt>
                 <dd>{resolutionOutcomeLabel(resolution)}</dd>
                 {resolution.selected && selectedEvaluation && (
                   <>
-                    <dt>선택한 음성</dt>
+                    <dt>{t("speech.preview.selectedVoice")}</dt>
                     <dd>
                       {bindingRoleLabel(resolution.selected.role)} ·{" "}
                       {bindingProviderLabel(resolution.selected.provider_id)} /{" "}
-                      {resolution.selected.model_id || "없음"} · 음성{" "}
-                      {resolution.selected.voice ?? "지정 없음"} · 언어{" "}
-                      {resolution.selected.language ?? "지정 없음"} · 리전{" "}
-                      {resolution.selected.region ?? "지정 없음"}
+                      {resolution.selected.model_id || t("speech.preview.none")}{" "}
+                      · {t("speech.preview.voice")}{" "}
+                      {resolution.selected.voice ??
+                        t("speech.preview.unspecified")}{" "}
+                      · {t("speech.preview.language")}{" "}
+                      {resolution.selected.language ??
+                        t("speech.preview.unspecified")}{" "}
+                      · {t("speech.preview.region")}{" "}
+                      {resolution.selected.region ??
+                        t("speech.preview.unspecified")}
                     </dd>
                     {selectedEvaluation.combination && (
                       <>
-                        <dt>조합 근거</dt>
+                        <dt>{t("speech.preview.combinationEvidence")}</dt>
                         <dd>
                           {evidenceLabel(
                             selectedEvaluation.combination.evidence,
                           )}
                         </dd>
-                        <dt>표현 구성</dt>
+                        <dt>{t("speech.preview.combinationComponents")}</dt>
                         <dd>
                           {selectedEvaluation.combination.components
-                            .map(
-                              (component) =>
-                                `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}${component.code ? ` (${reasonCodeLabel(component.code)})` : ""}`,
-                            )
+                            .map((component) => {
+                              const label = `${componentNameLabel(component.component)} ${combinationStatusLabel(component.status)}`;
+                              return component.code
+                                ? `${label} (${reasonCodeLabel(component.code)})`
+                                : label;
+                            })
                             .join(" · ")}
                         </dd>
                       </>
                     )}
-                    <dt>필수 표현</dt>
+                    <dt>{t("speech.preview.requiredFeatures")}</dt>
                     <dd>
                       {requiredFeatures.length === 0
-                        ? "없음"
+                        ? t("speech.preview.none")
                         : requiredFeatures
-                            .map(
-                              (feature) =>
-                                `${featureNameLabel(feature.feature)} ${feature.status === "applied" ? "충족" : "미충족"}`,
-                            )
+                            .map((feature) => {
+                              const name = featureNameLabel(feature.feature);
+                              return feature.status === "applied"
+                                ? `${name} ${t("speech.preview.satisfied")}`
+                                : `${name} ${t("speech.preview.unsatisfied")}`;
+                            })
                             .join(" · ")}
                     </dd>
                   </>
@@ -530,26 +578,32 @@ export function SpeechPreviewPanel({
                 {resolution.text_fallback &&
                   resolution.text_fallback_reason && (
                     <>
-                      <dt>대체 사유</dt>
+                      <dt>{t("speech.preview.fallbackReason")}</dt>
                       <dd>
                         {reasonCodeLabel(resolution.text_fallback_reason)}
                       </dd>
                     </>
                   )}
               </dl>
-              <h5>시도 내역</h5>
+              <h5>{t("speech.preview.attemptsTitle")}</h5>
               {resolution.bindings.length === 0 ? (
-                <p className="provider-meta">평가된 음성이 없습니다.</p>
+                <p className="provider-meta">
+                  {t("speech.preview.noAttempts")}
+                </p>
               ) : (
                 <ul className="speech-loss-list">
                   {resolution.bindings.map((evaluation) => (
                     <li key={evaluation.index}>
-                      시도 {evaluation.index + 1} ·{" "}
-                      {bindingRoleLabel(evaluation.binding.role)} ·{" "}
+                      {t("speech.preview.attempt", {
+                        index: evaluation.index + 1,
+                      })}{" "}
+                      · {bindingRoleLabel(evaluation.binding.role)} ·{" "}
                       {bindingProviderLabel(evaluation.binding.provider_id)} /{" "}
-                      {evaluation.binding.model_id || "없음"} · 음성{" "}
-                      {evaluation.binding.voice ?? "지정 없음"} ·{" "}
-                      {attemptStatusLabel(evaluation.status)}
+                      {evaluation.binding.model_id || t("speech.preview.none")}{" "}
+                      · {t("speech.preview.voice")}{" "}
+                      {evaluation.binding.voice ??
+                        t("speech.preview.unspecified")}{" "}
+                      · {attemptStatusLabel(evaluation.status)}
                       {evaluation.failure
                         ? ` · ${reasonCodeLabel(evaluation.failure)}`
                         : ""}
@@ -566,42 +620,52 @@ export function SpeechPreviewPanel({
                 </ul>
               )}
 
-              <h4>사용량</h4>
+              <h4>{t("speech.preview.usageTitle")}</h4>
               <dl className="character-meta">
-                <dt>음성 소스 / 모델</dt>
+                <dt>{t("speech.preview.usageSourceModel")}</dt>
                 <dd>
                   {result.usage.attempts === 0
-                    ? "없음"
+                    ? t("speech.preview.none")
                     : providerSourceLabel(
                         result.usage.provider_id,
                         result.usage.provider_key,
+                        t,
                       )}{" "}
-                  / {result.usage.model || "없음"}
+                  / {result.usage.model || t("speech.preview.none")}
                 </dd>
-                <dt>결과</dt>
+                <dt>{t("speech.preview.outcome")}</dt>
                 <dd>
                   {usageOutcomeLabel(result.usage.outcome)}
                   {result.usage.error_code
                     ? ` · ${reasonCodeLabel(result.usage.error_code)}`
                     : ""}
                 </dd>
-                <dt>지연</dt>
+                <dt>{t("speech.preview.latency")}</dt>
                 <dd>
                   {result.usage.latency_ms}ms ·{" "}
-                  {result.usage.measured ? "실측" : "미실측"}
+                  {result.usage.measured
+                    ? t("speech.preview.measured")
+                    : t("speech.preview.unmeasured")}
                 </dd>
               </dl>
 
               {result.errors.length > 0 && (
                 <>
-                  <h4>오류</h4>
+                  <h4>{t("speech.preview.errorsTitle")}</h4>
                   <ul className="speech-loss-list">
                     {result.errors.map((item, index) => (
                       <li
                         key={`${item.binding_index}-${item.stage}-${item.code}-${index}`}
                       >
-                        시도 {item.binding_index + 1} · {bindingRoleLabel(item.role)} ·{" "}
-                        {providerSourceLabel(item.provider_id, item.provider_key)}{" "}
+                        {t("speech.preview.attempt", {
+                          index: item.binding_index + 1,
+                        })}{" "}
+                        · {bindingRoleLabel(item.role)} ·{" "}
+                        {providerSourceLabel(
+                          item.provider_id,
+                          item.provider_key,
+                          t,
+                        )}{" "}
                         · {errorStageLabel(item.stage)} ·{" "}
                         {reasonCodeLabel(item.code)}
                       </li>

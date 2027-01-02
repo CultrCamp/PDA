@@ -1,5 +1,7 @@
 // Pure notification channel, routing, and allowlist helpers shared by UI and tests.
 
+import { t } from "./i18n/store.ts";
+
 export type Severity = "CRITICAL" | "HIGH" | "NORMAL" | "LOW" | "SILENT";
 export type ChannelKind = "smtp" | "webhook" | "mqtt";
 export type WebhookAuthType = "none" | "bearer" | "header";
@@ -16,25 +18,47 @@ export const SEVERITIES: readonly Severity[] = [
 export const CHANNEL_KINDS: readonly ChannelKind[] = ["smtp", "webhook", "mqtt"];
 
 export const CHANNEL_LABELS: Record<ChannelKind, string> = {
-  smtp: "SMTP",
-  webhook: "Webhook",
-  mqtt: "MQTT",
+  get smtp() {
+    return t("notifications.channel.smtp");
+  },
+  get webhook() {
+    return t("notifications.channel.webhook");
+  },
+  get mqtt() {
+    return t("notifications.channel.mqtt");
+  },
 };
 
 export const WEBHOOK_AUTH_TYPES: readonly WebhookAuthType[] = ["none", "bearer", "header"];
 
 export const WEBHOOK_AUTH_LABELS: Record<WebhookAuthType, string> = {
-  none: "없음",
-  bearer: "Bearer",
-  header: "헤더",
+  get none() {
+    return t("notifications.webhookAuth.none");
+  },
+  get bearer() {
+    return t("notifications.webhookAuth.bearer");
+  },
+  get header() {
+    return t("notifications.webhookAuth.header");
+  },
 };
 
 export const TEST_STATUS_LABELS: Record<ChannelTestStatus, string> = {
-  sent: "발송됨",
-  failed: "실패",
-  timeout: "시간 초과",
-  rejected: "거부됨",
-  unknown: "결과 불명",
+  get sent() {
+    return t("notifications.testStatus.sent");
+  },
+  get failed() {
+    return t("notifications.testStatus.failed");
+  },
+  get timeout() {
+    return t("notifications.testStatus.timeout");
+  },
+  get rejected() {
+    return t("notifications.testStatus.rejected");
+  },
+  get unknown() {
+    return t("notifications.testStatus.unknown");
+  },
 };
 
 export type SmtpChannelView = {
@@ -230,12 +254,54 @@ export type RoutingFieldRule = {
 export type RoutingField = keyof RoutingDraft;
 
 export const ROUTING_FIELD_RULES: Record<RoutingField, RoutingFieldRule> = {
-  timeout_seconds: { label: "응답 제한(초)", min: 1, max: 120, integer: true },
-  max_attempts: { label: "최대 시도", min: 1, max: 10, integer: true },
-  base_delay_seconds: { label: "기본 간격(초)", min: 1, max: 3600, integer: true },
-  max_delay_seconds: { label: "최대 간격(초)", min: 1, max: 86400, integer: true },
-  expires_after_seconds: { label: "만료(초)", min: 60, max: 604800, integer: true },
-  jitter_ratio: { label: "지터 비율", min: 0, max: 1, integer: false },
+  timeout_seconds: {
+    get label() {
+      return t("notifications.routing.timeoutSeconds");
+    },
+    min: 1,
+    max: 120,
+    integer: true,
+  },
+  max_attempts: {
+    get label() {
+      return t("notifications.routing.maxAttempts");
+    },
+    min: 1,
+    max: 10,
+    integer: true,
+  },
+  base_delay_seconds: {
+    get label() {
+      return t("notifications.routing.baseDelaySeconds");
+    },
+    min: 1,
+    max: 3600,
+    integer: true,
+  },
+  max_delay_seconds: {
+    get label() {
+      return t("notifications.routing.maxDelaySeconds");
+    },
+    min: 1,
+    max: 86400,
+    integer: true,
+  },
+  expires_after_seconds: {
+    get label() {
+      return t("notifications.routing.expiresAfterSeconds");
+    },
+    min: 60,
+    max: 604800,
+    integer: true,
+  },
+  jitter_ratio: {
+    get label() {
+      return t("notifications.routing.jitterRatio");
+    },
+    min: 0,
+    max: 1,
+    integer: false,
+  },
 };
 
 export function emptyChannelMap(): Record<Severity, ChannelKind[]> {
@@ -307,17 +373,33 @@ function parseRoutingField(
 ): { ok: true; value: number } | { ok: false; message: string } {
   const trimmed = raw.trim();
   if (trimmed === "") {
-    return { ok: false, message: `${rule.label} 값을 입력해 주세요.` };
+    return {
+      ok: false,
+      message: t("notifications.routing.error.required", { label: rule.label }),
+    };
   }
   const value = Number(trimmed);
   if (!Number.isFinite(value)) {
-    return { ok: false, message: `${rule.label} 값이 올바르지 않습니다.` };
+    return {
+      ok: false,
+      message: t("notifications.routing.error.invalid", { label: rule.label }),
+    };
   }
   if (rule.integer && !Number.isInteger(value)) {
-    return { ok: false, message: `${rule.label} 값은 정수여야 합니다.` };
+    return {
+      ok: false,
+      message: t("notifications.routing.error.integer", { label: rule.label }),
+    };
   }
   if (value < rule.min || value > rule.max) {
-    return { ok: false, message: `${rule.label} 값은 ${rule.min}~${rule.max} 범위여야 합니다.` };
+    return {
+      ok: false,
+      message: t("notifications.routing.error.range", {
+        label: rule.label,
+        min: rule.min,
+        max: rule.max,
+      }),
+    };
   }
   return { ok: true, value };
 }
@@ -337,7 +419,7 @@ export function buildRouting(
     const base = parsed.base_delay_seconds;
     const max = parsed.max_delay_seconds;
     if (base !== undefined && max !== undefined && max < base) {
-      errors.max_delay_seconds = "최대 간격(초)은 기본 간격(초) 이상이어야 합니다.";
+      errors.max_delay_seconds = t("notifications.routing.error.maxDelay");
     }
   }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
@@ -462,12 +544,12 @@ function trimmedOrNull(value: string): string | null {
 function parsePort(raw: string, errors: FieldErrors): number | null {
   const trimmed = raw.trim();
   if (trimmed === "") {
-    errors.port = "포트를 입력해 주세요.";
+    errors.port = t("notifications.channel.error.portRequired");
     return null;
   }
   const value = Number(trimmed);
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
-    errors.port = "포트는 1~65535 범위의 정수여야 합니다.";
+    errors.port = t("notifications.channel.error.portRange");
     return null;
   }
   return value;
@@ -480,7 +562,7 @@ function buildSmtpUpdate(
 ): ChannelUpdateResult {
   const errors: FieldErrors = {};
   const host = draft.host.trim();
-  if (host === "") errors.host = "호스트를 입력해 주세요.";
+  if (host === "") errors.host = t("notifications.channel.error.hostRequired");
   const port = parsePort(draft.port, errors);
   if (Object.keys(errors).length > 0 || port === null) return { ok: false, errors };
   const payload: SmtpChannelUpdate = {
@@ -506,11 +588,13 @@ function buildWebhookUpdate(
 ): ChannelUpdateResult {
   const errors: FieldErrors = {};
   const url = draft.url.trim();
-  if (url === "") errors.url = "URL을 입력해 주세요.";
+  if (url === "") errors.url = t("notifications.channel.error.urlRequired");
   let headerName: string | null = null;
   if (draft.authType === "header") {
     headerName = trimmedOrNull(draft.headerName);
-    if (headerName === null) errors.header_name = "헤더 이름을 입력해 주세요.";
+    if (headerName === null) {
+      errors.header_name = t("notifications.channel.error.headerNameRequired");
+    }
   }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   const payload: WebhookChannelUpdate = {
@@ -534,11 +618,13 @@ function buildMqttUpdate(
 ): ChannelUpdateResult {
   const errors: FieldErrors = {};
   const host = draft.host.trim();
-  if (host === "") errors.host = "호스트를 입력해 주세요.";
+  if (host === "") errors.host = t("notifications.channel.error.hostRequired");
   const port = parsePort(draft.port, errors);
   const topic = draft.topic.trim();
-  if (topic === "") errors.topic = "토픽을 입력해 주세요.";
-  if (draft.qos !== 0 && draft.qos !== 1) errors.qos = "QoS는 0 또는 1이어야 합니다.";
+  if (topic === "") errors.topic = t("notifications.channel.error.topicRequired");
+  if (draft.qos !== 0 && draft.qos !== 1) {
+    errors.qos = t("notifications.channel.error.qosInvalid");
+  }
   if (Object.keys(errors).length > 0 || port === null) return { ok: false, errors };
   const payload: MqttChannelUpdate = {
     expected_version: channel.version,

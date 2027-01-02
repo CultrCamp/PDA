@@ -1,4 +1,5 @@
 import { ChatRequestError, chatRequest } from "./chat.ts";
+import { t } from "./i18n/store.ts";
 import type { UsageSummary } from "./providersApi.ts";
 import type { OpsDiagnostics } from "./slotDiagnostics.ts";
 
@@ -187,26 +188,66 @@ export type OperationsComponentOption = {
 };
 
 const COMPONENT_LABELS: Record<string, string> = {
-  api: "API",
-  chat: "대화",
-  worker: "워커",
-  gateway: "LLM",
-  provider: "Provider",
-  tool: "도구",
-  speech: "음성",
-  memory: "기억",
-  emotion: "감정",
-  personality: "성격",
-  notification: "알림",
-  retention: "보존",
-  ephemeral: "임시 대화",
-  deletion: "삭제",
-  audit: "감사",
-  config: "설정",
-  server: "서버",
-  stream: "스트림",
-  widget: "위젯",
-  reply_format: "응답 형식",
+  get api() {
+    return t("operations.component.api");
+  },
+  get chat() {
+    return t("operations.component.chat");
+  },
+  get worker() {
+    return t("operations.component.worker");
+  },
+  get gateway() {
+    return t("operations.component.gateway");
+  },
+  get provider() {
+    return t("operations.component.provider");
+  },
+  get tool() {
+    return t("operations.component.tool");
+  },
+  get speech() {
+    return t("operations.component.speech");
+  },
+  get memory() {
+    return t("operations.component.memory");
+  },
+  get emotion() {
+    return t("operations.component.emotion");
+  },
+  get personality() {
+    return t("operations.component.personality");
+  },
+  get notification() {
+    return t("operations.component.notification");
+  },
+  get retention() {
+    return t("operations.component.retention");
+  },
+  get ephemeral() {
+    return t("operations.component.ephemeral");
+  },
+  get deletion() {
+    return t("operations.component.deletion");
+  },
+  get audit() {
+    return t("operations.component.audit");
+  },
+  get config() {
+    return t("operations.component.config");
+  },
+  get server() {
+    return t("operations.component.server");
+  },
+  get stream() {
+    return t("operations.component.stream");
+  },
+  get widget() {
+    return t("operations.component.widget");
+  },
+  get reply_format() {
+    return t("operations.component.replyFormat");
+  },
 };
 
 const LOG_COMPONENT_IDS = [
@@ -233,15 +274,45 @@ const LOG_COMPONENT_IDS = [
 ] as const;
 
 export const LOG_COMPONENTS: readonly OperationsComponentOption[] = LOG_COMPONENT_IDS.map(
-  (id) => ({ id, label: COMPONENT_LABELS[id] }),
+  (id) => ({
+    id,
+    get label(): string {
+      return operationsComponentLabel(id);
+    },
+  }),
 );
 
 export const OPERATIONS_AUDIT_DOMAINS: readonly { readonly value: string; readonly label: string }[] = [
-  { value: "", label: "전체" },
-  { value: "auth", label: "인증" },
-  { value: "provider", label: "Provider" },
-  { value: "tool", label: "도구" },
-  { value: "notification", label: "알림" },
+  {
+    value: "",
+    get label(): string {
+      return t("operations.auditDomain.all");
+    },
+  },
+  {
+    value: "auth",
+    get label(): string {
+      return t("operations.auditDomain.auth");
+    },
+  },
+  {
+    value: "provider",
+    get label(): string {
+      return t("operations.auditDomain.provider");
+    },
+  },
+  {
+    value: "tool",
+    get label(): string {
+      return t("operations.auditDomain.tool");
+    },
+  },
+  {
+    value: "notification",
+    get label(): string {
+      return t("operations.auditDomain.notification");
+    },
+  },
 ];
 
 export function operationsComponentLabel(component: string): string {
@@ -300,13 +371,13 @@ export function logLevelTone(level: string): OperationsTone {
 export function operationsAuditDomainLabel(domain: string): string {
   switch (domain) {
     case "auth":
-      return "인증";
+      return t("operations.auditDomain.auth");
     case "provider":
-      return "Provider";
+      return t("operations.auditDomain.provider");
     case "tool":
-      return "도구";
+      return t("operations.auditDomain.tool");
     case "notification":
-      return "알림";
+      return t("operations.auditDomain.notification");
     default:
       return domain;
   }
@@ -330,28 +401,28 @@ export function auditOutcomeTone(outcome: string): OperationsTone {
 export function workerStateLabel(state: string | null | undefined): string {
   switch (state) {
     case "ready":
-      return "정상";
+      return t("operations.worker.ready");
     case "blocked":
-      return "차단";
+      return t("operations.worker.blocked");
     case "stale":
-      return "지연";
+      return t("operations.worker.stale");
     case "missing":
-      return "없음";
+      return t("operations.worker.missing");
     default:
-      return "없음";
+      return t("operations.worker.missing");
   }
 }
 
 export function slotStateLabel(state: string | null | undefined): string {
   switch (state) {
     case "idle":
-      return "유휴";
+      return t("operations.slot.idle");
     case "active":
-      return "사용 중";
+      return t("operations.slot.active");
     case "unknown":
-      return "불명";
+      return t("operations.slot.unknown");
     case "uninitialized":
-      return "초기화 전";
+      return t("operations.slot.uninitialized");
     default:
       return state ?? "";
   }
@@ -360,16 +431,16 @@ export function slotStateLabel(state: string | null | undefined): string {
 export function operationsQuotaStateLabel(state: string | null | undefined): string {
   switch (state) {
     case "unlimited":
-      return "무제한";
+      return t("operations.quotaState.unlimited");
     case "ok":
     case "normal":
-      return "정상";
+      return t("operations.quotaState.ok");
     case "warning":
-      return "경고";
+      return t("operations.quotaState.warning");
     case "blocked":
-      return "차단";
+      return t("operations.quotaState.blocked");
     default:
-      return state ?? "없음";
+      return state ?? t("operations.common.none");
   }
 }
 
@@ -406,8 +477,10 @@ export function quotaStateTone(state: string | null | undefined): OperationsTone
 }
 
 export function formatHeartbeatAge(seconds: number | null | undefined): string {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds)) return "없음";
-  return `${Math.max(0, Math.round(seconds))}초`;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) {
+    return t("operations.common.none");
+  }
+  return t("operations.heartbeat.seconds", { seconds: Math.max(0, Math.round(seconds)) });
 }
 
 export function logEventTraceId(item: OperationsLogEvent): string | null {
@@ -499,7 +572,7 @@ export function classifyOperationsFailure(
     ) {
       return {
         kind: "denied",
-        message: error.message || "접근 권한이 없습니다.",
+        message: error.message || t("operations.error.denied"),
       };
     }
     if (
@@ -510,7 +583,7 @@ export function classifyOperationsFailure(
     ) {
       return {
         kind: "unavailable",
-        message: error.message || "사용할 수 없습니다.",
+        message: error.message || t("operations.error.unavailable"),
       };
     }
     return {

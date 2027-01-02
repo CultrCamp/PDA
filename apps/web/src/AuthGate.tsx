@@ -29,11 +29,13 @@ import {
 } from "./authApi";
 import type { DeviceTrustErrorKind } from "./authApi";
 import { getDeviceKeyState, setActiveDeviceBinding } from "./deviceKey.ts";
+import { useI18n } from "./i18n/store.ts";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
 import {
   isSettingsPath,
   navigateTo,
+  parseAppRoute,
   settingsPageTitle,
 } from "./navigation";
 import { safeReturnPath } from "./notificationPolicy";
@@ -95,6 +97,7 @@ export function syncDeviceBindingFromStatus(
 
 export function AuthGate({ children }: { children: ReactNode }) {
   useAppearance();
+  const { t } = useI18n();
   const [status, setStatus] = useState<Status>();
   const [unavailable, setUnavailable] = useState(false);
   const [legacy, setLegacy] = useState(false);
@@ -129,7 +132,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const response = await authenticatedFetch("/api/v1/auth/status", { cache: "no-store" });
       // Existing isolated chat fixtures do not install the authentication module.
       if (response.status === 404) { setLegacy(true); setActiveDeviceBinding(null); return; }
-      if (!response.ok) throw new Error("인증 서비스에 연결할 수 없습니다.");
+      if (!response.ok) throw new Error(t("auth.gate.serviceError"));
       let next = await response.json() as Status;
       if (
         !next.authenticated &&
@@ -189,13 +192,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const isNetworkFailure = !navigator.onLine || failure instanceof TypeError;
       setError(
         isNetworkFailure
-          ? "오프라인 상태이거나 인증 서비스에 연결할 수 없습니다. 정적 앱 화면만 표시되며 연결 복구 후 다시 시도해 주세요."
+          ? t("auth.gate.offlineError")
           : failure instanceof Error
             ? failure.message
-            : "인증 상태를 확인할 수 없습니다.",
+            : t("auth.gate.statusError"),
       );
     }
-  }, [setError]);
+  }, [setError, t]);
   refreshRef.current = refresh;
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -274,6 +277,44 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const setup = page === "/setup";
   const licenses = page === "/licenses";
   const loggedIn = !deviceIssue && (status?.authenticated || (status?.mode === "disabled" && !status.setup_pending));
+  const settingsTitle = settingsPageTitle(page);
+  const pageTitle = (() => {
+    if (licenses) return t("settings.license");
+    if (setup) return t("setup.title");
+    if (settingsPath) return settingsTitle;
+    if (page === "/login") return t("auth.login.title");
+    if (page === "/recover") return t("auth.recover.title");
+    const route = parseAppRoute(page);
+    switch (route.kind) {
+      case "companion":
+      case "conversation":
+        return t("nav.chat");
+      case "history":
+        return t("nav.history");
+      case "inbox":
+      case "notification":
+        return t("nav.inbox");
+      case "memories":
+        return t("nav.memory");
+      case "knowledge":
+        return t("nav.knowledge");
+      case "agentic-tasks":
+      case "agentic-task":
+        return t("nav.agentic");
+      case "infra":
+      case "incident":
+      case "infra-target":
+        return t("nav.server");
+      case "ready":
+        return route.title;
+    }
+  })();
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.title = pageTitle;
+    }
+  }, [pageTitle]);
 
   if (licenses) {
     return <LicensesPage backHref={loggedIn ? "/settings" : "/login"} />;
@@ -283,8 +324,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (settingsPath) {
       return (
         <ServerTimezoneProvider mode="unavailable">
-          <AuthLayout label={settingsPageTitle(page)} wide>
-            <h1>{settingsPageTitle(page)}</h1>
+          <AuthLayout label={settingsTitle} wide>
+            <h1>{settingsTitle}</h1>
             {appearance ? (
               <AppearanceSettings />
             ) : character ? (
@@ -292,9 +333,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
             ) : notifications ? (
               <NotificationSettings />
             ) : (
-              <ReadySoonView title={settingsPageTitle(page)} />
+              <ReadySoonView title={settingsTitle} />
             )}
-            <Button onClick={() => navigate("/app")}>돌아가기</Button>
+            <Button onClick={() => navigate("/app")}>{t("shell.goBack")}</Button>
           </AuthLayout>
         </ServerTimezoneProvider>
       );
@@ -315,11 +356,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const connection = { label: online ? "온라인" : "오프라인", connected: online };
-  const authMode = status?.mode === "disabled" ? "인증 사용 안 함" : "인증 사용 중";
+  const connection = {
+    label: online ? t("auth.status.online") : t("auth.status.offline"),
+    connected: online,
+  };
+  const authMode =
+    status?.mode === "disabled" ? t("auth.mode.disabled") : t("auth.mode.enabled");
 
   if (loggedIn && settingsPath) {
-    const title = settingsPageTitle(page);
+    const title = settingsTitle;
     const isHub = page === "/settings";
     const meta: Partial<Record<string, string>> = { "/settings/security": authMode };
     return (
@@ -333,16 +378,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onToggleSidebar={toggleSidebar}
           mobileTopBar={
             isHub ? (
-              <MobileTopBar title="설정" badge={authMode} />
+              <MobileTopBar title={t("settings.title")} badge={authMode} />
             ) : operationsLogs ? (
               <MobileTopBar
                 title={title}
                 backHref="/settings/operations"
-                backLabel="운영 · 감사"
+                backLabel={t("settings.nav.operations")}
                 onNavigate={navigateTo}
               />
             ) : (
-              <MobileTopBar title={title} backHref="/settings" backLabel="설정" onNavigate={navigateTo} />
+              <MobileTopBar
+                title={title}
+                backHref="/settings"
+                backLabel={t("settings.title")}
+                onNavigate={navigateTo}
+              />
             )
           }
         >
@@ -389,7 +439,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           ) : (
             <ReadySoonView title={title} />
           )}
-          {busy && <p role="status">인증 요청 처리 중</p>}
+          {busy && <p role="status">{t("auth.gate.processing")}</p>}
         </SettingsFrame>
       </ServerTimezoneProvider>
     );
@@ -397,9 +447,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (setup && loggedIn) {
     return (
-      <AuthLayout label="초기 설정" wide>
+      <AuthLayout label={t("setup.title")} wide>
         <AuthSteps current={2} />
-        <h1>초기 설정</h1>
+        <h1>{t("setup.title")}</h1>
         <SetupWizard status={setupStatus} onRefresh={refresh} />
       </AuthLayout>
     );
@@ -408,11 +458,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const returnPath = safeReturnPath(page, location.search, location.hash);
 
   return (
-    <AuthLayout label={loggedIn ? settingsPageTitle(page) : "소유자 인증"}>
+    <AuthLayout label={loggedIn ? settingsTitle : t("auth.gate.ownerAuth")}>
       {unavailable ? (
         <ConnectionErrorCard error={error} busy={busy} onRetry={() => void run(refresh)} />
       ) : !status ? (
-        <p role="status">인증 상태 확인 중</p>
+        <p role="status">{t("auth.gate.checking")}</p>
       ) : page === "/recover" ? (
         <RecoverCard
           busy={busy}
@@ -479,7 +529,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           onNavigate={navigate}
         />
       )}
-      {busy && <p role="status">인증 요청 처리 중</p>}
+      {busy && <p role="status">{t("auth.gate.processing")}</p>}
     </AuthLayout>
   );
 }

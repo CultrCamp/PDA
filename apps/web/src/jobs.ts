@@ -1,4 +1,6 @@
 import { authenticatedFetch, csrfToken } from "./authApi.ts";
+import { t } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 export type JobBudgetView = {
@@ -37,20 +39,25 @@ export type JobPage = {
   items: JobView[];
 };
 
-export const JOB_STATE_LABELS: Record<string, string> = {
-  queued: "대기",
-  running: "진행 중",
-  paused: "일시정지",
-  retry_wait: "재시도 대기",
-  cancel_pending: "취소 중",
-  cancelled: "취소됨",
-  succeeded: "완료",
-  failed: "실패",
-  dead_letter: "실패",
+const JOB_STATE_KEYS: Record<string, MessageKey> = {
+  queued: "tasks.job.state.queued",
+  running: "tasks.job.state.running",
+  paused: "tasks.job.state.paused",
+  retry_wait: "tasks.job.state.retry_wait",
+  cancel_pending: "tasks.job.state.cancel_pending",
+  cancelled: "tasks.job.state.cancelled",
+  succeeded: "tasks.job.state.succeeded",
+  failed: "tasks.job.state.failed",
+  dead_letter: "tasks.job.state.dead_letter",
 };
 
+export const JOB_STATE_LABELS: Record<string, string> = Object.fromEntries(
+  Object.entries(JOB_STATE_KEYS).map(([state, key]) => [state, t(key)]),
+);
+
 export function jobStateLabel(state: string): string {
-  return JOB_STATE_LABELS[state] ?? state;
+  const key = JOB_STATE_KEYS[state];
+  return key ? t(key) : state;
 }
 
 export class JobRequestError extends Error {
@@ -81,7 +88,7 @@ async function jobRequest<T>(path: string, signal: AbortSignal, timeoutMs = 7000
     const error = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
     throw new JobRequestError(
       response.status,
-      error.message ?? "작업 서비스에 연결할 수 없습니다.",
+      error.message ?? t("tasks.job.connectionError"),
       error.code ?? "request_error",
     );
   }

@@ -21,6 +21,7 @@ import type {
   MailAccountMode,
   MailAccountUpdatePayload,
 } from "./mailApi.ts";
+import { useI18n } from "./i18n/store.ts";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import { Button } from "./ui/primitives";
 
@@ -64,10 +65,13 @@ const FIELD_IDS = {
 } as const;
 
 export function MailAccountDialog(props: MailAccountDialogProps) {
+  const { t } = useI18n();
   const { busy, error, onClose, initialErrors } = props;
   const account = props.account;
   const isEdit = account !== undefined;
-  const title = isEdit ? "메일 계정 수정" : "메일 계정 추가";
+  const title = isEdit
+    ? t("integrations.mail.account.editTitle")
+    : t("integrations.mail.account.addTitle");
   const [form, setForm] = useState<MailAccountFormState>(() =>
     createInitialMailAccountForm(account),
   );
@@ -123,7 +127,9 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
     }
   }
 
-  const passwordPlaceholder = isEdit ? "변경 시에만 입력" : undefined;
+  const passwordPlaceholder = isEdit
+    ? t("integrations.mail.account.passwordPlaceholder")
+    : undefined;
 
   return (
     <div
@@ -149,7 +155,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
             className="chip"
             onClick={onClose}
           >
-            취소
+            {t("history.cancel")}
           </Button>
         </div>
         {error && (
@@ -159,7 +165,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="provider-form">
           <div className="settings-field-row">
-            <label htmlFor={FIELD_IDS.label}>이름</label>
+            <label htmlFor={FIELD_IDS.label}>{t("integrations.create.label")}</label>
             <input
               id={FIELD_IDS.label}
               value={form.label}
@@ -182,7 +188,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
             )}
           </div>
           <div className="settings-field-row">
-            <label htmlFor={FIELD_IDS.mode}>모드</label>
+            <label htmlFor={FIELD_IDS.mode}>{t("integrations.mail.account.mode")}</label>
             <select
               id={FIELD_IDS.mode}
               value={form.mode}
@@ -205,7 +211,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 checked={form.enabled}
                 onChange={(event) => setField("enabled", event.target.checked)}
               />
-              <span>활성</span>
+              <span>{t("integrations.create.enabled")}</span>
             </label>
             <label className="settings-check-row" htmlFor={FIELD_IDS.read}>
               <input
@@ -214,7 +220,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 checked={form.read}
                 onChange={(event) => setField("read", event.target.checked)}
               />
-              <span>읽기</span>
+              <span>{t("integrations.mail.account.read")}</span>
             </label>
             <label className="settings-check-row" htmlFor={FIELD_IDS.write}>
               <input
@@ -223,14 +229,14 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 checked={form.write}
                 onChange={(event) => setField("write", event.target.checked)}
               />
-              <span>쓰기</span>
+              <span>{t("integrations.mail.account.write")}</span>
             </label>
           </div>
           {modeIncludesSmtp(form.mode) && (
             <fieldset className="provider-form">
               <legend>SMTP</legend>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.smtpHost}>호스트</label>
+                <label htmlFor={FIELD_IDS.smtpHost}>{t("notifications.form.host")}</label>
                 <input
                   id={FIELD_IDS.smtpHost}
                   value={form.smtpHost}
@@ -254,7 +260,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 )}
               </div>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.smtpPort}>포트</label>
+                <label htmlFor={FIELD_IDS.smtpPort}>{t("notifications.form.port")}</label>
                 <input
                   id={FIELD_IDS.smtpPort}
                   type="number"
@@ -289,7 +295,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 <span>TLS</span>
               </label>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.smtpUsername}>사용자 이름</label>
+                <label htmlFor={FIELD_IDS.smtpUsername}>{t("notifications.form.username")}</label>
                 <input
                   id={FIELD_IDS.smtpUsername}
                   autoComplete="off"
@@ -300,7 +306,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 />
               </div>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.smtpPassword}>비밀번호</label>
+                <label htmlFor={FIELD_IDS.smtpPassword}>{t("notifications.form.password")}</label>
                 <input
                   id={FIELD_IDS.smtpPassword}
                   type="password"
@@ -318,7 +324,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
             <fieldset className="provider-form">
               <legend>IMAP</legend>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.imapHost}>호스트</label>
+                <label htmlFor={FIELD_IDS.imapHost}>{t("notifications.form.host")}</label>
                 <input
                   id={FIELD_IDS.imapHost}
                   value={form.imapHost}
@@ -342,7 +348,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 )}
               </div>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.imapPort}>포트</label>
+                <label htmlFor={FIELD_IDS.imapPort}>{t("notifications.form.port")}</label>
                 <input
                   id={FIELD_IDS.imapPort}
                   type="number"
@@ -377,7 +383,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 <span>TLS</span>
               </label>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.imapUsername}>사용자 이름</label>
+                <label htmlFor={FIELD_IDS.imapUsername}>{t("notifications.form.username")}</label>
                 <input
                   id={FIELD_IDS.imapUsername}
                   autoComplete="off"
@@ -388,7 +394,7 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
                 />
               </div>
               <div className="settings-field-row">
-                <label htmlFor={FIELD_IDS.imapPassword}>비밀번호</label>
+                <label htmlFor={FIELD_IDS.imapPassword}>{t("notifications.form.password")}</label>
                 <input
                   id={FIELD_IDS.imapPassword}
                   type="password"
@@ -404,7 +410,11 @@ export function MailAccountDialog(props: MailAccountDialogProps) {
           )}
           <div className="provider-actions">
             <Button type="submit" variant="primary" size="sm" disabled={busy}>
-              {busy ? "저장 중" : isEdit ? "저장" : "추가"}
+              {busy
+                ? t("integrations.create.submitting")
+                : isEdit
+                  ? t("notifications.form.save")
+                  : t("integrations.mail.account.add")}
             </Button>
           </div>
         </form>

@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from pda_api.provider_service import ProviderAPISettings, ProviderService
+from pda_api.server_locale import current_locale
 from pda_logging.audit_view import (
     KNOWN_LOG_COMPONENTS,
     OperationalLogRingBuffer,
@@ -29,6 +30,7 @@ from pda_persistence.audit_read import (
     AuditReadUnavailable,
     PostgresAuditReader,
 )
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import (
     ProviderNotFound,
     ProviderRepository,
@@ -226,7 +228,9 @@ def _flatten_records(raw: Any) -> list[AuditRecord]:
 
 
 def _audit_unavailable_response(request: Request) -> Response:
-    message = "감사 기록 저장소에 연결할 수 없습니다."
+    message = translate_server_message(
+        "operations.audit_unavailable", current_locale(request.app)
+    )
     error_response = getattr(request.app.state, "error_response", None)
     if callable(error_response):
         response = error_response(request, 503, "audit_unavailable", message)

@@ -31,12 +31,15 @@ import type {
 } from "./notifications.ts";
 import { MobileTopBar } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
 const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "NORMAL", "LOW", "SILENT"];
-const STATUS_LABEL: Record<NotificationStatus, string> = {
-  unread: "읽지 않음",
-  read: "읽음",
-  acked: "확인됨",
+const STATUS_LABEL_KEYS: Record<NotificationStatus, MessageKey> = {
+  unread: "inbox.status.unread",
+  read: "inbox.status.read",
+  acked: "inbox.status.acked",
 };
 const SEVERITY_LABEL: Record<Severity, string> = {
   CRITICAL: "CRITICAL",
@@ -45,21 +48,21 @@ const SEVERITY_LABEL: Record<Severity, string> = {
   LOW: "LOW",
   SILENT: "SILENT",
 };
-const DELIVERY_STATUS_LABEL: Record<string, string> = {
-  pending: "대기",
-  sent: "발송됨",
-  failed: "실패",
-  timeout: "시간 초과",
-  rejected: "거부됨",
-  unknown: "결과 불명",
-  deferred: "재시도 예정",
+const DELIVERY_STATUS_LABEL_KEYS: Record<string, MessageKey> = {
+  pending: "inbox.delivery.pending",
+  sent: "inbox.delivery.sent",
+  failed: "inbox.delivery.failed",
+  timeout: "inbox.delivery.timeout",
+  rejected: "inbox.delivery.rejected",
+  unknown: "inbox.delivery.unknown",
+  deferred: "inbox.delivery.deferred",
 };
-const CHANNEL_LABEL: Record<string, string> = {
-  inbox: "인박스",
-  push: "Push",
-  smtp: "메일",
-  webhook: "Webhook",
-  mqtt: "MQTT",
+const CHANNEL_LABEL_KEYS: Record<string, MessageKey> = {
+  inbox: "inbox.channel.inbox",
+  push: "inbox.channel.push",
+  smtp: "inbox.channel.smtp",
+  webhook: "inbox.channel.webhook",
+  mqtt: "inbox.channel.mqtt",
 };
 
 type ReadFilter = "" | "unread" | "read";
@@ -91,8 +94,14 @@ function deliveryTone(status: string): "success" | "danger" | "warning" | "neutr
   return "neutral";
 }
 
-function deliveryLabel(delivery: DeliveryRecord): string {
-  return DELIVERY_STATUS_LABEL[delivery.status] ?? delivery.status;
+function deliveryLabel(delivery: DeliveryRecord, t: I18n["t"]): string {
+  const key = DELIVERY_STATUS_LABEL_KEYS[delivery.status];
+  return key ? t(key) : delivery.status;
+}
+
+function channelLabel(channel: string, t: I18n["t"]): string {
+  const key = CHANNEL_LABEL_KEYS[channel];
+  return key ? t(key) : channel;
 }
 
 export interface InboxViewProps {
@@ -109,11 +118,12 @@ export function InboxView({
   syncRevision = 0,
 }: InboxViewProps) {
   const { state: timezoneState, refresh: refreshTimezone } = useServerTimezone();
+  const { t } = useI18n();
   const timeZone = resolveDisplayTimezone(timezoneState);
   const timezoneUnconfirmed = isTimezoneUnconfirmed(timezoneState);
   const unconfirmedLabel = timezoneUnconfirmed
     ? unconfirmedDateGroupLabel(timezoneState.status)
-    : "날짜 없음";
+    : t("inbox.noDate");
   const [items, setItems] = useState<Notification[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [severityFilter, setSeverityFilter] = useState<Severity | "">("");
@@ -139,14 +149,17 @@ export function InboxView({
   const pushSupport = readPushSupport();
   const degraded = backendMode === "degraded";
 
-  const handleFailure = useCallback((reason: unknown) => {
-    if (reason instanceof ChatRequestError && (reason.status === 401 || reason.status === 403)) {
-      setDenied(true);
-      setError("로그인이 필요합니다.");
-      return;
-    }
-    setError(describeError(reason));
-  }, []);
+  const handleFailure = useCallback(
+    (reason: unknown) => {
+      if (reason instanceof ChatRequestError && (reason.status === 401 || reason.status === 403)) {
+        setDenied(true);
+        setError(t("inbox.authRequired"));
+        return;
+      }
+      setError(describeError(reason));
+    },
+    [t],
+  );
 
   const refresh = useCallback(async (silent = false) => {
     if (!online) {
@@ -239,14 +252,14 @@ export function InboxView({
         setDetail(null);
         if (reason instanceof ChatRequestError && (reason.status === 401 || reason.status === 403)) {
           setDenied(true);
-          setDetailError("로그인이 필요합니다.");
+          setDetailError(t("inbox.authRequired"));
           return;
         }
         setDetailError(describeError(reason));
       },
     );
     return () => controller.abort();
-  }, [notificationId, online, reloadNonce, syncRevision]);
+  }, [notificationId, online, reloadNonce, syncRevision, t]);
 
   async function onRead(id: string) {
     setActionError("");
@@ -287,13 +300,19 @@ export function InboxView({
     try {
       const result = await sendTestNotification({
         severity,
-        summary: `테스트 ${SEVERITY_LABEL[severity]} 알림`,
+        summary: t("inbox.testSummary", { severity: SEVERITY_LABEL[severity] }),
         deep_link: "/app/inbox",
       });
-      const feedback = `테스트 알림을 만들었습니다. Push 전송 ${result.push.sent}, 실패 ${result.push.failed}, 비활성화 ${result.push.deactivated}.`;
+      const feedback = t("inbox.testFeedback", {
+        sent: result.push.sent,
+        failed: result.push.failed,
+        deactivated: result.push.deactivated,
+      });
       const scheduled = result.scheduled_channels?.length ?? 0;
       setTestFeedback(
-        scheduled > 0 ? `${feedback} 대체 채널 예약 ${scheduled}건.` : feedback,
+        scheduled > 0
+          ? t("inbox.testFeedbackScheduled", { feedback, scheduled })
+          : feedback,
       );
       await refresh();
     } catch (reason) {
@@ -368,12 +387,12 @@ export function InboxView({
       <div className="inbox-item-actions">
         {item.status === "unread" && (
           <Button size="sm" variant="ghost" onClick={() => void onRead(item.id)}>
-            읽음
+            {t("inbox.action.read")}
           </Button>
         )}
         {item.status !== "acked" && (
           <Button size="sm" variant="ghost" onClick={() => void onAck(item.id)}>
-            확인
+            {t("inbox.action.ack")}
           </Button>
         )}
       </div>
@@ -388,16 +407,20 @@ export function InboxView({
       data-async-state={loading ? "loading" : error ? "error" : filtered.length === 0 ? "empty" : "ready"}
     >
       <MobileTopBar
-        title={notificationId ? "알림 상세" : "인박스"}
+        title={notificationId ? t("inbox.detailTitle") : t("inbox.title")}
         backHref={notificationId ? "/app/inbox" : undefined}
-        backLabel="인박스"
+        backLabel={t("inbox.title")}
         onNavigate={navigateTo}
       />
       <header className="inbox-top-bar">
         <div className="inbox-title-group">
-          <h2 id="inbox-heading">{notificationId ? "알림 상세" : "인박스"}</h2>
+          <h2 id="inbox-heading">
+            {notificationId ? t("inbox.detailTitle") : t("inbox.title")}
+          </h2>
           {!notificationId && unackedCritical > 0 && (
-            <Badge tone="danger">미확인 CRITICAL {unackedCritical}</Badge>
+            <Badge tone="danger">
+              {t("inbox.unackedCritical", { count: unackedCritical })}
+            </Badge>
           )}
         </div>
         <div className="inbox-top-actions">
@@ -406,7 +429,7 @@ export function InboxView({
             variant="ghost"
             onClick={() => setReloadNonce((value) => value + 1)}
           >
-            새로고침
+            {t("inbox.refresh")}
           </Button>
         </div>
       </header>
@@ -417,34 +440,35 @@ export function InboxView({
       />
       {!online && (
         <div className="state-banner state-banner-stale" role="alert">
-          <span>서버에 연결할 수 없습니다. 연결이 복구되면 알림을 다시 불러옵니다.</span>
+          <span>{t("inbox.offlineNotice")}</span>
           <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
-            다시 연결
+            {t("inbox.reconnect")}
           </Button>
         </div>
       )}
       {degraded && (
         <div className="state-banner state-banner-degraded" role="alert">
-          <span>비상·저하 모드에서는 전체 알림과 본문을 불러올 수 없습니다.</span>
+          <span>{t("inbox.degradedNotice")}</span>
           <a href="/settings/backup" onClick={linkClickHandler("/settings/backup")}>
-            복구 상태 보기
+            {t("inbox.viewRecovery")}
           </a>
         </div>
       )}
       {loading && items.length > 0 && lastSyncedAt && (
         <div className="state-banner state-banner-stale" role="status">
           <span>
-            마지막 동기화: {formatTimeInZone(lastSyncedAt.toISOString(), timeZone)} · 일부 알림이 지연 표시될
-            수 있습니다.
+            {t("inbox.staleSync", {
+              time: formatTimeInZone(lastSyncedAt.toISOString(), timeZone),
+            })}
           </span>
           <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
-            새로고침
+            {t("inbox.refresh")}
           </Button>
         </div>
       )}
       {recovered && (
         <p className="inbox-toast" role="status">
-          다시 연결되어 알림을 갱신했습니다.
+          {t("inbox.recovered")}
         </p>
       )}
       {actionError && (
@@ -454,24 +478,24 @@ export function InboxView({
       )}
 
       <div className="inbox-body">
-        <aside className="filter-rail inbox-filter-rail" aria-label="알림 필터">
+        <aside className="filter-rail inbox-filter-rail" aria-label={t("inbox.filter.label")}>
           <div className="ui-card inbox-filter-card">
             <div className="inbox-filter-head">
-              <h3>필터</h3>
+              <h3>{t("inbox.filter.title")}</h3>
               {activeFilterCount > 0 && (
                 <Button size="sm" variant="ghost" onClick={resetFilters}>
-                  초기화 ({activeFilterCount})
+                  {t("inbox.filter.resetCount", { count: activeFilterCount })}
                 </Button>
               )}
             </div>
             <label>
-              등급
+              {t("inbox.filter.severity")}
               <select
                 value={severityFilter}
                 disabled={degraded}
                 onChange={(event) => setSeverityFilter(event.target.value as Severity | "")}
               >
-                <option value="">전체</option>
+                <option value="">{t("inbox.filter.all")}</option>
                 {SEVERITIES.map((severity) => (
                   <option key={severity} value={severity}>
                     {SEVERITY_LABEL[severity]}
@@ -480,27 +504,27 @@ export function InboxView({
               </select>
             </label>
             <label>
-              읽음 상태
+              {t("inbox.filter.readStatus")}
               <select
                 value={readFilter}
                 disabled={degraded}
                 onChange={(event) => setReadFilter(event.target.value as ReadFilter)}
               >
-                <option value="">전체</option>
-                <option value="unread">읽지 않음</option>
-                <option value="read">읽음</option>
+                <option value="">{t("inbox.filter.all")}</option>
+                <option value="unread">{t("inbox.status.unread")}</option>
+                <option value="read">{t("inbox.status.read")}</option>
               </select>
             </label>
             <label>
-              확인 상태
+              {t("inbox.filter.ackStatus")}
               <select
                 value={ackFilter}
                 disabled={degraded}
                 onChange={(event) => setAckFilter(event.target.value as AckFilter)}
               >
-                <option value="">전체</option>
-                <option value="unacked">미확인</option>
-                <option value="acked">확인됨</option>
+                <option value="">{t("inbox.filter.all")}</option>
+                <option value="unacked">{t("inbox.unacked")}</option>
+                <option value="acked">{t("inbox.status.acked")}</option>
               </select>
             </label>
             <p className="pwa-note" data-push-permission={pushSupport.permission}>
@@ -509,27 +533,33 @@ export function InboxView({
           </div>
 
           <div className="ui-card inbox-controls">
-            <h3>이 기기의 Push</h3>
-            <p className="pwa-note">
-              Push가 거부되거나 지원되지 않아도 인박스에서 모든 알림을 확인할 수 있습니다.
-            </p>
-            <h3>알림 정책</h3>
+            <h3>{t("inbox.devicePushTitle")}</h3>
+            <p className="pwa-note">{t("inbox.devicePushNote")}</p>
+            <h3>{t("inbox.policyTitle")}</h3>
             {policy ? (
               <p>
-                방해금지 {policy.quiet_hours.enabled ? "켜짐" : "꺼짐"} (
-                {policy.quiet_hours.start.slice(0, 5)}–{policy.quiet_hours.end.slice(0, 5)}) · 재통지{" "}
-                {policy.renotify_seconds}초 · 최대 {policy.renotify_limit}회 · 버전{" "}
-                {policy.version}
+                {t("inbox.policySummary", {
+                  state: policy.quiet_hours.enabled
+                    ? t("inbox.quietOn")
+                    : t("inbox.quietOff"),
+                  start: policy.quiet_hours.start.slice(0, 5),
+                  end: policy.quiet_hours.end.slice(0, 5),
+                  seconds: policy.renotify_seconds,
+                  limit: policy.renotify_limit,
+                  version: policy.version,
+                })}
               </p>
             ) : (
-              <p role="status">알림 정책을 불러오는 중입니다.</p>
+              <p role="status">{t("inbox.policyLoading")}</p>
             )}
             {policyError && <p role="alert">{policyError}</p>}
             <Button size="sm" disabled={!policy} onClick={() => void onToggleQuietHours()}>
-              방해금지 {policy?.quiet_hours.enabled ? "끄기" : "켜기"}
+              {policy?.quiet_hours.enabled
+                ? t("inbox.quietToggleOff")
+                : t("inbox.quietToggleOn")}
             </Button>
 
-            <h3>테스트 알림</h3>
+            <h3>{t("inbox.testTitle")}</h3>
             <div className="inbox-test-buttons">
               {SEVERITIES.map((severity) => (
                 <Button
@@ -550,44 +580,48 @@ export function InboxView({
         <div className="inbox-list-column">
           {denied ? (
             <div className="state-box state-box-denied" role="alert">
-              <p>로그인이 필요합니다.</p>
+              <p>{t("inbox.authRequired")}</p>
               <Button size="sm" onClick={() => navigateTo("/login")}>
-                로그인
+                {t("inbox.login")}
               </Button>
             </div>
           ) : error && online ? (
             <div className="state-box state-box-error" role="alert">
-              <p>알림을 불러오지 못했습니다.</p>
+              <p>{t("inbox.loadError")}</p>
               <p className="pwa-note">{error}</p>
               <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
-                다시 시도
+                {t("inbox.retry")}
               </Button>
             </div>
           ) : loading && items.length === 0 ? (
             <div className="inbox-skeleton" role="status">
-              <span className="sr-only">알림을 불러오는 중…</span>
+              <span className="sr-only">{t("inbox.loading")}</span>
               {[0, 1, 2].map((key) => (
                 <span key={key} className="inbox-skeleton-card" aria-hidden="true" />
               ))}
             </div>
           ) : !online ? null : items.length === 0 ? (
             <div className="inbox-empty ui-card">
-              <p>알림이 없습니다.</p>
+              <p>{t("inbox.empty")}</p>
               <a href="/settings/notifications" onClick={linkClickHandler("/settings/notifications")}>
-                알림 설정
+                {t("inbox.settingsLink")}
               </a>
             </div>
           ) : filtered.length === 0 ? (
             <div className="inbox-empty ui-card">
-              <p>조건에 맞는 알림이 없습니다.</p>
+              <p>{t("inbox.filterEmpty")}</p>
               <p className="pwa-note">
-                활성 필터 {activeFilterCount}개
-                {severityFilter ? ` · 등급 ${severityFilter}` : ""}
-                {readFilter ? ` · ${readFilter === "unread" ? "읽지 않음" : "읽음"}` : ""}
-                {ackFilter ? ` · ${ackFilter === "acked" ? "확인됨" : "미확인"}` : ""}
+                {t("inbox.filter.active", { count: activeFilterCount })}
+                {severityFilter ? ` · ${t("inbox.filter.severity")} ${severityFilter}` : ""}
+                {readFilter
+                  ? ` · ${readFilter === "unread" ? t("inbox.status.unread") : t("inbox.status.read")}`
+                  : ""}
+                {ackFilter
+                  ? ` · ${ackFilter === "acked" ? t("inbox.status.acked") : t("inbox.unacked")}`
+                  : ""}
               </p>
               <Button size="sm" variant="ghost" onClick={resetFilters}>
-                필터 초기화
+                {t("inbox.filter.reset")}
               </Button>
             </div>
           ) : (
@@ -611,17 +645,19 @@ export function InboxView({
                           <Badge tone={severityTone(item.severity)}>
                             {SEVERITY_LABEL[item.severity]}
                           </Badge>
-                          <Badge tone={statusTone(item.status)}>{STATUS_LABEL[item.status]}</Badge>
+                          <Badge tone={statusTone(item.status)}>
+                            {t(STATUS_LABEL_KEYS[item.status])}
+                          </Badge>
                           {item.severity === "CRITICAL" && item.status !== "acked" && (
                             <>
-                              <Badge tone="danger">미확인</Badge>
-                              <Badge tone="warning">재통지 예약</Badge>
+                              <Badge tone="danger">{t("inbox.unacked")}</Badge>
+                              <Badge tone="warning">{t("inbox.renotifyScheduled")}</Badge>
                             </>
                           )}
                           {item.delivered_at ? (
-                            <Badge tone="success">전달됨</Badge>
+                            <Badge tone="success">{t("inbox.delivered")}</Badge>
                           ) : (
-                            <Badge tone="neutral">미전달</Badge>
+                            <Badge tone="neutral">{t("inbox.undelivered")}</Badge>
                           )}
                           <span className="inbox-meta">
                             {formatTimeInZone(item.created_at, timeZone)}
@@ -629,13 +665,19 @@ export function InboxView({
                         </span>
                         <span className="inbox-summary">{item.summary}</span>
                         <span className="inbox-item-foot">
-                          <span className="inbox-meta">출처 {item.source_ref}</span>
+                          <span className="inbox-meta">
+                            {t("inbox.source", { source: item.source_ref })}
+                          </span>
                           {isAllowlistedDeepLink(item.deep_link) && (
-                            <span className="inbox-meta">관련 기록</span>
+                            <span className="inbox-meta">{t("inbox.relatedRecord")}</span>
                           )}
                           <span className="inbox-meta">
-                            전달 {item.delivered_at ? formatTimeInZone(item.delivered_at, timeZone) : "없음"} ·
-                            재통지 {item.renotify_count}회
+                            {t("inbox.deliveryMeta", {
+                              delivered: item.delivered_at
+                                ? formatTimeInZone(item.delivered_at, timeZone)
+                                : t("inbox.none"),
+                              count: item.renotify_count,
+                            })}
                           </span>
                         </span>
                       </button>
@@ -649,46 +691,46 @@ export function InboxView({
 
           {nextCursor !== null && online && (
             <Button size="sm" onClick={() => void loadMore()}>
-              더 불러오기
+              {t("inbox.loadMore")}
             </Button>
           )}
         </div>
 
-        <article className="inbox-detail" aria-label="알림 상세">
+        <article className="inbox-detail" aria-label={t("inbox.detailTitle")}>
           {denied ? (
             <div className="state-box state-box-denied" role="alert">
-              <p>로그인이 필요합니다.</p>
+              <p>{t("inbox.authRequired")}</p>
               <Button size="sm" onClick={() => navigateTo("/login")}>
-                로그인
+                {t("inbox.login")}
               </Button>
             </div>
           ) : detailLoading ? (
-            <p role="status">알림을 불러오는 중…</p>
+            <p role="status">{t("inbox.loading")}</p>
           ) : detailError ? (
             <div className="state-box state-box-error" role="alert">
               <p>{detailError}</p>
               <Button size="sm" onClick={() => setReloadNonce((value) => value + 1)}>
-                다시 시도
+                {t("inbox.retry")}
               </Button>
             </div>
           ) : selected ? (
             <div className="inbox-detail-grid">
-              <section className="inbox-detail-main" aria-label="알림 내용">
+              <section className="inbox-detail-main" aria-label={t("inbox.detail.contentLabel")}>
                 <header className="inbox-detail-head">
                   <Button size="sm" variant="ghost" onClick={() => navigateTo("/app/inbox")}>
-                    ‹ 인박스
+                    {t("inbox.backToInbox")}
                   </Button>
                   <div className="inbox-detail-badges">
                     <Badge tone={severityTone(selected.severity)}>
                       {SEVERITY_LABEL[selected.severity]}
                     </Badge>
                     <Badge tone={statusTone(selected.status)}>
-                      {STATUS_LABEL[selected.status]}
+                      {t(STATUS_LABEL_KEYS[selected.status])}
                     </Badge>
                     {selected.severity === "CRITICAL" && selected.status !== "acked" && (
                       <>
-                        <Badge tone="danger">미확인</Badge>
-                        <Badge tone="warning">재통지 예약</Badge>
+                        <Badge tone="danger">{t("inbox.unacked")}</Badge>
+                        <Badge tone="warning">{t("inbox.renotifyScheduled")}</Badge>
                       </>
                     )}
                   </div>
@@ -696,62 +738,71 @@ export function InboxView({
                 <h3>{selected.summary}</h3>
                 {detail?.routing && (
                   <p className="pwa-note">
-                    라우팅: {detail.routing.channels.join(", ")} · 확인 필요{" "}
-                    {detail.routing.require_ack ? "예" : "아니오"} · 방해금지 지연{" "}
-                    {detail.routing.deferred_by_quiet_hours ? "예" : "아니오"}
+                    {t("inbox.detail.routing", {
+                      channels: detail.routing.channels.join(", "),
+                      requireAck: detail.routing.require_ack
+                        ? t("inbox.yes")
+                        : t("inbox.no"),
+                      quietDelayed: detail.routing.deferred_by_quiet_hours
+                        ? t("inbox.yes")
+                        : t("inbox.no"),
+                    })}
                   </p>
                 )}
-                <h4>전달 이력</h4>
+                <h4>{t("inbox.deliveriesTitle")}</h4>
                 {detail?.deliveries.length ? (
                   <ul className="inbox-deliveries">
                     {detail.deliveries.map((delivery) => (
                       <li key={delivery.id} className="inbox-delivery-row">
                         <Badge tone={deliveryTone(delivery.status)}>
-                          {deliveryLabel(delivery)}
+                          {deliveryLabel(delivery, t)}
                         </Badge>
                         <span>
-                          {CHANNEL_LABEL[delivery.channel] ?? delivery.channel}
-                          {delivery.destination_ref ? ` · ${delivery.destination_ref}` : ""} · 시도{" "}
-                          {delivery.attempt} · {formatDateTimeInZone(delivery.sent_at, timeZone)}
-                          {delivery.retry_at ? ` · 재시도 ${formatDateTimeInZone(delivery.retry_at, timeZone)}` : ""}
+                          {channelLabel(delivery.channel, t)}
+                          {delivery.destination_ref ? ` · ${delivery.destination_ref}` : ""} ·{" "}
+                          {t("inbox.deliveryAttempt")} {delivery.attempt} ·{" "}
+                          {formatDateTimeInZone(delivery.sent_at, timeZone)}
+                          {delivery.retry_at
+                            ? ` · ${t("inbox.deliveryRetry")} ${formatDateTimeInZone(delivery.retry_at, timeZone)}`
+                            : ""}
                           {delivery.error_redacted ? ` · ${delivery.error_redacted}` : ""}
                         </span>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <p role="status">기록된 전달 이력이 없습니다.</p>
+                  <p role="status">{t("inbox.noDeliveries")}</p>
                 )}
               </section>
-              <aside className="inbox-detail-side" aria-label="알림 상태">
-                <h4>알림 상태</h4>
+              <aside className="inbox-detail-side" aria-label={t("inbox.statusPanelLabel")}>
+                <h4>{t("inbox.statusTitle")}</h4>
                 <dl className="pwa-kv">
-                  <dt>등급</dt>
+                  <dt>{t("inbox.filter.severity")}</dt>
                   <dd>{SEVERITY_LABEL[selected.severity]}</dd>
-                  <dt>상태</dt>
-                  <dd>{STATUS_LABEL[selected.status]}</dd>
-                  <dt>생성</dt>
+                  <dt>{t("inbox.statusField")}</dt>
+                  <dd>{t(STATUS_LABEL_KEYS[selected.status])}</dd>
+                  <dt>{t("inbox.createdField")}</dt>
                   <dd>{formatDateTimeInZone(selected.created_at, timeZone)}</dd>
-                  <dt>읽음</dt>
+                  <dt>{t("inbox.status.read")}</dt>
                   <dd>{formatDateTimeInZone(selected.read_at, timeZone)}</dd>
-                  <dt>확인</dt>
+                  <dt>{t("inbox.ackField")}</dt>
                   <dd>{formatDateTimeInZone(selected.ack_at, timeZone)}</dd>
-                  <dt>전달</dt>
+                  <dt>{t("inbox.deliveredField")}</dt>
                   <dd>{formatDateTimeInZone(selected.delivered_at, timeZone)}</dd>
-                  <dt>재통지</dt>
-                  <dd>{selected.renotify_count}회</dd>
-                  <dt>출처</dt>
+                  <dt>{t("inbox.renotifyField")}</dt>
+                  <dd>{t("inbox.renotifyCount", { count: selected.renotify_count })}</dd>
+                  <dt>{t("inbox.sourceField")}</dt>
                   <dd>{selected.source_ref}</dd>
                 </dl>
                 <div className="inbox-detail-actions">
                   {selected.status === "unread" && (
                     <Button size="sm" onClick={() => void onRead(selected.id)}>
-                      읽음
+                      {t("inbox.action.read")}
                     </Button>
                   )}
                   {selected.status !== "acked" && (
                     <Button size="sm" variant="primary" onClick={() => void onAck(selected.id)}>
-                      확인
+                      {t("inbox.action.ack")}
                     </Button>
                   )}
                   {isAllowlistedDeepLink(selected.deep_link) && (
@@ -760,7 +811,7 @@ export function InboxView({
                       variant="ghost"
                       onClick={() => navigateTo(selected.deep_link!)}
                     >
-                      연결 화면으로 이동
+                      {t("inbox.openDeepLink")}
                     </Button>
                   )}
                 </div>
@@ -768,7 +819,7 @@ export function InboxView({
             </div>
           ) : (
             <div className="inbox-detail-empty">
-              <p>알림을 선택하면 상태와 전달 이력을 확인할 수 있습니다.</p>
+              <p>{t("inbox.selectHint")}</p>
             </div>
           )}
         </article>

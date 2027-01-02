@@ -6,6 +6,7 @@ import type {
   BuiltinThemeLicenseNotice,
   ThemeDefinition,
 } from "../../appearance.ts";
+import { t } from "../../i18n/store.ts";
 import type { LicenseEntry } from "../types.ts";
 
 function schemeSlug(scheme: string): string {
@@ -40,15 +41,18 @@ export function colorSchemeEntryForNotice(
   const palettes = presets
     .filter((preset) => preset.scheme === notice.scheme)
     .map((preset) => preset.palette);
-  const version =
-    palettes.length > 0
-      ? `${palettes.length}개 프리셋 (${palettes.join(", ")})`
-      : "0개 프리셋";
   return Object.freeze({
     id: `color-scheme-${slug}`,
     category: "color-scheme",
     name: notice.scheme,
-    version,
+    get version() {
+      return palettes.length > 0
+        ? t("licenses.colorScheme.presetCountWithList", {
+            count: palettes.length,
+            palettes: palettes.join(", "),
+          })
+        : t("licenses.colorScheme.presetCount", { count: 0 });
+    },
     license: notice.license,
     copyright: notice.attribution,
     licenseTextId: licenseTextIdForNotice(notice, slug),

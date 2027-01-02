@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import {
-  MAIN_NAV_ITEMS,
-  MOBILE_TAB_ITEMS,
-  SETTINGS_LICENSE_ITEM,
-  SETTINGS_NAV_GROUPS,
   linkClickHandler,
+  mainNavItems,
+  mobileTabItems,
+  settingsLicenseItem,
+  settingsNavGroups,
 } from "../navigation";
 import type { MainNavId, MobileTabId } from "../navigation";
 import type { ChatMode } from "../devicePrefs";
@@ -26,6 +26,7 @@ import {
 } from "./icons";
 import { StatusChip } from "./primitives";
 import { speechOutputLabel } from "../speechOutput";
+import { useI18n } from "../i18n/store.ts";
 
 export interface ConnectionInfo {
   readonly label: string;
@@ -65,13 +66,15 @@ export function AppSidebar({
   pwaOpen = false,
   onOpenPwa,
 }: AppSidebarProps) {
+  const { t } = useI18n();
+  const items = mainNavItems();
   return (
-    <nav className="app-sidebar" aria-label="주 메뉴" data-collapsed={collapsed ? "true" : "false"}>
+    <nav className="app-sidebar" aria-label={t("shell.mainMenu")} data-collapsed={collapsed ? "true" : "false"}>
       <div className="sidebar-collapse-row">
         <button
           type="button"
           className="sidebar-collapse-button"
-          aria-label={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
+          aria-label={collapsed ? t("shell.sidebarExpand") : t("shell.sidebarCollapse")}
           aria-expanded={!collapsed}
           onClick={onToggleCollapse}
         >
@@ -79,7 +82,7 @@ export function AppSidebar({
         </button>
       </div>
       <ul className="sidebar-nav">
-        {MAIN_NAV_ITEMS.map((item) => (
+        {items.map((item) => (
           <li key={item.id}>
             <a
               href={item.href}
@@ -101,12 +104,12 @@ export function AppSidebar({
           href="/settings/character"
           className="nav-item"
           aria-current={active === "settings" ? "page" : undefined}
-          aria-label={collapsed ? "설정" : undefined}
+          aria-label={collapsed ? t("settings.title") : undefined}
           onClick={linkClickHandler("/settings/character", onNavigate)}
         >
           <span className="nav-item-main">
             {NAV_ICONS.settings}
-            <span className="nav-item-label">설정</span>
+            <span className="nav-item-label">{t("settings.title")}</span>
           </span>
         </a>
         <div className="sidebar-divider" aria-hidden="true" />
@@ -120,7 +123,7 @@ export function AppSidebar({
             <button
               type="button"
               className="sidebar-pwa-button"
-              aria-label="앱·연결"
+              aria-label={t("pwa.panel.open")}
               aria-haspopup="dialog"
               aria-expanded={pwaOpen}
               onClick={onOpenPwa}
@@ -141,8 +144,10 @@ export interface MobileTabBarProps {
 }
 
 export function MobileTabBar({ active, onNavigate, connection }: MobileTabBarProps) {
+  const { t } = useI18n();
+  const tabs = mobileTabItems();
   return (
-    <nav className="mobile-tab-bar" aria-label="주 메뉴">
+    <nav className="mobile-tab-bar" aria-label={t("shell.mainMenu")}>
       <div className="mobile-tab-status">
         <StatusChip state={connection.connected ? "normal" : "warning"}>
           <span className="connection" data-connected={connection.connected} role="status">
@@ -151,7 +156,7 @@ export function MobileTabBar({ active, onNavigate, connection }: MobileTabBarPro
         </StatusChip>
       </div>
       <div className="mobile-tab-items">
-        {MOBILE_TAB_ITEMS.map((tab) => (
+        {tabs.map((tab) => (
           <a
             key={tab.id}
             href={tab.href}
@@ -216,20 +221,22 @@ export function MobileTopBar({
   title,
   badge,
   backHref,
-  backLabel = "뒤로",
+  backLabel,
   onNavigate,
 }: MobileTopBarProps) {
+  const { t } = useI18n();
+  const resolvedBackLabel = backLabel ?? t("shell.back");
   return (
     <header className="mobile-top-bar" data-detail={backHref ? "true" : "false"}>
       {backHref && onNavigate && (
         <a
           href={backHref}
           className="mobile-back-link"
-          aria-label={backLabel}
+          aria-label={resolvedBackLabel}
           onClick={linkClickHandler(backHref, onNavigate)}
         >
           <ChevronLeftIcon />
-          <span>{backLabel}</span>
+          <span>{resolvedBackLabel}</span>
         </a>
       )}
       <h1 className="mobile-top-title">{title}</h1>
@@ -261,6 +268,7 @@ export function ChatTopBar({
   ephemeralBusy = false,
   connected,
 }: ChatTopBarProps) {
+  const { t } = useI18n();
   return (
     <header className="chat-top-bar">
       <h1 className="chat-top-title" title={title}>
@@ -272,12 +280,12 @@ export function ChatTopBar({
           className="topbar-ephemeral-button"
           aria-pressed={ephemeralActive}
           disabled={ephemeralBusy}
-          title={ephemeralActive ? "임시 대화 종료" : "임시 대화 시작"}
+          title={ephemeralActive ? t("shell.ephemeralEnd") : t("shell.ephemeralStart")}
           onClick={onToggleEphemeral}
         >
-          {ephemeralActive ? "임시 대화 종료" : "임시 대화"}
+          {ephemeralActive ? t("shell.ephemeralEnd") : t("shell.ephemeral")}
         </button>
-        <div className="mode-toggle" role="group" aria-label="화면 모드">
+        <div className="mode-toggle" role="group" aria-label={t("shell.screenMode")}>
           <button
             type="button"
             className="mode-option"
@@ -297,12 +305,12 @@ export function ChatTopBar({
           <button
             type="button"
             className="mode-option"
-            aria-label="음성 어시스턴트 모드"
+            aria-label={t("shell.voiceMode")}
             aria-pressed={mode === "voice"}
-            title="음성 어시스턴트 모드"
+            title={t("shell.voiceMode")}
             onClick={() => onModeChange("voice")}
           >
-            음성
+            {t("shell.voice")}
           </button>
         </div>
         <button
@@ -313,10 +321,10 @@ export function ChatTopBar({
           disabled={mode === "sfw"}
           title={
             mode === "sfw"
-              ? "SFW 모드에서는 보이스를 사용할 수 없습니다"
+              ? t("shell.speechSfwUnavailable")
               : speechEnabled
-                ? "보이스 끄기"
-                : "보이스 켜기"
+                ? t("shell.speechOff")
+                : t("shell.speechOn")
           }
           onClick={onToggleSpeech}
         >
@@ -339,12 +347,15 @@ export interface SettingsSubNavProps {
 }
 
 export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavProps) {
+  const { t } = useI18n();
+  const groups = settingsNavGroups();
+  const license = settingsLicenseItem();
   const isActive = (href: string) =>
     activePath === href || activePath.startsWith(`${href}/`) ? "page" : undefined;
   return (
-    <nav className="settings-subnav" aria-label="설정 메뉴">
+    <nav className="settings-subnav" aria-label={t("settings.menu")}>
       <div className="settings-subnav-groups">
-        {SETTINGS_NAV_GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group.title} className="settings-subnav-group">
             <h2 className="settings-subnav-title">{group.title}</h2>
             <ul className="settings-subnav-list">
@@ -372,13 +383,13 @@ export function SettingsSubNav({ activePath, onNavigate, meta }: SettingsSubNavP
         ))}
       </div>
       <a
-        href={SETTINGS_LICENSE_ITEM.href}
+        href={license.href}
         className="settings-subnav-item settings-subnav-license"
-        aria-label={SETTINGS_LICENSE_ITEM.label}
-        aria-current={isActive(SETTINGS_LICENSE_ITEM.href)}
-        onClick={linkClickHandler(SETTINGS_LICENSE_ITEM.href, onNavigate)}
+        aria-label={license.label}
+        aria-current={isActive(license.href)}
+        onClick={linkClickHandler(license.href, onNavigate)}
       >
-        <span className="settings-subnav-label">{SETTINGS_LICENSE_ITEM.label}</span>
+        <span className="settings-subnav-label">{license.label}</span>
       </a>
     </nav>
   );
@@ -403,11 +414,12 @@ export function AuthLayout({
 }
 
 export function ReadySoonView({ title }: { readonly title: string }) {
+  const { t } = useI18n();
   return (
     <section className="ready-soon" aria-label={title}>
       <div className="ui-card ready-soon-card">
         <h2>{title}</h2>
-        <p>준비 중입니다.</p>
+        <p>{t("shell.readySoon")}</p>
       </div>
     </section>
   );

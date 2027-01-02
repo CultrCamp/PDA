@@ -1,4 +1,5 @@
 import type { AvailabilityRow } from "./availability.ts";
+import { useI18n } from "./i18n/store.ts";
 import { Badge } from "./ui/primitives";
 import type { BadgeTone } from "./ui/primitives";
 
@@ -19,10 +20,11 @@ function badgeTone(tone: AvailabilityRow["tone"]): BadgeTone {
 }
 
 export function AvailabilityList({ rows, className }: AvailabilityListProps) {
+  const { t } = useI18n();
   return (
     <dl
       className={["availability-list", className].filter(Boolean).join(" ")}
-      aria-label="제한"
+      aria-label={t("availability.limit")}
     >
       {rows.map((row) => (
         <div className="availability-item" key={row.key}>

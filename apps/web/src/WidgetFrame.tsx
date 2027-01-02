@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { APPEARANCE_EVENT } from "./appearance";
 import type { WidgetPart } from "./chat";
 import { WIDGET_TOKEN_CSS_VAR_NAMES, wrapWidgetDocument } from "./widgets";
+import { useI18n } from "./i18n/store.ts";
 
 function readWidgetTokens(): Record<string, string> {
   if (typeof document === "undefined" || typeof window.getComputedStyle !== "function") {
@@ -23,8 +24,13 @@ export interface WidgetFrameProps {
 }
 
 export function WidgetFrame({ part, position = 1, onClose }: WidgetFrameProps) {
-  const title = part.widget_id ? `위젯 ${part.widget_id}` : "위젯";
-  const closeLabel = part.widget_id ? `${title} 닫기` : `위젯 ${position} 닫기`;
+  const { t } = useI18n();
+  const title = part.widget_id
+    ? t("widget.titleWithId", { id: part.widget_id })
+    : t("widget.title");
+  const closeLabel = part.widget_id
+    ? t("widget.closeWithId", { id: part.widget_id })
+    : t("widget.closeWithPosition", { position });
   const [tokens, setTokens] = useState<Record<string, string>>(readWidgetTokens);
 
   useEffect(() => {
@@ -53,7 +59,7 @@ export function WidgetFrame({ part, position = 1, onClose }: WidgetFrameProps) {
             aria-label={closeLabel}
             onClick={onClose}
           >
-            닫기
+            {t("widget.close")}
           </button>
         </div>
       )}

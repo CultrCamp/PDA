@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CharacterBundle } from "./characters.ts";
 import { chatRequest } from "./chat.ts";
+import { t } from "./i18n/store.ts";
 import type { CharacterChangedPayload } from "./events.ts";
 
 export const CHARACTER_CHANGED_EVENT = "pda:character-changed";
@@ -78,7 +79,7 @@ export async function readActiveCharacter(
   const raw = await chatRequest<unknown>("/characters/active", { signal });
   const bundle = normalizeActiveCharacterBundle(raw);
   if (!bundle) {
-    throw new Error("활성 캐릭터 응답 형식이 올바르지 않습니다.");
+    throw new Error(t("character.active.invalidResponse"));
   }
   return bundle;
 }

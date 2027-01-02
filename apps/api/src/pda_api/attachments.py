@@ -9,13 +9,16 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
+from pda_api.server_locale import current_locale
 from pda_attachments import (
+    ATTACHMENT_ERROR_MESSAGES,
     DEFAULT_LIMITS,
     AttachmentError,
     allowed_format_views,
     parse_in_sandbox,
 )
 from pda_persistence.chat import AttachmentView
+from pda_persistence.i18n import translate_server_message
 
 
 class AttachmentLimitsView(BaseModel):
@@ -42,6 +45,16 @@ def content_disposition(filename: str) -> str:
         fallback = "attachment"
     encoded = quote(filename, safe="")
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+
+
+def localized_attachment_message(app: FastAPI, code: str) -> str:
+    """Resolve an attachment error message in the active server locale."""
+    locale = current_locale(app)
+    key = f"attachment.{code}"
+    message = translate_server_message(key, locale)
+    if message != key:
+        return message
+    return ATTACHMENT_ERROR_MESSAGES.get(code, "첨부 파일을 처리할 수 없습니다.")
 
 
 def install_attachments(

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from pda_api.server_locale import current_locale
 from pda_memory.hybrid import (
     HybridSearchEngine,
     HybridSearchQuery,
@@ -46,6 +47,7 @@ from pda_memory.model import (
 )
 from pda_persistence.characters import CharacterConflict
 from pda_persistence.chat import ChatMissing
+from pda_persistence.i18n import translate_server_message
 from pda_providers.embedding import (
     EmbeddingDimensionMismatchError,
     EmbeddingMetric,
@@ -182,10 +184,16 @@ async def _require_target(
         raise KnowledgeMissing
 
 
-def _error_handler(status: int, code: str, message: str):
+def _error_handler(status: int, code: str, message_key: str):
     async def handle(request: Request, _exc: Exception) -> JSONResponse:
         return JSONResponse(
-            {"code": code, "message": message, "trace_id": str(request.state.trace_id)},
+            {
+                "code": code,
+                "message": translate_server_message(
+                    message_key, current_locale(request.app)
+                ),
+                "trace_id": str(request.state.trace_id),
+            },
             status_code=status,
             headers={"Cache-Control": "no-store"},
         )
@@ -486,55 +494,55 @@ def install_knowledge(
         )
 
     app.include_router(router)
-    for exc, status, code, message in (
-        (KnowledgeMissing, 404, "knowledge_missing", "지식 항목을 찾을 수 없습니다."),
+    for exc, status, code, message_key in (
+        (KnowledgeMissing, 404, "knowledge_missing", "knowledge.not_found"),
         (
             KnowledgeConflict,
             409,
             "knowledge_conflict",
-            "지식 버전 또는 상태를 확인해 주세요.",
+            "knowledge.conflict",
         ),
         (
             KnowledgeAccessDenied,
             403,
             "knowledge_access_denied",
-            "지식 접근 권한이 없습니다.",
+            "knowledge.forbidden",
         ),
         (
             KnowledgeValidationError,
             422,
             "knowledge_invalid",
-            "지식 입력값을 확인해 주세요.",
+            "knowledge.invalid_input",
         ),
         (
             TemporaryConversationForbidden,
             422,
             "temporary_conversation_forbidden",
-            "임시 대화의 지식은 저장할 수 없습니다.",
+            "knowledge.ephemeral_disallowed",
         ),
         (
             EmbeddingSpaceSwitchError,
             409,
             "embedding_space_switch_failed",
-            "임베딩 색인을 전환할 수 없습니다.",
+            "knowledge.index_switch_failed",
         ),
         (
             EmbeddingDimensionMismatchError,
             422,
             "embedding_dimension_mismatch",
-            "임베딩 차원을 확인해 주세요.",
+            "knowledge.invalid_dimension",
         ),
         (
             EmbeddingProviderError,
             503,
             "embedding_unavailable",
-            "임베딩 제공자를 사용할 수 없습니다.",
+            "knowledge.embedding_unavailable",
         ),
         (
             KnowledgeUnavailable,
             503,
             "knowledge_unavailable",
-            "지식 서비스를 사용할 수 없습니다.",
+            "knowledge.service_unavailable",
         ),
     ):
-        app.add_exception_handler(exc, _error_handler(status, code, message))
+        app.add_exception_handler(exc, _error_handler(status, code, message_key))

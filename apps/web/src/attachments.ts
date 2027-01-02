@@ -1,12 +1,19 @@
 import type { Attachment, AttachmentKind, AttachmentLimits } from "./chat.ts";
+import { t } from "./i18n/store.ts";
 import { formatIsoDateInZone } from "./serverTimezoneFormat.ts";
 
-export const ATTACHMENT_KIND_LABELS: Record<AttachmentKind, string> = {
-  image: "이미지",
-  pdf: "PDF",
-  text: "텍스트",
-  office: "Office",
-};
+export function attachmentKindLabel(kind: AttachmentKind): string {
+  switch (kind) {
+    case "image":
+      return t("attachment.kind.image");
+    case "pdf":
+      return t("attachment.kind.pdf");
+    case "text":
+      return t("attachment.kind.text");
+    case "office":
+      return t("attachment.kind.office");
+  }
+}
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB"] as const;
 
@@ -23,10 +30,10 @@ export function formatAttachmentSize(bytes: number): string {
 }
 
 export function attachmentStatusLabel(attachment: Attachment): string {
-  if (attachment.status === "deleted") return "삭제됨";
-  if (attachment.status === "expired" || attachment.expired) return "만료됨";
-  if (attachment.status === "attached") return "첨부됨";
-  return "첨부 대기";
+  if (attachment.status === "deleted") return t("attachment.status.deleted");
+  if (attachment.status === "expired" || attachment.expired) return t("attachment.status.expired");
+  if (attachment.status === "attached") return t("attachment.status.attached");
+  return t("attachment.status.uploaded");
 }
 
 export function formatAttachmentExpiry(
@@ -45,13 +52,16 @@ export function attachmentAcceptValue(limits: AttachmentLimits | null): string |
 export function validateAttachmentFile(file: File, limits: AttachmentLimits | null): string | null {
   if (!limits) return null;
   if (file.size > limits.max_bytes) {
-    return `${file.name} 파일이 ${formatAttachmentSize(limits.max_bytes)} 제한을 초과했습니다.`;
+    return t("attachment.error.tooLarge", {
+      name: file.name,
+      size: formatAttachmentSize(limits.max_bytes),
+    });
   }
   const lower = file.name.toLowerCase();
   const extension = lower.includes(".") ? lower.slice(lower.lastIndexOf(".")) : "";
   const accepted = new Set(limits.allowed.flatMap((item) => item.extensions));
   if (!extension || !accepted.has(extension)) {
-    return `${file.name} 형식은 첨부할 수 없습니다.`;
+    return t("attachment.error.unsupportedType", { name: file.name });
   }
   return null;
 }

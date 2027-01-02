@@ -1,3 +1,4 @@
+import { subscribeLocale, t } from "./i18n/store.ts";
 import { MailRequestError } from "./mailApi.ts";
 import type {
   MailMCPCreatePayload,
@@ -5,28 +6,51 @@ import type {
 } from "./mailApi.ts";
 import type { IntegrationItem } from "./integrations.ts";
 
-export const MAIL_MCP_LABEL_BASE = "메일 MCP";
+export let MAIL_MCP_DISCOVERY_FAILED_MESSAGE = t(
+  "integrations.mailMcp.discoveryFailed",
+);
 
-export const MAIL_MCP_DISCOVERY_FAILED_MESSAGE =
-  "통합은 저장되었지만 도구 발견을 완료하지 못했습니다";
+subscribeLocale(() => {
+  MAIL_MCP_DISCOVERY_FAILED_MESSAGE = t("integrations.mailMcp.discoveryFailed");
+});
 
 export const MAIL_MCP_ERROR_LABELS: Record<string, string> = {
-  integration_label_conflict: "같은 이름의 MCP 통합이 이미 있습니다.",
-  integration_missing: "요청한 메일 MCP 통합을 찾을 수 없습니다.",
-  discovery_failed: MAIL_MCP_DISCOVERY_FAILED_MESSAGE,
-  mail_mcp_executable_unavailable:
-    "메일 MCP 실행 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
-  mail_mcp_config_unavailable:
-    "메일 MCP 설정 파일을 사용할 수 없습니다. 서버 설치 상태를 확인해 주세요.",
-  mail_mcp_managed_fields_immutable:
-    "메일 MCP 통합의 실행 설정은 서버가 관리하므로 변경할 수 없습니다.",
-  not_mail_mcp_integration: "메일 MCP 통합만 수정할 수 있습니다.",
-  step_up_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
-  reauth_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
-  auth_required: "로그인이 필요합니다. 다시 로그인해 주세요.",
-  invalid_request: "입력값을 확인해 주세요.",
-  storage_unavailable:
-    "메일 MCP 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  get integration_label_conflict() {
+    return t("integrations.errorCode.integrationLabelConflict");
+  },
+  get integration_missing() {
+    return t("integrations.mailMcp.error.integrationMissing");
+  },
+  get discovery_failed() {
+    return t("integrations.mailMcp.discoveryFailed");
+  },
+  get mail_mcp_executable_unavailable() {
+    return t("integrations.mailMcp.error.executableUnavailable");
+  },
+  get mail_mcp_config_unavailable() {
+    return t("integrations.mailMcp.error.configUnavailable");
+  },
+  get mail_mcp_managed_fields_immutable() {
+    return t("integrations.mailMcp.error.managedFieldsImmutable");
+  },
+  get not_mail_mcp_integration() {
+    return t("integrations.mailMcp.error.notMailMcpIntegration");
+  },
+  get step_up_required() {
+    return t("auth.device.stepUp");
+  },
+  get reauth_required() {
+    return t("auth.device.stepUp");
+  },
+  get auth_required() {
+    return t("integrations.mail.error.authRequired");
+  },
+  get invalid_request() {
+    return t("integrations.errorCode.invalidRequest");
+  },
+  get storage_unavailable() {
+    return t("integrations.mailMcp.error.storageUnavailable");
+  },
 };
 
 export type MailMCPFormScopeMode = "all" | "selected";
@@ -69,17 +93,22 @@ export function summarizeMailMCPs(items: IntegrationItem[]): MailMCPSummary {
   const mailMCPs = items.filter(isMailMCPIntegration);
   const total = mailMCPs.length;
   const active = mailMCPs.filter((item) => item.enabled).length;
-  return { total, active, text: `메일 MCP 통합 ${total}개 · 활성 ${active}개` };
+  return {
+    total,
+    active,
+    text: t("integrations.mailMcp.summary", { total, active }),
+  };
 }
 
 export function suggestMailMCPLabel(existing: IntegrationItem[]): string {
   const taken = new Set(
     existing.map((item) => item.label.trim().toLowerCase()),
   );
+  const labelBase = t("integrations.mailMcp.label");
   let index = existing.filter(isMailMCPIntegration).length + 1;
   while (true) {
     const candidate =
-      index <= 1 ? MAIL_MCP_LABEL_BASE : `${MAIL_MCP_LABEL_BASE} ${index}`;
+      index <= 1 ? labelBase : `${labelBase} ${index}`;
     if (!taken.has(candidate.toLowerCase())) return candidate;
     index += 1;
   }
@@ -128,15 +157,15 @@ export function validateMailMCPForm(form: MailMCPFormState): MailMCPFormErrors {
   const errors: MailMCPFormErrors = {};
   const label = form.label.trim();
   if (label === "") {
-    errors.label = "이름을 입력해 주세요.";
+    errors.label = t("integrations.mail.validation.labelRequired");
   } else if (label.length > 64) {
-    errors.label = "이름은 64자 이하로 입력해 주세요.";
+    errors.label = t("integrations.mail.validation.labelTooLong");
   }
   if (
     form.scopeMode === "selected" &&
     normalizeAccountIds(form.accountIds).length === 0
   ) {
-    errors.accountIds = "메일 계정을 하나 이상 선택해 주세요.";
+    errors.accountIds = t("integrations.mailMcp.validation.accountsRequired");
   }
   return errors;
 }
@@ -191,16 +220,20 @@ export function isMailMCPDiscoveryFailure(error: unknown): boolean {
 
 export function mailMCPErrorMessage(error: unknown): string {
   const details = errorDetails(error);
-  if (details === null) return "메일 MCP 요청을 처리할 수 없습니다.";
+  if (details === null) return t("integrations.mailMcp.error.requestFailed");
   const mapped = MAIL_MCP_ERROR_LABELS[details.code];
   if (mapped !== undefined) return mapped;
-  if (details.status === 401) return "로그인이 필요합니다. 다시 로그인해 주세요.";
-  if (details.status === 403) return "이 작업을 수행할 권한이 없습니다.";
-  if (details.status === 404) return "요청한 메일 MCP 통합을 찾을 수 없습니다.";
-  if (details.status === 409) return "같은 이름의 MCP 통합이 이미 있습니다.";
-  if (details.status === 422) return "입력값을 확인해 주세요.";
-  if (details.status === 503) {
-    return "메일 MCP 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.";
+  if (details.status === 401) return t("integrations.mail.error.authRequired");
+  if (details.status === 403) return t("integrations.mail.error.forbidden");
+  if (details.status === 404) {
+    return t("integrations.mailMcp.error.integrationMissing");
   }
-  return "메일 MCP 요청을 처리할 수 없습니다.";
+  if (details.status === 409) {
+    return t("integrations.errorCode.integrationLabelConflict");
+  }
+  if (details.status === 422) return t("integrations.errorCode.invalidRequest");
+  if (details.status === 503) {
+    return t("integrations.mailMcp.error.storageUnavailable");
+  }
+  return t("integrations.mailMcp.error.requestFailed");
 }

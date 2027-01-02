@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from pda_api.server_locale import current_locale
 from pda_memory import (
     FactKind,
     MemoryArea,
@@ -28,6 +29,7 @@ from pda_memory import (
 )
 from pda_memory.model import MemoryAccessScope
 from pda_persistence.chat import ChatMissing, ChatUnavailable
+from pda_persistence.i18n import translate_server_message
 
 
 class _Input(BaseModel):
@@ -484,7 +486,9 @@ def install_memories(
             status_code=404,
             content={
                 "code": "memory_missing",
-                "message": "기억을 찾을 수 없습니다.",
+                "message": translate_server_message(
+                    "memory.not_found", current_locale(request.app)
+                ),
                 "trace_id": str(request.state.trace_id),
             },
         )
@@ -495,7 +499,9 @@ def install_memories(
             status_code=409,
             content={
                 "code": str(exc) or "memory_conflict",
-                "message": "기억 버전 또는 상태를 확인해 주세요.",
+                "message": translate_server_message(
+                    "memory.conflict", current_locale(request.app)
+                ),
                 "trace_id": str(request.state.trace_id),
             },
         )
@@ -506,7 +512,9 @@ def install_memories(
             status_code=503,
             content={
                 "code": "memory_storage_unavailable",
-                "message": "기억 저장소를 사용할 수 없습니다.",
+                "message": translate_server_message(
+                    "memory.storage_unavailable", current_locale(request.app)
+                ),
                 "trace_id": str(request.state.trace_id),
             },
         )

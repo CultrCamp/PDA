@@ -36,6 +36,8 @@ from pda_persistence.settings import ChatCipher
 DEFAULT_ORIGIN = "https://localhost:9444"
 DEFAULT_TIMEZONE = "Asia/Seoul"
 MAX_TIMEZONE_LENGTH = 64
+DEFAULT_LOCALE = "ko"
+SUPPORTED_LOCALES = ("ko", "ja", "zh-CN", "zh-TW", "en")
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 MIN_LOG_MAX_BYTES = 1024
 MAX_LOG_MAX_BYTES = 1024 * 1024 * 1024
@@ -159,6 +161,13 @@ def validate_timezone(value: str) -> str:
         ZoneInfo(cleaned)
     except ZoneInfoNotFoundError, ValueError:
         raise ValueError("timezone must be a valid IANA timezone") from None
+    return cleaned
+
+
+def validate_locale(value: str) -> str:
+    cleaned = value.strip()
+    if cleaned not in SUPPORTED_LOCALES:
+        raise ValueError("locale must be one of the supported locales")
     return cleaned
 
 
@@ -367,6 +376,7 @@ class ServerEnvConfig(BaseModel):
     origin: str = DEFAULT_ORIGIN
     auth_mode: Literal["enforce", "disabled"] = "enforce"
     timezone: str = DEFAULT_TIMEZONE
+    locale: str = DEFAULT_LOCALE
     auth_idle_seconds: PositiveInt = 1800
     auth_absolute_seconds: PositiveInt = 86400
     auth_challenge_seconds: PositiveInt = 120
@@ -468,6 +478,11 @@ class ServerEnvConfig(BaseModel):
     @classmethod
     def _validate_timezone(cls, value: str) -> str:
         return validate_timezone(value)
+
+    @field_validator("locale")
+    @classmethod
+    def _validate_locale(cls, value: str) -> str:
+        return validate_locale(value)
 
     @field_validator("postgres_host", "redis_host")
     @classmethod

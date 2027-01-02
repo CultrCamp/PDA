@@ -1,10 +1,18 @@
 import { notifyAuthDenied } from "./navigation.ts";
+import { t } from "./i18n/store.ts";
+import { formatPercent } from "./i18n/format.ts";
 
 export const areaLabels = {
-  personal: "개인 기억", knowledge: "개인 지식", infrastructure: "인프라",
-  external: "외부 지식", self: "자기 지식",
+  get personal() { return t("knowledge.area.personal"); },
+  get knowledge() { return t("knowledge.area.knowledge"); },
+  get infrastructure() { return t("knowledge.area.infrastructure"); },
+  get external() { return t("knowledge.area.external"); },
+  get self() { return t("knowledge.area.self"); },
 };
-export const scopeLabels = { owner_shared: "사용자 공유", character: "캐릭터" };
+export const scopeLabels = {
+  get owner_shared() { return t("knowledge.scope.owner_shared"); },
+  get character() { return t("knowledge.scope.character"); },
+};
 export type KnowledgeArea = keyof typeof areaLabels;
 export type KnowledgeScope = keyof typeof scopeLabels;
 export type ScopeMode = "active_context" | "shared_only" | "character_only";
@@ -160,11 +168,11 @@ export function normalizeScopeForArea(
 }
 
 export function formatIndexBannerState(status: IndexStatus, state?: SpaceState) {
-  if (state === "building") return { tone: "building", label: "임베딩 색인 생성 중" };
-  if (state === "failed") return { tone: "failed", label: "임베딩 색인을 생성하지 못했습니다." };
-  if (!status.space_id) return { tone: "no_active_space", label: "활성 임베딩 공간 없음" };
-  if (status.pending_chunks > 0) return { tone: "lagging", label: "벡터 색인 대기 중" };
-  return { tone: "ok", label: "색인 최신 상태" };
+  if (state === "building") return { tone: "building", label: t("knowledge.index.building") };
+  if (state === "failed") return { tone: "failed", label: t("knowledge.index.failed") };
+  if (!status.space_id) return { tone: "no_active_space", label: t("knowledge.index.noActiveSpace") };
+  if (status.pending_chunks > 0) return { tone: "lagging", label: t("knowledge.index.lagging") };
+  return { tone: "ok", label: t("knowledge.index.ok") };
 }
 
 export function isExpiringSoon(expiresAt: string | null, now: Date): boolean {
@@ -173,15 +181,19 @@ export function isExpiringSoon(expiresAt: string | null, now: Date): boolean {
 }
 
 const sourceLabels: Record<SourceKind, string> = {
-  conversation: "대화", document: "문서", external: "외부", manual: "직접 입력", system: "시스템",
+  get conversation() { return t("knowledge.source.conversation"); },
+  get document() { return t("knowledge.source.document"); },
+  get external() { return t("knowledge.source.external"); },
+  get manual() { return t("knowledge.source.manual"); },
+  get system() { return t("knowledge.source.system"); },
 };
 
 export function formatProvenanceMeta({ provenance }: Pick<SearchHit, "provenance">) {
   return {
     source: [sourceLabels[provenance.source_kind], provenance.citation].filter(Boolean).join(" · "),
     timestamp: provenance.source_time ?? provenance.updated_at,
-    timestampLabel: provenance.source_time ? "출처 시각" : "수정 시각",
-    confidence: "신뢰도 " + new Intl.NumberFormat("ko-KR", { style: "percent" }).format(provenance.confidence),
+    timestampLabel: provenance.source_time ? t("knowledge.provenance.sourceTime") : t("knowledge.provenance.updatedTime"),
+    confidence: t("knowledge.provenance.confidence", { value: formatPercent(provenance.confidence) }),
   };
 }
 
