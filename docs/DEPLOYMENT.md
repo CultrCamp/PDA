@@ -374,6 +374,13 @@ CSI diagnostics distinguish end-to-end first playback, TTS-to-first-playable-aud
 7. **구클라이언트 차단:** API·도구는 새 클라이언트 계약과 함께 배포한다. Level 1 세션은 `X-PDA-Device-Proof`가 없으면 401 `device_proof_required`로 차단된다. 장기 연결은 단일 사용 `connection-ticket`을 지원하며, 2026-12-31 [ADR-049](adrs/ADR-049.md)에 따라 등록된 신뢰 기기의 쿠키 인증 스트림 연결은 연결 티켓 없이 허용된다(세션 없음·복구·폐기 세션, 폐기·만료 기기는 거부).
 8. **전환 후 확인:** Passkey 로그인·UV Step-up·디바이스 등록·Device Proof API 호출·신뢰 기기 쿠키 스트림과 장기 연결 티켓·폐기 전파·복구 코드 복구·민감 경로 Step-up을 실제 서버에서 확인한 뒤 트래픽을 전환한다.
 
+### 감사 기록 보존·무결성·백업 (#41, FR-12.94)
+
+- **보존:** `auth_audit`·`provider_audit`·`tool_audit`·`notification_audit`은 설치 수명 동안 보존하며 자동 삭제·회전하지 않는다. 로그 파일 회전(`server.logging.retention_days`)과 감사 테이블은 별개이며, 감사 행 삭제는 운영 정책상 허용되지 않는다.
+- **append-only:** `PUBLIC` 역할에서 UPDATE·DELETE·TRUNCATE 권한을 회수한 상태를 유지한다(`0048_notification_audit_append_only`와 기존 auth/provider/tool audit REVOKE 마이그레이션). 애플리케이션 코드는 감사 테이블에 INSERT와 SELECT만 수행한다.
+- **무결성 점검:** 인증된 소유자는 `GET /api/v1/ops/audit/integrity`로 네 감사 테이블의 append-only 권한(`can_update`·`can_delete`·`can_truncate`)과 행 수를 확인한다. `append_only`가 `false`이거나 `unavailable`이면 권한 회귀·저장소 장애를 조사한다. 감사 조회·점검 응답은 `Cache-Control: no-store`이며 비밀·원문을 포함하지 않는다.
+- **백업:** 감사 테이블은 PostgreSQL 백업에 함께 포함한다. 인증 감사는 기존 `capture_auth_backup_manifest`(같은 시점의 `auth_meta`, `auth_audit` 행 수, `auth_revocation` 원장)와 `verify_and_apply_auth_restore` 대조 절차를 따른다(위 인증 백업 매니페스트 절).
+
 ## 9. 운영 점검 및 릴리스
 Health endpoints: liveness process alive, readiness needed dependencies/mode availability, authenticated diagnostics detailed. Design probes to avoid restart loop on external outage. Container logs rotate; nonroot/rootfs limits, separate networks, secrets mount, no Docker socket. Pin images; CI multi-arch build, tests, SBOM/scan. Upgrade: backup, verify migration, compatibility drain, apply, smoke, rollback plan; destructive changes require backup and a recovery plan. Public release only anonymized source, no subscription access sharing, AGPL/source offer and asset notices verified.
 
