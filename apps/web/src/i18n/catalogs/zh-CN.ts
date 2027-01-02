@@ -7,6 +7,7 @@ import { characterCatalogs } from "./domains/character.ts";
 import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
 import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
 import { appearanceCatalogs } from "./domains/appearance.ts";
+import { integrationsCatalogs } from "./domains/integrations.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhCN: Record<MessageKey, string> = {
@@ -153,4 +154,5 @@ export const zhCN: Record<MessageKey, string> = {
   ...voiceAvatarCatalogs["zh-CN"],
   ...providerSecurityCatalogs["zh-CN"],
   ...appearanceCatalogs["zh-CN"],
+  ...integrationsCatalogs["zh-CN"],
 };

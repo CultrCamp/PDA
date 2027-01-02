@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception
 from pda_mcp.bundled.seeding import ensure_bundled_integrations
 from pda_mcp.manager import MCPManager
@@ -31,6 +32,7 @@ from pda_mcp.model import (
 )
 from pda_mcp.store import InMemoryIntegrationStore
 from pda_mcp.templates import TemplateValidationError
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.integrations import IntegrationUnavailable
 
 logger = logging.getLogger(__name__)
@@ -214,9 +216,14 @@ def install_integrations(
     app.state.integrations_installed = True
 
     def handle(request: Request, code: str):
-        status, message = _STATUS.get(
+        status, fallback = _STATUS.get(
             code, (400, "MCP 통합 요청을 처리할 수 없습니다.")
         )
+        locale = current_locale(request.app)
+        key = f"integrations.{code}" if code in _STATUS else "integrations.fallback"
+        message = translate_server_message(key, locale)
+        if message == key:
+            message = fallback
         return _error(request, status, code, message)
 
     @app.exception_handler(IntegrationTransportDenied)
@@ -245,7 +252,10 @@ def install_integrations(
             request,
             503,
             "integration_storage_unavailable",
-            "MCP 통합 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "integrations.integration_storage_unavailable",
+                current_locale(request.app),
+            ),
         )
 
     Owner = Depends(authorize)

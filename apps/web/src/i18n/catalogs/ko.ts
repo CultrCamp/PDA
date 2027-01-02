@@ -7,6 +7,7 @@ import { characterCatalogs } from "./domains/character.ts";
 import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
 import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
 import { appearanceCatalogs } from "./domains/appearance.ts";
+import { integrationsCatalogs } from "./domains/integrations.ts";
 
 export const ko = {
   "common.retry": "다시 확인",
@@ -152,6 +153,7 @@ export const ko = {
   ...voiceAvatarCatalogs.ko,
   ...providerSecurityCatalogs.ko,
   ...appearanceCatalogs.ko,
+  ...integrationsCatalogs.ko,
 } as const;
 
 export type MessageKey = keyof typeof ko;

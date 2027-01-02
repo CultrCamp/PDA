@@ -7,6 +7,7 @@ import { characterCatalogs } from "./domains/character.ts";
 import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
 import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
 import { appearanceCatalogs } from "./domains/appearance.ts";
+import { integrationsCatalogs } from "./domains/integrations.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhTW: Record<MessageKey, string> = {
@@ -153,4 +154,5 @@ export const zhTW: Record<MessageKey, string> = {
   ...voiceAvatarCatalogs["zh-TW"],
   ...providerSecurityCatalogs["zh-TW"],
   ...appearanceCatalogs["zh-TW"],
+  ...integrationsCatalogs["zh-TW"],
 };

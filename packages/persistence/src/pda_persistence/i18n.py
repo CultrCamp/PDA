@@ -453,6 +453,122 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "providers.unsupported_capability": (
             "{adapter_type} Provider는 {capabilities} 기능을 지원하지 않습니다."
         ),
+        "integrations.integration_missing": "요청한 MCP 통합을 찾을 수 없습니다.",
+        "integrations.integration_label_conflict": (
+            "같은 이름의 MCP 통합이 이미 있습니다."
+        ),
+        "integrations.command_not_allowed": "허용되지 않은 STDIO 실행 명령입니다.",
+        "integrations.cwd_not_allowed": (
+            "허용되지 않은 STDIO 작업 디렉터리입니다."
+        ),
+        "integrations.endpoint_not_allowed": (
+            "MCP endpoint는 HTTPS 주소여야 합니다."
+        ),
+        "integrations.auth_not_allowed": (
+            "MCP HTTP 통합에만 인증을 설정할 수 있습니다."
+        ),
+        "integrations.secret_required": "인증 방식에 필요한 비밀값을 입력해 주세요.",
+        "integrations.auth_header_required": "인증 헤더 이름을 확인해 주세요.",
+        "integrations.auth_query_param_required": (
+            "인증 쿼리 파라미터 이름을 확인해 주세요."
+        ),
+        "integrations.oauth2_token_url_required": (
+            "OAuth2 토큰 URL을 입력해 주세요."
+        ),
+        "integrations.oauth2_token_url_invalid": (
+            "OAuth2 토큰 URL은 HTTPS여야 합니다."
+        ),
+        "integrations.oauth2_client_id_required": (
+            "OAuth2 Client ID를 입력해 주세요."
+        ),
+        "integrations.oauth2_authorization_url_required": (
+            "OAuth2 인증 URL을 입력해 주세요."
+        ),
+        "integrations.oauth2_authorization_url_invalid": (
+            "OAuth2 인증 URL은 HTTPS여야 합니다."
+        ),
+        "integrations.oauth_discovery_failed": (
+            "MCP 서버의 OAuth 설정을 자동으로 찾지 못했습니다."
+        ),
+        "integrations.oauth_registration_failed": (
+            "OAuth 클라이언트를 자동으로 등록하지 못했습니다."
+        ),
+        "integrations.oauth_not_configured": (
+            "OAuth2 Authorization Code 설정이 완료되지 않았습니다."
+        ),
+        "integrations.oauth_state_invalid": (
+            "OAuth2 인증 상태가 유효하지 않거나 만료되었습니다."
+        ),
+        "integrations.oauth_exchange_failed": (
+            "OAuth2 토큰 교환에 실패했습니다."
+        ),
+        "integrations.oauth_not_authorized": (
+            "OAuth2 인증이 필요합니다. 연동 화면에서 인증을 시작해 주세요."
+        ),
+        "integrations.oauth_token_refresh_failed": (
+            "OAuth2 토큰을 갱신하지 못했습니다. 다시 인증해 주세요."
+        ),
+        "integrations.secret_missing": (
+            "MCP 인증 비밀이 저장되지 않았습니다. 비밀값을 다시 입력해 주세요."
+        ),
+        "integrations.integration_disabled": "비활성화된 MCP 통합입니다.",
+        "integrations.discovery_failed": (
+            "MCP 서버에서 도구 목록을 가져오지 못했습니다."
+        ),
+        "integrations.template_invalid": (
+            "위젯 템플릿 형식이 올바르지 않습니다."
+        ),
+        "integrations.template_too_large": (
+            "위젯 템플릿이 허용 크기를 초과했습니다."
+        ),
+        "integrations.template_required": "위젯 템플릿이 필요합니다.",
+        "integrations.guideline_required": "위젯 가이드라인이 필요합니다.",
+        "integrations.guideline_too_large": (
+            "위젯 가이드라인이 허용 크기를 초과했습니다."
+        ),
+        "integrations.params_schema_invalid": (
+            "위젯 파라미터 스키마가 올바르지 않습니다."
+        ),
+        "integrations.params_schema_too_large": (
+            "위젯 파라미터 스키마가 허용 크기를 초과했습니다."
+        ),
+        "integrations.request_timed_out_cf": (
+            "요청 대기 시간이 초과되었습니다. "
+            "백그라운드에서 계속 처리 중일 수 있습니다."
+        ),
+        "integrations.request_timed_out_server": (
+            "서버에서 요청 대기 시간이 초과되었습니다."
+        ),
+        "integrations.request_timed_out": (
+            "브라우저에서 요청 대기 시간이 초과되었습니다."
+        ),
+        "integrations.integration_storage_unavailable": (
+            "MCP 통합 저장소에 연결할 수 없습니다."
+        ),
+        "integrations.fallback": "MCP 통합 요청을 처리할 수 없습니다.",
+        "mail.mail_policy_read_not_allowed": (
+            "이 계정은 읽기가 꺼져 있어 조회·검색·읽음 처리를 할 수 없습니다."
+        ),
+        "mail.mail_policy_write_not_allowed": (
+            "이 계정은 쓰기가 꺼져 있어 발송할 수 없습니다."
+        ),
+        "mail.mail_policy_operation_not_allowed": (
+            "사이드채널 알림 경로는 발송만 허용합니다."
+        ),
+        "mail.mail_account_mode_not_supported": (
+            "계정 모드에서 지원하지 않는 작업입니다."
+        ),
+        "mail.mail_account_disabled": "비활성화된 메일 계정입니다.",
+        "mail.mail_recipient_not_allowed": (
+            "수신자가 메일 화이트리스트에 없어 발송할 수 없습니다."
+        ),
+        "mail.mail_allowlist_empty": (
+            "수신자 화이트리스트가 비어 있어 발송할 수 없습니다."
+        ),
+        "mail.not_found": "요청한 메일 계정을 찾을 수 없습니다.",
+        "mail.conflict": "같은 이름의 메일 계정이 이미 있습니다.",
+        "mail.storage_unavailable": "메일 저장소에 연결할 수 없습니다.",
+        "mail.policy_fallback": "메일 정책상 허용되지 않은 작업입니다.",
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -939,6 +1055,134 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "providers.unsupported_capability": (
             "{adapter_type} Provider は {capabilities} 機能をサポートしていません。"
         ),
+        "integrations.integration_missing": (
+            "要求された MCP 統合が見つかりません。"
+        ),
+        "integrations.integration_label_conflict": (
+            "同じ名前の MCP 統合がすでにあります。"
+        ),
+        "integrations.command_not_allowed": (
+            "許可されていない STDIO 実行コマンドです。"
+        ),
+        "integrations.cwd_not_allowed": (
+            "許可されていない STDIO 作業ディレクトリです。"
+        ),
+        "integrations.endpoint_not_allowed": (
+            "MCP エンドポイントは HTTPS アドレスである必要があります。"
+        ),
+        "integrations.auth_not_allowed": (
+            "MCP HTTP 統合にのみ認証を設定できます。"
+        ),
+        "integrations.secret_required": (
+            "認証方式に必要なシークレット値を入力してください。"
+        ),
+        "integrations.auth_header_required": (
+            "認証ヘッダー名を確認してください。"
+        ),
+        "integrations.auth_query_param_required": (
+            "認証クエリパラメータ名を確認してください。"
+        ),
+        "integrations.oauth2_token_url_required": (
+            "OAuth2 トークン URL を入力してください。"
+        ),
+        "integrations.oauth2_token_url_invalid": (
+            "OAuth2 トークン URL は HTTPS である必要があります。"
+        ),
+        "integrations.oauth2_client_id_required": (
+            "OAuth2 Client ID を入力してください。"
+        ),
+        "integrations.oauth2_authorization_url_required": (
+            "OAuth2 認証 URL を入力してください。"
+        ),
+        "integrations.oauth2_authorization_url_invalid": (
+            "OAuth2 認証 URL は HTTPS である必要があります。"
+        ),
+        "integrations.oauth_discovery_failed": (
+            "MCP サーバーの OAuth 設定を自動で見つけられませんでした。"
+        ),
+        "integrations.oauth_registration_failed": (
+            "OAuth クライアントを自動で登録できませんでした。"
+        ),
+        "integrations.oauth_not_configured": (
+            "OAuth2 Authorization Code の設定が完了していません。"
+        ),
+        "integrations.oauth_state_invalid": (
+            "OAuth2 認証状態が無効または期限切れです。"
+        ),
+        "integrations.oauth_exchange_failed": (
+            "OAuth2 トークンの交換に失敗しました。"
+        ),
+        "integrations.oauth_not_authorized": (
+            "OAuth2 認証が必要です。統合画面で認証を開始してください。"
+        ),
+        "integrations.oauth_token_refresh_failed": (
+            "OAuth2 トークンを更新できませんでした。再度認証してください。"
+        ),
+        "integrations.secret_missing": (
+            "MCP 認証シークレットが保存されていません。"
+            "シークレット値を再入力してください。"
+        ),
+        "integrations.integration_disabled": "無効化された MCP 統合です。",
+        "integrations.discovery_failed": (
+            "MCP サーバーからツール一覧を取得できませんでした。"
+        ),
+        "integrations.template_invalid": (
+            "ウィジェットテンプレートの形式が正しくありません。"
+        ),
+        "integrations.template_too_large": (
+            "ウィジェットテンプレートが許容サイズを超えました。"
+        ),
+        "integrations.template_required": "ウィジェットテンプレートが必要です。",
+        "integrations.guideline_required": (
+            "ウィジェットガイドラインが必要です。"
+        ),
+        "integrations.guideline_too_large": (
+            "ウィジェットガイドラインが許容サイズを超えました。"
+        ),
+        "integrations.params_schema_invalid": (
+            "ウィジェットパラメータスキーマが正しくありません。"
+        ),
+        "integrations.params_schema_too_large": (
+            "ウィジェットパラメータスキーマが許容サイズを超えました。"
+        ),
+        "integrations.request_timed_out_cf": (
+            "リクエストの待機時間が超過しました。"
+            "バックグラウンドで処理が続いている可能性があります。"
+        ),
+        "integrations.request_timed_out_server": (
+            "サーバーでリクエストの待機時間が超過しました。"
+        ),
+        "integrations.request_timed_out": (
+            "ブラウザーでリクエストの待機時間が超過しました。"
+        ),
+        "integrations.integration_storage_unavailable": (
+            "MCP 統合ストレージに接続できません。"
+        ),
+        "integrations.fallback": "MCP 統合リクエストを処理できません。",
+        "mail.mail_policy_read_not_allowed": (
+            "このアカウントは読み取りが無効なため、"
+            "閲覧・検索・既読処理ができません。"
+        ),
+        "mail.mail_policy_write_not_allowed": (
+            "このアカウントは書き込みが無効なため送信できません。"
+        ),
+        "mail.mail_policy_operation_not_allowed": (
+            "サイドチャネル通知経路は送信のみ許可されます。"
+        ),
+        "mail.mail_account_mode_not_supported": (
+            "アカウントモードではサポートされていない操作です。"
+        ),
+        "mail.mail_account_disabled": "無効化されたメールアカウントです。",
+        "mail.mail_recipient_not_allowed": (
+            "受信者がメールのホワイトリストにないため送信できません。"
+        ),
+        "mail.mail_allowlist_empty": (
+            "受信者のホワイトリストが空のため送信できません。"
+        ),
+        "mail.not_found": "要求されたメールアカウントが見つかりません。",
+        "mail.conflict": "同じ名前のメールアカウントがすでにあります。",
+        "mail.storage_unavailable": "メールストレージに接続できません。",
+        "mail.policy_fallback": "メールポリシー上許可されていない操作です。",
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -1278,6 +1522,87 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "providers.unsupported_capability": (
             "{adapter_type} Provider 不支持 {capabilities} 功能。"
         ),
+        "integrations.integration_missing": "找不到请求的 MCP 集成。",
+        "integrations.integration_label_conflict": "已存在同名的 MCP 集成。",
+        "integrations.command_not_allowed": "不允许的 STDIO 执行命令。",
+        "integrations.cwd_not_allowed": "不允许的 STDIO 工作目录。",
+        "integrations.endpoint_not_allowed": "MCP endpoint 必须是 HTTPS 地址。",
+        "integrations.auth_not_allowed": "只能为 MCP HTTP 集成设置认证。",
+        "integrations.secret_required": "请输入认证方式所需的密钥值。",
+        "integrations.auth_header_required": "请确认认证头名称。",
+        "integrations.auth_query_param_required": (
+            "请确认认证查询参数名称。"
+        ),
+        "integrations.oauth2_token_url_required": "请输入 OAuth2 令牌 URL。",
+        "integrations.oauth2_token_url_invalid": (
+            "OAuth2 令牌 URL 必须是 HTTPS。"
+        ),
+        "integrations.oauth2_client_id_required": "请输入 OAuth2 Client ID。",
+        "integrations.oauth2_authorization_url_required": (
+            "请输入 OAuth2 授权 URL。"
+        ),
+        "integrations.oauth2_authorization_url_invalid": (
+            "OAuth2 授权 URL 必须是 HTTPS。"
+        ),
+        "integrations.oauth_discovery_failed": (
+            "无法自动找到 MCP 服务器的 OAuth 设置。"
+        ),
+        "integrations.oauth_registration_failed": (
+            "无法自动注册 OAuth 客户端。"
+        ),
+        "integrations.oauth_not_configured": (
+            "OAuth2 Authorization Code 设置尚未完成。"
+        ),
+        "integrations.oauth_state_invalid": "OAuth2 认证状态无效或已过期。",
+        "integrations.oauth_exchange_failed": "OAuth2 令牌交换失败。",
+        "integrations.oauth_not_authorized": (
+            "需要 OAuth2 认证。请在集成页面开始认证。"
+        ),
+        "integrations.oauth_token_refresh_failed": (
+            "无法刷新 OAuth2 令牌。请重新认证。"
+        ),
+        "integrations.secret_missing": (
+            "未保存 MCP 认证密钥。请重新输入密钥值。"
+        ),
+        "integrations.integration_disabled": "该 MCP 集成已停用。",
+        "integrations.discovery_failed": (
+            "无法从 MCP 服务器获取工具列表。"
+        ),
+        "integrations.template_invalid": "小组件模板格式不正确。",
+        "integrations.template_too_large": "小组件模板超出允许大小。",
+        "integrations.template_required": "需要小组件模板。",
+        "integrations.guideline_required": "需要小组件指南。",
+        "integrations.guideline_too_large": "小组件指南超出允许大小。",
+        "integrations.params_schema_invalid": "小组件参数架构不正确。",
+        "integrations.params_schema_too_large": "小组件参数架构超出允许大小。",
+        "integrations.request_timed_out_cf": (
+            "请求等待时间已超时。可能仍在后台继续处理。"
+        ),
+        "integrations.request_timed_out_server": (
+            "服务器端请求等待时间已超时。"
+        ),
+        "integrations.request_timed_out": "浏览器端请求等待时间已超时。",
+        "integrations.integration_storage_unavailable": (
+            "无法连接到 MCP 集成存储。"
+        ),
+        "integrations.fallback": "无法处理 MCP 集成请求。",
+        "mail.mail_policy_read_not_allowed": (
+            "此账户已关闭读取，无法进行查看、搜索和标记已读。"
+        ),
+        "mail.mail_policy_write_not_allowed": "此账户已关闭写入，无法发送。",
+        "mail.mail_policy_operation_not_allowed": (
+            "侧通道通知路径仅允许发送。"
+        ),
+        "mail.mail_account_mode_not_supported": "账户模式不支持该操作。",
+        "mail.mail_account_disabled": "该邮件账户已停用。",
+        "mail.mail_recipient_not_allowed": (
+            "收件人不在邮件白名单中，无法发送。"
+        ),
+        "mail.mail_allowlist_empty": "收件人白名单为空，无法发送。",
+        "mail.not_found": "找不到请求的邮件账户。",
+        "mail.conflict": "已存在同名的邮件账户。",
+        "mail.storage_unavailable": "无法连接到邮件存储。",
+        "mail.policy_fallback": "邮件策略不允许该操作。",
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -1617,6 +1942,87 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "providers.unsupported_capability": (
             "{adapter_type} Provider 不支援 {capabilities} 功能。"
         ),
+        "integrations.integration_missing": "找不到請求的 MCP 整合。",
+        "integrations.integration_label_conflict": "已存在同名的 MCP 整合。",
+        "integrations.command_not_allowed": "不允許的 STDIO 執行命令。",
+        "integrations.cwd_not_allowed": "不允許的 STDIO 工作目錄。",
+        "integrations.endpoint_not_allowed": "MCP endpoint 必須是 HTTPS 位址。",
+        "integrations.auth_not_allowed": "只能為 MCP HTTP 整合設定驗證。",
+        "integrations.secret_required": "請輸入驗證方式所需的秘密值。",
+        "integrations.auth_header_required": "請確認驗證標頭名稱。",
+        "integrations.auth_query_param_required": (
+            "請確認驗證查詢參數名稱。"
+        ),
+        "integrations.oauth2_token_url_required": "請輸入 OAuth2 權杖 URL。",
+        "integrations.oauth2_token_url_invalid": (
+            "OAuth2 權杖 URL 必須是 HTTPS。"
+        ),
+        "integrations.oauth2_client_id_required": "請輸入 OAuth2 Client ID。",
+        "integrations.oauth2_authorization_url_required": (
+            "請輸入 OAuth2 授權 URL。"
+        ),
+        "integrations.oauth2_authorization_url_invalid": (
+            "OAuth2 授權 URL 必須是 HTTPS。"
+        ),
+        "integrations.oauth_discovery_failed": (
+            "無法自動找到 MCP 伺服器的 OAuth 設定。"
+        ),
+        "integrations.oauth_registration_failed": (
+            "無法自動註冊 OAuth 用戶端。"
+        ),
+        "integrations.oauth_not_configured": (
+            "OAuth2 Authorization Code 設定尚未完成。"
+        ),
+        "integrations.oauth_state_invalid": "OAuth2 驗證狀態無效或已過期。",
+        "integrations.oauth_exchange_failed": "OAuth2 權杖交換失敗。",
+        "integrations.oauth_not_authorized": (
+            "需要 OAuth2 驗證。請在整合頁面開始驗證。"
+        ),
+        "integrations.oauth_token_refresh_failed": (
+            "無法更新 OAuth2 權杖。請重新驗證。"
+        ),
+        "integrations.secret_missing": (
+            "未儲存 MCP 驗證密鑰。請重新輸入秘密值。"
+        ),
+        "integrations.integration_disabled": "已停用的 MCP 整合。",
+        "integrations.discovery_failed": (
+            "無法從 MCP 伺服器取得工具清單。"
+        ),
+        "integrations.template_invalid": "小工具範本格式不正確。",
+        "integrations.template_too_large": "小工具範本超出允許大小。",
+        "integrations.template_required": "需要小工具範本。",
+        "integrations.guideline_required": "需要小工具指引。",
+        "integrations.guideline_too_large": "小工具指引超出允許大小。",
+        "integrations.params_schema_invalid": "小工具參數結構不正確。",
+        "integrations.params_schema_too_large": "小工具參數結構超出允許大小。",
+        "integrations.request_timed_out_cf": (
+            "請求等待時間已逾時。可能仍在背景繼續處理。"
+        ),
+        "integrations.request_timed_out_server": (
+            "伺服器端請求等待時間已逾時。"
+        ),
+        "integrations.request_timed_out": "瀏覽器端請求等待時間已逾時。",
+        "integrations.integration_storage_unavailable": (
+            "無法連線到 MCP 整合儲存庫。"
+        ),
+        "integrations.fallback": "無法處理 MCP 整合請求。",
+        "mail.mail_policy_read_not_allowed": (
+            "此帳戶已關閉讀取，無法進行檢視、搜尋與標記已讀。"
+        ),
+        "mail.mail_policy_write_not_allowed": "此帳戶已關閉寫入，無法傳送。",
+        "mail.mail_policy_operation_not_allowed": (
+            "側通道通知路徑僅允許傳送。"
+        ),
+        "mail.mail_account_mode_not_supported": "帳戶模式不支援該操作。",
+        "mail.mail_account_disabled": "該郵件帳戶已停用。",
+        "mail.mail_recipient_not_allowed": (
+            "收件人不在郵件白名單中，無法傳送。"
+        ),
+        "mail.mail_allowlist_empty": "收件者白名單為空，無法傳送。",
+        "mail.not_found": "找不到請求的郵件帳戶。",
+        "mail.conflict": "已存在同名的郵件帳戶。",
+        "mail.storage_unavailable": "無法連線到郵件儲存庫。",
+        "mail.policy_fallback": "郵件政策不允許該操作。",
     },
     "en": {
         "invalid_locale": "Unsupported language.",
@@ -2116,6 +2522,130 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
             "The {adapter_type} Provider does not support the "
             "{capabilities} capability."
         ),
+        "integrations.integration_missing": (
+            "The requested MCP integration was not found."
+        ),
+        "integrations.integration_label_conflict": (
+            "An MCP integration with the same name already exists."
+        ),
+        "integrations.command_not_allowed": (
+            "This STDIO execution command is not allowed."
+        ),
+        "integrations.cwd_not_allowed": (
+            "This STDIO working directory is not allowed."
+        ),
+        "integrations.endpoint_not_allowed": (
+            "The MCP endpoint must be an HTTPS address."
+        ),
+        "integrations.auth_not_allowed": (
+            "Authentication can be configured only for MCP HTTP integrations."
+        ),
+        "integrations.secret_required": (
+            "Enter the secret value required by the authentication method."
+        ),
+        "integrations.auth_header_required": (
+            "Check the authentication header name."
+        ),
+        "integrations.auth_query_param_required": (
+            "Check the authentication query parameter name."
+        ),
+        "integrations.oauth2_token_url_required": (
+            "Enter the OAuth2 token URL."
+        ),
+        "integrations.oauth2_token_url_invalid": (
+            "The OAuth2 token URL must use HTTPS."
+        ),
+        "integrations.oauth2_client_id_required": (
+            "Enter the OAuth2 Client ID."
+        ),
+        "integrations.oauth2_authorization_url_required": (
+            "Enter the OAuth2 authorization URL."
+        ),
+        "integrations.oauth2_authorization_url_invalid": (
+            "The OAuth2 authorization URL must use HTTPS."
+        ),
+        "integrations.oauth_discovery_failed": (
+            "Could not automatically find the MCP server's OAuth settings."
+        ),
+        "integrations.oauth_registration_failed": (
+            "Could not automatically register the OAuth client."
+        ),
+        "integrations.oauth_not_configured": (
+            "OAuth2 Authorization Code settings are not complete."
+        ),
+        "integrations.oauth_state_invalid": (
+            "The OAuth2 authorization state is invalid or expired."
+        ),
+        "integrations.oauth_exchange_failed": "The OAuth2 token exchange failed.",
+        "integrations.oauth_not_authorized": (
+            "OAuth2 authorization is required. "
+            "Start authorization on the integrations screen."
+        ),
+        "integrations.oauth_token_refresh_failed": (
+            "Could not refresh the OAuth2 token. Authorize again."
+        ),
+        "integrations.secret_missing": (
+            "The MCP authentication secret is not saved. "
+            "Enter the secret value again."
+        ),
+        "integrations.integration_disabled": "This MCP integration is disabled.",
+        "integrations.discovery_failed": (
+            "Could not retrieve the tool list from the MCP server."
+        ),
+        "integrations.template_invalid": "The widget template format is invalid.",
+        "integrations.template_too_large": (
+            "The widget template exceeds the allowed size."
+        ),
+        "integrations.template_required": "A widget template is required.",
+        "integrations.guideline_required": "Widget guidelines are required.",
+        "integrations.guideline_too_large": (
+            "The widget guidelines exceed the allowed size."
+        ),
+        "integrations.params_schema_invalid": (
+            "The widget parameter schema is invalid."
+        ),
+        "integrations.params_schema_too_large": (
+            "The widget parameter schema exceeds the allowed size."
+        ),
+        "integrations.request_timed_out_cf": (
+            "The request timed out while waiting. "
+            "It may still be processing in the background."
+        ),
+        "integrations.request_timed_out_server": (
+            "The request timed out while waiting on the server."
+        ),
+        "integrations.request_timed_out": (
+            "The request timed out while waiting in the browser."
+        ),
+        "integrations.integration_storage_unavailable": (
+            "Cannot connect to the MCP integration store."
+        ),
+        "integrations.fallback": "Cannot process the MCP integration request.",
+        "mail.mail_policy_read_not_allowed": (
+            "Reading is disabled for this account, so viewing, searching and "
+            "marking read are unavailable."
+        ),
+        "mail.mail_policy_write_not_allowed": (
+            "Writing is disabled for this account, so messages cannot be sent."
+        ),
+        "mail.mail_policy_operation_not_allowed": (
+            "The sidechannel notification path allows sending only."
+        ),
+        "mail.mail_account_mode_not_supported": (
+            "This operation is not supported in account mode."
+        ),
+        "mail.mail_account_disabled": "This mail account is disabled.",
+        "mail.mail_recipient_not_allowed": (
+            "The recipient is not in the mail allowlist, "
+            "so the message cannot be sent."
+        ),
+        "mail.mail_allowlist_empty": (
+            "The recipient allowlist is empty, so the message cannot be sent."
+        ),
+        "mail.not_found": "The requested mail account was not found.",
+        "mail.conflict": "A mail account with the same name already exists.",
+        "mail.storage_unavailable": "Cannot connect to the mail store.",
+        "mail.policy_fallback": "This operation is not allowed by mail policy.",
     },
 }
 

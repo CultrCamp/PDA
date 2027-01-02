@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { MCPServerAuthFields } from "./MCPServerAuthFields";
 import {
   authFormFromIntegration,
@@ -21,6 +22,7 @@ type IntegrationEditFormProps = {
 };
 
 export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormProps) {
+  const { t } = useI18n();
   const [label, setLabel] = useState(item.label);
   const [endpoint, setEndpoint] = useState(item.endpoint ?? "");
   const [command, setCommand] = useState(item.command ?? "");
@@ -53,14 +55,14 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
     try {
       await onSave(patch);
     } catch {
-      // 상위에서 오류를 표시한다.
+      // The parent displays the error.
     }
   }
 
   return (
     <form className="provider-edit-form" onSubmit={(event) => void handleSubmit(event)}>
       <div className="provider-form-row">
-        <label htmlFor={`integration-edit-label-${item.id}`}>이름</label>
+        <label htmlFor={`integration-edit-label-${item.id}`}>{t("integrations.create.label")}</label>
         <input
           id={`integration-edit-label-${item.id}`}
           value={label}
@@ -72,7 +74,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
       {item.kind === "mcp_http" && (
         <>
           <div className="provider-form-row">
-            <label htmlFor={`integration-edit-endpoint-${item.id}`}>서버 주소</label>
+            <label htmlFor={`integration-edit-endpoint-${item.id}`}>{t("integrations.create.endpoint")}</label>
             <input
               id={`integration-edit-endpoint-${item.id}`}
               type="url"
@@ -88,9 +90,9 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
             onChange={setAuth}
             secret={secret}
             onSecretChange={setSecret}
-            secretLabel="새 비밀값 (비워두면 기존 유지)"
+            secretLabel={t("integrations.edit.secretLabel")}
             secretRequired={false}
-            secretPlaceholder="키 회전 시에만 입력"
+            secretPlaceholder={t("integrations.edit.secretPlaceholder")}
             hasStoredSecret={item.has_secret}
             clearSecret={clearSecret}
             onClearSecretChange={setClearSecret}
@@ -100,7 +102,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
       {item.kind === "mcp_stdio" && (
         <>
           <div className="provider-form-row">
-            <label htmlFor={`integration-edit-command-${item.id}`}>실행 명령</label>
+            <label htmlFor={`integration-edit-command-${item.id}`}>{t("integrations.create.command")}</label>
             <input
               id={`integration-edit-command-${item.id}`}
               value={command}
@@ -110,7 +112,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor={`integration-edit-args-${item.id}`}>인수 (한 줄에 하나)</label>
+            <label htmlFor={`integration-edit-args-${item.id}`}>{t("integrations.create.args")}</label>
             <textarea
               id={`integration-edit-args-${item.id}`}
               value={args}
@@ -120,7 +122,7 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
           </div>
           <div className="provider-form-row">
             <label htmlFor={`integration-edit-cwd-${item.id}`}>
-              작업 디렉터리 (비워두면 기존 유지)
+              {t("integrations.edit.cwd")}
             </label>
             <input
               id={`integration-edit-cwd-${item.id}`}
@@ -139,11 +141,11 @@ export function IntegrationEditForm({ item, busy, onSave }: IntegrationEditFormP
             checked={enabled}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          활성
+          {t("integrations.create.enabled")}
         </label>
       </div>
       <div className="provider-actions">
-        <Button type="submit" variant="primary" size="sm" disabled={busy}>변경 저장</Button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>{t("integrations.edit.save")}</Button>
       </div>
     </form>
   );

@@ -5,6 +5,7 @@ import { ProviderCard } from "./ProviderCard";
 import { useI18n } from "./i18n/store.ts";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import { integrationApiFetch } from "./integrationsApi";
+import { resolveIntegrationLabel } from "./integrations";
 import type { IntegrationItem } from "./integrations";
 import { Badge, Button } from "./ui/primitives";
 import {
@@ -809,7 +810,7 @@ export function ProviderSettings({
                 <li key={item.id}>
                   <Badge tone={item.enabled ? "success" : "neutral"}>
                     {t("providers.bundles.badge", {
-                      label: item.label,
+                      label: resolveIntegrationLabel(item),
                       state: item.enabled
                         ? t("providers.bundles.active")
                         : t("providers.bundles.inactive"),
