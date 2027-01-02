@@ -48,10 +48,12 @@ const DEV_DEPENDENCY_EXCLUSIONS: readonly LicenseExclusion[] = Object.freeze(
 const PYTHON_DEV_DEPENDENCY_NAMES: readonly (readonly [string, string])[] =
   Object.freeze([
     ["dev-python-colorama", "colorama"],
+    ["dev-python-execnet", "execnet"],
     ["dev-python-fakeredis", "fakeredis"],
     ["dev-python-iniconfig", "iniconfig"],
     ["dev-python-pluggy", "pluggy"],
     ["dev-python-pytest", "pytest"],
+    ["dev-python-pytest-xdist", "pytest-xdist"],
     ["dev-python-ruff", "ruff"],
     ["dev-python-sortedcontainers", "sortedcontainers"],
     ["dev-python-ty", "ty"],

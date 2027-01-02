@@ -46,11 +46,13 @@ SOURCE_URL_OVERRIDES = {
 EXPECTED_EXCLUDED: frozenset[str] = frozenset(
     {
         "colorama",
+        "execnet",
         "fakeredis",
         "httpx2-jsfetch",
         "iniconfig",
         "pluggy",
         "pytest",
+        "pytest-xdist",
         "pywin32",
         "ruff",
         "sortedcontainers",

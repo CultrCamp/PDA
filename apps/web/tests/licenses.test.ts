@@ -2683,11 +2683,13 @@ test("manifest covers the full uv.lock server runtime closure", () => {
     .sort();
   assert.deepEqual(excludedThirdParty, [
     "colorama",
+    "execnet",
     "fakeredis",
     "httpx2-jsfetch",
     "iniconfig",
     "pluggy",
     "pytest",
+    "pytest-xdist",
     "pywin32",
     "ruff",
     "sortedcontainers",
@@ -2836,10 +2838,12 @@ test("manifest exclusions cover JS dev, Python dev, platform, and other entries"
 
   const expectedPythonDevNames = [
     "colorama",
+    "execnet",
     "fakeredis",
     "iniconfig",
     "pluggy",
     "pytest",
+    "pytest-xdist",
     "ruff",
     "sortedcontainers",
     "ty",
