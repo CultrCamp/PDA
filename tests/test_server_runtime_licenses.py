@@ -107,6 +107,54 @@ def _parse_ts_object(source: str, index: int) -> tuple[dict[str, str], int]:
             raise TsParseError("unterminated object literal")
         if source[index] == "}":
             return result, index + 1
+        if source.startswith("get", index) and (
+            index + 3 >= len(source)
+            or not (source[index + 3].isalnum() or source[index + 3] in "_$")
+        ):
+            index = _skip_ts_whitespace(source, index + 3)
+            start = index
+            while index < len(source) and (
+                source[index].isalnum() or source[index] in "_$"
+            ):
+                index += 1
+            if index == start:
+                raise TsParseError(f"expected accessor name at offset {index}")
+            key = source[start:index]
+            index = _skip_ts_whitespace(source, index)
+            if not source.startswith("()", index):
+                raise TsParseError(f"expected '()' after accessor {key!r}")
+            index = _skip_ts_whitespace(source, index + 2)
+            if index >= len(source) or source[index] != "{":
+                raise TsParseError(f"expected '{{' after accessor {key!r}")
+            index += 1
+            depth = 1
+            value = ""
+            while index < len(source) and depth > 0:
+                char = source[index]
+                if char in "\"'`":
+                    literal, index = _parse_ts_string(source, index)
+                    if not value:
+                        value = literal
+                    continue
+                if char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                index += 1
+            if depth != 0:
+                raise TsParseError(f"unterminated accessor {key!r}")
+            if not value:
+                value = "<getter>"
+            if key in result:
+                raise TsParseError(f"duplicate key {key!r} in entry")
+            result[key] = value
+            index = _skip_ts_whitespace(source, index)
+            if index < len(source) and source[index] == ",":
+                index += 1
+                continue
+            if index < len(source) and source[index] == "}":
+                return result, index + 1
+            raise TsParseError(f"expected ',' or '}}' at offset {index}")
         if source[index] in "\"'`":
             key, index = _parse_ts_string(source, index)
         else:

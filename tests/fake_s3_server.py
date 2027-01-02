@@ -590,6 +590,8 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
         host = headers.get("host", "")
         bucket, key = owner._resolve(host, raw_path)
         status = 0
+        response_body: bytes = b""
+        response_headers: dict[str, str] = {}
         try:
             if owner._take_drop():
                 self.close_connection = True
@@ -619,10 +621,10 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
                 body,
                 raw_query,
             )
-            self._send(method, status, response_body, response_headers)
         except _HTTPError as error:
             status = error.status
-            self._send(method, status, b"", error.headers)
+            response_body = b""
+            response_headers = error.headers
         finally:
             owner._record(
                 RecordedRequest(
@@ -636,6 +638,7 @@ class _FakeS3RequestHandler(BaseHTTPRequestHandler):
                     status=status,
                 )
             )
+        self._send(method, status, response_body, response_headers)
 
     def _read_body(self, method: str) -> bytes:
         transfer_encoding = self.headers.get("Transfer-Encoding", "")
