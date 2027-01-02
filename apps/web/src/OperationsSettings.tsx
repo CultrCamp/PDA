@@ -4,6 +4,8 @@ import { readDiagnostics } from "./chat";
 import { linkClickHandler, navigateTo } from "./navigation";
 import {
   OPERATIONS_AUDIT_DOMAINS,
+  auditIntegrityGrantedPrivileges,
+  auditIntegrityTone,
   auditOutcomeTone,
   classifyOperationsFailure,
   formatChangedFields,
@@ -14,12 +16,14 @@ import {
   operationsQuotaStateLabel,
   quotaStateTone,
   readOperationsAudit,
+  readOperationsAuditIntegrity,
   readOperationsProviders,
   readOperationsUsage,
   slotStateLabel,
   workerStateLabel,
 } from "./operations";
 import type {
+  OperationsAuditIntegrityResponse,
   OperationsAuditItem,
   OperationsAuditResponse,
   OperationsDiagnostics,
@@ -162,6 +166,9 @@ export function OperationsSettings() {
   const [usage, setUsage] = useState<OperationsUsageResponse | null>(null);
   const [usageFailure, setUsageFailure] = useState<OperationsFailure | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
+  const [integrity, setIntegrity] = useState<OperationsAuditIntegrityResponse | null>(null);
+  const [integrityFailure, setIntegrityFailure] = useState<OperationsFailure | null>(null);
+  const [integrityLoading, setIntegrityLoading] = useState(true);
   const [audits, setAudits] = useState<OperationsAuditResponse | null>(null);
   const [auditFailure, setAuditFailure] = useState<OperationsFailure | null>(null);
   const [auditLoading, setAuditLoading] = useState(true);
@@ -179,8 +186,10 @@ export function OperationsSettings() {
     setDiagnosticsFailure(null);
     setProvidersFailure(null);
     setUsageFailure(null);
+    setIntegrityFailure(null);
     setProvidersLoading(true);
     setUsageLoading(true);
+    setIntegrityLoading(true);
 
     void readDiagnostics(signal).then(
       (value) => {
@@ -217,6 +226,21 @@ export function OperationsSettings() {
         setUsage(null);
         setUsageFailure(classifyOperationsFailure(failure, "사용량을 불러올 수 없습니다."));
         setUsageLoading(false);
+      },
+    );
+    void readOperationsAuditIntegrity(signal).then(
+      (value) => {
+        if (signal.aborted) return;
+        setIntegrity(value);
+        setIntegrityLoading(false);
+      },
+      (failure: unknown) => {
+        if (signal.aborted) return;
+        setIntegrity(null);
+        setIntegrityFailure(
+          classifyOperationsFailure(failure, "감사 무결성을 불러올 수 없습니다."),
+        );
+        setIntegrityLoading(false);
       },
     );
 
@@ -485,6 +509,61 @@ export function OperationsSettings() {
                         <span>가격표 버전 {version}</span>
                       ) : null}
                     </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="ui-card settings-card operations-integrity-card">
+          <div className="settings-card-head">
+            <h2>감사 무결성</h2>
+            {integrity && !integrity.unavailable && (
+              <Badge tone={auditIntegrityTone(integrity.append_only)}>
+                {integrity.append_only === true
+                  ? "append-only 유지"
+                  : integrity.append_only === false
+                    ? "권한 회귀"
+                    : "점검 불가"}
+              </Badge>
+            )}
+          </div>
+          {integrityFailure && <OperationsFailureNotice failure={integrityFailure} />}
+          {integrityLoading && integrity === null && !integrityFailure && (
+            <p role="status" data-state="loading">
+              감사 무결성 불러오는 중
+            </p>
+          )}
+          {integrity?.unavailable && (
+            <p role="status" className="operations-unavailable" data-state="unavailable">
+              감사 무결성 정보를 사용할 수 없습니다.
+            </p>
+          )}
+          {integrity && !integrity.unavailable && integrity.tables.length === 0 && (
+            <p role="status" data-state="empty">
+              감사 테이블 정보가 없습니다.
+            </p>
+          )}
+          {integrity && !integrity.unavailable && integrity.tables.length > 0 && (
+            <ul className="operations-audit-list">
+              {integrity.tables.map((table) => {
+                const privileges = auditIntegrityGrantedPrivileges(table);
+                return (
+                  <li key={table.table} className="operations-audit-item">
+                    <div className="operations-audit-head">
+                      <Badge tone="info">{operationsAuditDomainLabel(table.domain)}</Badge>
+                      <code>{table.table}</code>
+                      <Badge tone={auditIntegrityTone(table.append_only)}>
+                        {table.append_only ? "append-only" : "쓰기 허용"}
+                      </Badge>
+                      <span className="operations-meta">행 {table.rows}</span>
+                    </div>
+                    {!table.append_only && privileges.length > 0 && (
+                      <p className="operations-meta">
+                        허용 권한: {privileges.join(" · ")}
+                      </p>
+                    )}
                   </li>
                 );
               })}

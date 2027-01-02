@@ -55,6 +55,7 @@ OPS_PATHS = (
     "/api/v1/ops/usage",
     "/api/v1/ops/providers",
     "/api/v1/ops/audit",
+    "/api/v1/ops/audit/integrity",
     "/api/v1/ops/logs",
 )
 

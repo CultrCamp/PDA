@@ -158,6 +158,22 @@ export type OperationsLogsResponse = {
   known_components?: string[] | null;
 };
 
+export type OperationsAuditIntegrityTable = {
+  domain: string;
+  table: string;
+  append_only: boolean;
+  can_update: boolean;
+  can_delete: boolean;
+  can_truncate: boolean;
+  rows: number;
+};
+
+export type OperationsAuditIntegrityResponse = {
+  append_only: boolean | null;
+  tables: OperationsAuditIntegrityTable[];
+  unavailable: boolean;
+};
+
 export type OperationsFailureKind = "denied" | "unavailable" | "error";
 
 export type OperationsFailure = {
@@ -357,6 +373,24 @@ export function operationsQuotaStateLabel(state: string | null | undefined): str
   }
 }
 
+export function auditIntegrityTone(appendOnly: boolean | null | undefined): OperationsTone {
+  if (appendOnly === true) return "success";
+  if (appendOnly === false) return "danger";
+  return "neutral";
+}
+
+export function auditIntegrityGrantedPrivileges(table: {
+  can_update: boolean;
+  can_delete: boolean;
+  can_truncate: boolean;
+}): string[] {
+  const privileges: string[] = [];
+  if (table.can_update) privileges.push("UPDATE");
+  if (table.can_delete) privileges.push("DELETE");
+  if (table.can_truncate) privileges.push("TRUNCATE");
+  return privileges;
+}
+
 export function quotaStateTone(state: string | null | undefined): OperationsTone {
   switch (state) {
     case "ok":
@@ -537,6 +571,48 @@ export async function readOperationsAudit(
     operational_events: response.operational_events ?? [],
     operational_log_unavailable: response.operational_log_unavailable === true,
     operational_log_source: response.operational_log_source ?? "unavailable",
+  };
+}
+
+function normalizeAuditIntegrityTable(value: unknown): OperationsAuditIntegrityTable | null {
+  if (value === null || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.domain !== "string" || typeof record.table !== "string") return null;
+  const canUpdate = record.can_update === true;
+  const canDelete = record.can_delete === true;
+  const canTruncate = record.can_truncate === true;
+  const appendOnly =
+    typeof record.append_only === "boolean"
+      ? record.append_only
+      : !(canUpdate || canDelete || canTruncate);
+  return {
+    domain: record.domain,
+    table: record.table,
+    append_only: appendOnly,
+    can_update: canUpdate,
+    can_delete: canDelete,
+    can_truncate: canTruncate,
+    rows:
+      typeof record.rows === "number" && Number.isFinite(record.rows) ? record.rows : 0,
+  };
+}
+
+export async function readOperationsAuditIntegrity(
+  signal?: AbortSignal,
+): Promise<OperationsAuditIntegrityResponse> {
+  const response = await chatRequest<Partial<OperationsAuditIntegrityResponse>>(
+    "/ops/audit/integrity",
+    { signal },
+  );
+  const tables = Array.isArray(response.tables)
+    ? response.tables
+        .map(normalizeAuditIntegrityTable)
+        .filter((item): item is OperationsAuditIntegrityTable => item !== null)
+    : [];
+  return {
+    append_only: typeof response.append_only === "boolean" ? response.append_only : null,
+    tables,
+    unavailable: response.unavailable === true,
   };
 }
 

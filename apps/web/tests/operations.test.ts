@@ -5,6 +5,8 @@ import {
   DEFAULT_LOG_FOLLOW,
   LOG_COMPONENTS,
   LOG_FOLLOW_INTERVAL_MS,
+  auditIntegrityGrantedPrivileges,
+  auditIntegrityTone,
   classifyOperationsFailure,
   filterLogEvents,
   formatChangedFields,
@@ -22,6 +24,7 @@ import {
   operationsQuotaStateLabel,
   quotaStateTone,
   readOperationsAudit,
+  readOperationsAuditIntegrity,
   readOperationsLogs,
   readOperationsProviders,
   readOperationsUsage,
@@ -585,6 +588,139 @@ test("operations readers normalize backend audit items and numeric log cursors",
         "/api/v1/ops/logs?component=api&limit=100&cursor=100",
       ],
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+  }
+});
+
+test("audit integrity helpers map append-only state and granted privileges", () => {
+  assert.equal(auditIntegrityTone(true), "success");
+  assert.equal(auditIntegrityTone(false), "danger");
+  assert.equal(auditIntegrityTone(null), "neutral");
+  assert.equal(auditIntegrityTone(undefined), "neutral");
+
+  assert.deepEqual(
+    auditIntegrityGrantedPrivileges({
+      can_update: false,
+      can_delete: false,
+      can_truncate: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    auditIntegrityGrantedPrivileges({
+      can_update: true,
+      can_delete: false,
+      can_truncate: true,
+    }),
+    ["UPDATE", "TRUNCATE"],
+  );
+  assert.deepEqual(
+    auditIntegrityGrantedPrivileges({
+      can_update: true,
+      can_delete: true,
+      can_truncate: true,
+    }),
+    ["UPDATE", "DELETE", "TRUNCATE"],
+  );
+});
+
+test("audit integrity reader requests the integrity endpoint and normalizes payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    cookie: "__Host-pda-csrf=synthetic-csrf",
+  } as Document;
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  let payload: unknown = {
+    append_only: true,
+    unavailable: false,
+    tables: [
+      {
+        domain: "auth",
+        table: "auth_audit",
+        append_only: true,
+        can_update: false,
+        can_delete: false,
+        can_truncate: false,
+        rows: 4,
+      },
+      {
+        domain: "tool",
+        table: "tool_audit",
+        can_delete: true,
+        rows: 2,
+      },
+      { domain: "provider" },
+      null,
+    ],
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    calls.push({ url, init });
+    return jsonResponse(payload);
+  }) as typeof fetch;
+
+  try {
+    const signal = new AbortController().signal;
+    const report = await readOperationsAuditIntegrity(signal);
+    assert.equal(report.append_only, true);
+    assert.equal(report.unavailable, false);
+    assert.deepEqual(report.tables, [
+      {
+        domain: "auth",
+        table: "auth_audit",
+        append_only: true,
+        can_update: false,
+        can_delete: false,
+        can_truncate: false,
+        rows: 4,
+      },
+      {
+        domain: "tool",
+        table: "tool_audit",
+        append_only: false,
+        can_update: false,
+        can_delete: true,
+        can_truncate: false,
+        rows: 2,
+      },
+    ]);
+
+    payload = { append_only: null, tables: [], unavailable: true };
+    const unavailable = await readOperationsAuditIntegrity(signal);
+    assert.equal(unavailable.append_only, null);
+    assert.equal(unavailable.unavailable, true);
+    assert.deepEqual(unavailable.tables, []);
+
+    payload = {};
+    const malformed = await readOperationsAuditIntegrity(signal);
+    assert.equal(malformed.append_only, null);
+    assert.equal(malformed.unavailable, false);
+    assert.deepEqual(malformed.tables, []);
+
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [
+        "/api/v1/ops/audit/integrity",
+        "/api/v1/ops/audit/integrity",
+        "/api/v1/ops/audit/integrity",
+      ],
+    );
+    for (const call of calls) {
+      assert.equal(call.init?.cache, "no-store");
+      assert.ok(call.init?.signal instanceof AbortSignal);
+      assert.equal(
+        new Headers(call.init?.headers).get("X-CSRF-Token"),
+        "synthetic-csrf",
+      );
+    }
   } finally {
     globalThis.fetch = originalFetch;
     if (originalDocument === undefined) {
