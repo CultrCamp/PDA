@@ -8,7 +8,11 @@ from uuid import UUID
 from fastapi import FastAPI
 
 from pda_persistence.characters import CharacterBundle, CharacterConflict
-from pda_persistence.providers import ProviderNotFound, ProviderView
+from pda_persistence.providers import (
+    ProviderNotFound,
+    ProviderUnavailable,
+    ProviderView,
+)
 from pda_providers.adapters import AdapterContext, get_adapter
 from pda_providers.connection import ProviderConnectionConfig
 from pda_providers.llm import LLMEndpointBlocked
@@ -35,6 +39,9 @@ class SpeechProviderTarget:
     character: CharacterBundle | None
     provider_id: UUID | None = None
     provider_key: str | None = None
+    pricing_version: int | None = None
+    soft_limit_warning: bool = False
+    currency: str = "USD"
 
 
 def _capability_options(item, capability: Literal["stt"]):
@@ -125,6 +132,40 @@ def _cache(app: FastAPI) -> dict[_SpeechCacheKey, _SpeechCacheEntry]:
     return cache
 
 
+async def _speech_usage(
+    app: FastAPI, owner_id: UUID, item: ProviderView
+) -> float:
+    store = getattr(app.state, "providers_store", None)
+    if store is None:
+        raise ProviderUnavailable("Provider store unavailable")
+    policy = item.usage_policy
+    return await store.windowed_usage(
+        owner_id,
+        item.id,
+        metric=policy.metric,
+        window=policy.window,
+    )
+
+
+async def _speech_policy_available(
+    app: FastAPI, owner_id: UUID, item: ProviderView
+) -> bool:
+    """Return False only when a hard limit is already reached.
+
+    Soft limits stay available and carry a warning flag on the usage record.
+    An unreadable usage store fails closed for an enforced hard limit.
+    """
+
+    policy = item.usage_policy
+    if policy.mode != "hard" or policy.threshold is None:
+        return True
+    try:
+        used = await _speech_usage(app, owner_id, item)
+    except (ProviderUnavailable, AttributeError, OSError, ValueError):
+        return False
+    return used < float(policy.threshold)
+
+
 async def _target_from_item(
     app: FastAPI,
     owner_id: UUID,
@@ -135,9 +176,17 @@ async def _target_from_item(
     voice: str | None,
     character: CharacterBundle | None,
 ) -> SpeechProviderTarget:
-    # Without atomic reservations, even request-count limits cannot be enforced safely.
-    if item.usage_policy.mode == "hard":
-        raise SpeechProviderError("quota_unavailable")
+    policy = item.usage_policy
+    soft_limit_warning = False
+    if policy.mode != "unlimited" and policy.threshold is not None:
+        try:
+            used = await _speech_usage(app, owner_id, item)
+        except (ProviderUnavailable, AttributeError, OSError, ValueError):
+            raise SpeechProviderError("quota_unavailable") from None
+        if used >= float(policy.threshold):
+            if policy.mode == "hard":
+                raise SpeechProviderError("quota_unavailable")
+            soft_limit_warning = True
     secret = await app.state.providers_store.read_secret(owner_id, item.id)
     config = ProviderConnectionConfig(
         base_url=item.endpoint,
@@ -177,6 +226,9 @@ async def _target_from_item(
         character=character,
         provider_id=item.id,
         provider_key=item.provider_key,
+        pricing_version=policy.version,
+        soft_limit_warning=soft_limit_warning,
+        currency=policy.currency,
     )
 
 
@@ -294,7 +346,7 @@ async def resolve_speech_provider(
 
 
 async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
-    result = {}
+    result: dict[str, dict[str, object]] = {}
     character = await _active_character(app, owner_id)
     default_adapter = get_adapter("openai_compatible")
     for capability in ("stt", "tts"):
@@ -305,7 +357,8 @@ async def speech_capabilities(app: FastAPI, owner_id: UUID) -> dict:
             else await _selected(app, owner_id, capability, character=character)
         )
         available = injected is not None or (
-            item is not None and item.usage_policy.mode != "hard"
+            item is not None
+            and await _speech_policy_available(app, owner_id, item)
         )
         voice = _effective_voice(character) if capability == "tts" else None
         if injected is not None:

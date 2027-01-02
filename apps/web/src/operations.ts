@@ -38,8 +38,11 @@ export type OperationsUsageSummary = {
   quota_blocked_count: number;
   measured_tokens: number;
   estimated_tokens: number;
+  measured_audio_seconds?: number;
+  estimated_audio_seconds?: number;
   estimated_cost: number;
   currency: string;
+  pricing_versions?: number[];
   recent?: UsageSummary["recent"];
   next_cursor?: UsageSummary["next_cursor"];
 };

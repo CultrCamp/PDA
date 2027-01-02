@@ -23,7 +23,7 @@ export type AdapterType = "openai_compatible" | "typecast" | DecisionAdapterType
 
 export const TYPECAST_TTS_MODELS = ["ssfm-v31", "ssfm-v30", "ssfm-v21"] as const;
 export type LimitMode = "unlimited" | "soft" | "hard";
-export type UsageMetric = "requests" | "tokens" | "cost";
+export type UsageMetric = "requests" | "tokens" | "cost" | "audio_seconds";
 export type UsageWindow = "day" | "month";
 
 export const ALL_AI_CAPABILITIES: readonly AICapability[] = [
@@ -232,6 +232,9 @@ export type UsageEntry = {
   currency: string;
   soft_limit_warning: boolean;
   occurred_at: string;
+  pricing_version?: number | null;
+  unit?: "tokens" | "audio_seconds";
+  audio_seconds?: number | null;
 };
 
 export type UsageSummary = {
@@ -243,8 +246,11 @@ export type UsageSummary = {
   quota_blocked_count: number;
   measured_tokens: number;
   estimated_tokens: number;
+  measured_audio_seconds?: number;
+  estimated_audio_seconds?: number;
   estimated_cost: number;
   currency: string;
+  pricing_versions?: number[];
   recent: UsageEntry[];
   next_cursor: string | null;
 };

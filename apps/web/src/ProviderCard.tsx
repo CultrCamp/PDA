@@ -539,6 +539,7 @@ export function ProviderCard({
                 >
                   <option value="requests">요청 수 (requests)</option>
                   <option value="tokens">토큰 (tokens)</option>
+                  <option value="audio_seconds">오디오 (audio_seconds)</option>
                   <option value="cost">비용 (cost)</option>
                 </select>
               </div>

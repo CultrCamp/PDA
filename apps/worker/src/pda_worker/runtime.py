@@ -213,6 +213,7 @@ def _to_runtime_policy(cfg: UsagePolicyConfig) -> UsagePolicy:
         cost_per_1k_input_tokens=cfg.cost_per_1k_input_tokens,
         cost_per_1k_output_tokens=cfg.cost_per_1k_output_tokens,
         currency=cfg.currency,
+        version=cfg.version,
     )
 
 

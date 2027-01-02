@@ -12,6 +12,7 @@ import logging
 import wave
 from contextlib import suppress
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -32,6 +33,7 @@ from pda_api.speech_pipeline import (
     active_character_context,
     record_request_failure,
 )
+from pda_api.speech_usage import record_speech_usage
 from pda_persistence.auth import AuthUnavailable
 from pda_persistence.chat import (
     ChatCapacity,
@@ -485,11 +487,14 @@ class VoiceSession:
             self.task = asyncio.create_task(self.transcribe(generation, audio))
 
     async def transcribe(self, generation: UUID, pcm: bytes) -> None:
+        started = monotonic()
+        audio_seconds = round(len(pcm) / (SAMPLE_RATE * 2), 6)
         tracker = STTRequestTracker(
             audio_duration_ms=max(0, round(len(pcm) * 1000 / (SAMPLE_RATE * 2)))
         )
         tracker.started()
         tracker.record_chunk(pcm)
+        target = None
         try:
             target = await self.provider_target("stt")
             provider = target.provider
@@ -512,10 +517,37 @@ class VoiceSession:
             ):
                 raise SpeechProviderError("empty_transcript")
             tracker.finished(transcript=text)
+            await record_speech_usage(
+                self.app,
+                self.owner_id,
+                capability="stt",
+                target=target,
+                request_id=generation,
+                outcome="succeeded",
+                error_code=None,
+                audio_seconds=audio_seconds,
+                measured=True,
+                latency_ms=int((monotonic() - started) * 1000),
+                model=target.model or None,
+            )
             if self.generation != generation:
                 return
         except (SpeechProviderError, TimeoutError, ProviderUnavailable) as exc:
             record_request_failure(tracker, exc)
+            if target is not None:
+                await record_speech_usage(
+                    self.app,
+                    self.owner_id,
+                    capability="stt",
+                    target=target,
+                    request_id=generation,
+                    outcome="timeout" if isinstance(exc, TimeoutError) else "failed",
+                    error_code=error_code(exc),
+                    audio_seconds=audio_seconds,
+                    measured=True,
+                    latency_ms=int((monotonic() - started) * 1000),
+                    model=target.model or None,
+                )
             if self.generation == generation:
                 self.stage = "failed"
             await self.emit(
@@ -524,9 +556,37 @@ class VoiceSession:
             return
         except asyncio.CancelledError:
             tracker.failed(reason="cancelled")
+            if target is not None:
+                await record_speech_usage(
+                    self.app,
+                    self.owner_id,
+                    capability="stt",
+                    target=target,
+                    request_id=generation,
+                    outcome="cancelled",
+                    error_code=None,
+                    audio_seconds=audio_seconds,
+                    measured=True,
+                    latency_ms=int((monotonic() - started) * 1000),
+                    model=target.model or None,
+                )
             raise
         except Exception as exc:
             record_request_failure(tracker, exc)
+            if target is not None:
+                await record_speech_usage(
+                    self.app,
+                    self.owner_id,
+                    capability="stt",
+                    target=target,
+                    request_id=generation,
+                    outcome="failed",
+                    error_code=error_code(exc),
+                    audio_seconds=audio_seconds,
+                    measured=True,
+                    latency_ms=int((monotonic() - started) * 1000),
+                    model=target.model or None,
+                )
             raise
         del pcm, source
         await self.submit_transcript(generation, text.strip())

@@ -20,6 +20,8 @@ from pda_agent_runtime.llm_gateway import LLMGateway, LLMGatewayBusy
 from pda_agent_runtime.llm_slot import SlotState
 from pda_logging import LogLevel, get_logger
 from pda_logging.context import get_trace, retry_span
+from pda_logging.metrics import counter as _metric_counter
+from pda_logging.metrics import summary as _metric_summary
 from pda_logging.redaction import SAFE_ERROR_CODES, classify_exception
 from pda_providers.llm import (
     CancelResult,
@@ -40,7 +42,8 @@ from pda_providers.llm import (
 )
 
 type LimitMode = Literal["unlimited", "soft", "hard"]
-type UsageMetric = Literal["requests", "tokens", "cost"]
+type UsageMetric = Literal["requests", "tokens", "cost", "audio_seconds"]
+type UsageUnit = Literal["tokens", "audio_seconds"]
 type UsageWindow = Literal["day", "month"]
 type Sleeper = Callable[[float], Awaitable[object]]
 
@@ -66,6 +69,30 @@ class LLMQuotaExceeded(LLMProviderError):
 
 
 _PROVIDER_LOGGER = get_logger("provider")
+
+# Low-cardinality Prometheus families (#41). Labels are bounded identifiers:
+# provider_key (one per registered provider), terminal outcome, safe reason
+# code, and token kind. Request/turn IDs and user text are never labels.
+_LLM_REQUESTS_TOTAL = _metric_counter(
+    "pda_llm_requests_total",
+    "LLM provider attempts by provider, outcome and reason code.",
+)
+_LLM_TTFT_SECONDS = _metric_summary(
+    "pda_llm_ttft_seconds",
+    "LLM time to first token in seconds by provider.",
+)
+_LLM_DURATION_SECONDS = _metric_summary(
+    "pda_llm_duration_seconds",
+    "LLM request attempt duration in seconds by provider.",
+)
+_LLM_OUTPUT_TPS = _metric_summary(
+    "pda_llm_output_tokens_per_second",
+    "LLM output token generation speed in tokens per second by provider.",
+)
+_LLM_TOKENS_TOTAL = _metric_counter(
+    "pda_llm_tokens_total",
+    "LLM tokens by provider and kind (input, output, reasoning).",
+)
 
 LLM_REQUEST_STARTED = "llm.request.started"
 LLM_REQUEST_FIRST_TOKEN = "llm.request.first_token"
@@ -247,6 +274,40 @@ class _LLMRequestMetrics:
             self._first_visible_ms = elapsed
         return elapsed
 
+    def _observe_metrics(
+        self,
+        *,
+        outcome: str,
+        reason: str | None,
+        input_tokens: int,
+        output_tokens: int,
+        reasoning_tokens: int,
+    ) -> None:
+        """Record bounded-label Prometheus samples; never raise into a request."""
+
+        try:
+            provider = {"provider_key": self._provider_key}
+            _LLM_REQUESTS_TOTAL.inc(
+                {**provider, "outcome": outcome, "reason": reason or "none"}
+            )
+            duration_ms = self._elapsed_ms()
+            _LLM_DURATION_SECONDS.observe(provider, duration_ms / 1000.0)
+            if self._ttft_ms is not None:
+                _LLM_TTFT_SECONDS.observe(provider, self._ttft_ms / 1000.0)
+            tps = _compute_tps(output_tokens, duration_ms)
+            if tps is not None:
+                _LLM_OUTPUT_TPS.observe(provider, tps)
+            if input_tokens > 0:
+                _LLM_TOKENS_TOTAL.inc({**provider, "kind": "input"}, input_tokens)
+            if output_tokens > 0:
+                _LLM_TOKENS_TOTAL.inc({**provider, "kind": "output"}, output_tokens)
+            if reasoning_tokens > 0:
+                _LLM_TOKENS_TOTAL.inc(
+                    {**provider, "kind": "reasoning"}, reasoning_tokens
+                )
+        except Exception:  # noqa: BLE001 - metrics must never break a request
+            return
+
     def emit_finished(
         self,
         *,
@@ -259,6 +320,13 @@ class _LLMRequestMetrics:
         self._terminal_logged = True
         duration_ms = self._elapsed_ms()
         tps = _compute_tps(output_tokens, duration_ms)
+        self._observe_metrics(
+            outcome="ok",
+            reason=None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
+        )
         _PROVIDER_LOGGER.emit(
             LLM_REQUEST_FINISHED,
             level=LogLevel.INFO,
@@ -289,6 +357,13 @@ class _LLMRequestMetrics:
         safe_reason = _safe_reason(reason)
         duration_ms = self._elapsed_ms()
         tps = _compute_tps(output_tokens, duration_ms)
+        self._observe_metrics(
+            outcome="failed",
+            reason=safe_reason,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
+        )
         _PROVIDER_LOGGER.emit(
             LLM_REQUEST_FAILED,
             level=LogLevel.WARNING,
@@ -320,6 +395,13 @@ class _LLMRequestMetrics:
         safe_reason = _safe_reason(reason, default="cancelled")
         duration_ms = self._elapsed_ms()
         tps = _compute_tps(output_tokens, duration_ms)
+        self._observe_metrics(
+            outcome="cancelled",
+            reason=safe_reason,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
+        )
         _PROVIDER_LOGGER.emit(
             LLM_REQUEST_CANCELLED,
             level=LogLevel.INFO,
@@ -354,6 +436,7 @@ class UsagePolicy:
     cost_per_1k_input_tokens: float | None = None
     cost_per_1k_output_tokens: float | None = None
     currency: str = "USD"
+    version: int | None = None
 
     def __post_init__(self) -> None:
         if self.mode == "unlimited":
@@ -382,6 +465,9 @@ class UsageRecord:
     currency: str
     soft_limit_warning: bool
     occurred_at: datetime
+    pricing_version: int | None = None
+    unit: UsageUnit = "tokens"
+    audio_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,6 +559,8 @@ def _make_usage_record(
         currency=route.policy.currency,
         soft_limit_warning=soft_limit_warning,
         occurred_at=datetime.now(UTC),
+        pricing_version=route.policy.version,
+        unit="tokens",
     )
 
 

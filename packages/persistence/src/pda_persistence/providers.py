@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
@@ -45,7 +45,7 @@ type ProviderAdapterType = (
     Literal["openai_compatible", "typecast"] | DecisionAdapterType
 )
 type LimitMode = Literal["unlimited", "soft", "hard"]
-type UsageMetric = Literal["requests", "tokens", "cost"]
+type UsageMetric = Literal["requests", "tokens", "cost", "audio_seconds"]
 type UsageWindow = Literal["day", "month"]
 type TestStatus = Literal["untested", "ok", "error", "unsupported"]
 
@@ -379,6 +379,9 @@ class UsageLedgerEntry(BaseModel):
     currency: str
     soft_limit_warning: bool
     occurred_at: datetime
+    pricing_version: int | None = None
+    unit: Literal["tokens", "audio_seconds"] = "tokens"
+    audio_seconds: float | None = None
 
 
 class UsageSummary(BaseModel):
@@ -392,8 +395,11 @@ class UsageSummary(BaseModel):
     quota_blocked_count: int = 0
     measured_tokens: int = 0
     estimated_tokens: int = 0
+    measured_audio_seconds: float = 0.0
+    estimated_audio_seconds: float = 0.0
     estimated_cost: float = 0.0
     currency: str = "USD"
+    pricing_versions: list[int] = Field(default_factory=list)
     recent: list[UsageLedgerEntry] = Field(default_factory=list)
     next_cursor: datetime | None = None
 
@@ -531,6 +537,12 @@ class UsageRecordLike(Protocol):
     def soft_limit_warning(self) -> bool: ...
     @property
     def occurred_at(self) -> datetime: ...
+    @property
+    def pricing_version(self) -> int | None: ...
+    @property
+    def unit(self) -> Literal["tokens", "audio_seconds"]: ...
+    @property
+    def audio_seconds(self) -> float | None: ...
 
 
 class ProviderRepository(Protocol):
@@ -594,6 +606,15 @@ def _window_start_utc(window: UsageWindow, now: datetime | None = None) -> datet
     return current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
+def _period_utc(occurred_at: datetime) -> date:
+    current = (
+        occurred_at.replace(tzinfo=UTC)
+        if occurred_at.tzinfo is None
+        else occurred_at.astimezone(UTC)
+    )
+    return current.date()
+
+
 def _summarize_usage(
     entries: list[UsageLedgerEntry],
     *,
@@ -613,8 +634,27 @@ def _summarize_usage(
     )
     measured_tokens = sum(e.total_tokens for e in entries if e.measured)
     estimated_tokens = sum(e.total_tokens for e in entries if not e.measured)
+    measured_audio_seconds = round(
+        sum(
+            e.audio_seconds or 0.0
+            for e in entries
+            if e.measured and e.audio_seconds is not None
+        ),
+        6,
+    )
+    estimated_audio_seconds = round(
+        sum(
+            e.audio_seconds or 0.0
+            for e in entries
+            if not e.measured and e.audio_seconds is not None
+        ),
+        6,
+    )
     estimated_cost = round(sum(e.estimated_cost or 0.0 for e in entries), 6)
     currency = entries[0].currency if entries else "USD"
+    pricing_versions = sorted(
+        {e.pricing_version for e in entries if e.pricing_version is not None}
+    )
     filtered = (
         [e for e in entries if e.occurred_at < before]
         if before is not None
@@ -631,8 +671,11 @@ def _summarize_usage(
         quota_blocked_count=quota_blocked,
         measured_tokens=measured_tokens,
         estimated_tokens=estimated_tokens,
+        measured_audio_seconds=measured_audio_seconds,
+        estimated_audio_seconds=estimated_audio_seconds,
         estimated_cost=estimated_cost,
         currency=currency,
+        pricing_versions=pricing_versions,
         recent=page,
         next_cursor=next_cursor,
     )
@@ -1028,6 +1071,9 @@ class InMemoryProviderStore:
             currency=record.currency,
             soft_limit_warning=record.soft_limit_warning,
             occurred_at=record.occurred_at,
+            pricing_version=record.pricing_version,
+            unit=record.unit,
+            audio_seconds=record.audio_seconds,
         )
         self._usage.setdefault(owner_id, []).insert(0, entry)
         return entry
@@ -1052,6 +1098,8 @@ class InMemoryProviderStore:
             return float(len(entries))
         if metric == "tokens":
             return float(sum(e.total_tokens for e in entries))
+        if metric == "audio_seconds":
+            return float(sum(e.audio_seconds or 0.0 for e in entries))
         return float(sum(e.estimated_cost or 0.0 for e in entries))
 
     async def usage_summary(
@@ -1712,6 +1760,10 @@ class PostgresProviderStore:
                         estimated_cost=record.estimated_cost,
                         currency=record.currency,
                         soft_limit_warning=record.soft_limit_warning,
+                        pricing_version=record.pricing_version,
+                        unit=record.unit,
+                        audio_seconds=record.audio_seconds,
+                        period_utc=_period_utc(record.occurred_at),
                         occurred_at=record.occurred_at,
                     )
                 )
@@ -1735,6 +1787,9 @@ class PostgresProviderStore:
             currency=record.currency,
             soft_limit_warning=record.soft_limit_warning,
             occurred_at=record.occurred_at,
+            pricing_version=record.pricing_version,
+            unit=record.unit,
+            audio_seconds=record.audio_seconds,
         )
 
     async def windowed_usage(
@@ -1751,6 +1806,9 @@ class PostgresProviderStore:
             "tokens": func.coalesce(func.sum(usage_ledger.c.total_tokens), 0).cast(
                 Float
             ),
+            "audio_seconds": func.coalesce(
+                func.sum(func.coalesce(usage_ledger.c.audio_seconds, 0)), 0
+            ).cast(Float),
             "cost": func.coalesce(
                 func.sum(func.coalesce(usage_ledger.c.estimated_cost, 0)), 0
             ).cast(Float),
@@ -1828,6 +1886,22 @@ class PostgresProviderStore:
                                 ).label("estimated_tokens"),
                                 func.coalesce(
                                     func.sum(
+                                        func.coalesce(usage_ledger.c.audio_seconds, 0)
+                                    ).filter(usage_ledger.c.measured),
+                                    0,
+                                )
+                                .cast(Float)
+                                .label("measured_audio_seconds"),
+                                func.coalesce(
+                                    func.sum(
+                                        func.coalesce(usage_ledger.c.audio_seconds, 0)
+                                    ).filter(~usage_ledger.c.measured),
+                                    0,
+                                )
+                                .cast(Float)
+                                .label("estimated_audio_seconds"),
+                                func.coalesce(
+                                    func.sum(
                                         func.coalesce(usage_ledger.c.estimated_cost, 0)
                                     ),
                                     0,
@@ -1837,6 +1911,9 @@ class PostgresProviderStore:
                                 func.coalesce(
                                     func.max(usage_ledger.c.currency), "USD"
                                 ).label("currency"),
+                                func.array_agg(
+                                    func.distinct(usage_ledger.c.pricing_version)
+                                ).label("pricing_versions"),
                             ).where(
                                 usage_ledger.c.owner_id == owner_id,
                                 provider_filter,
@@ -1887,10 +1964,22 @@ class PostgresProviderStore:
                 currency=row["currency"],
                 soft_limit_warning=row["soft_limit_warning"],
                 occurred_at=row["occurred_at"],
+                pricing_version=row["pricing_version"],
+                unit=row["unit"],
+                audio_seconds=row["audio_seconds"],
             )
             for row in rows[:limit]
         ]
         next_cursor = entries[-1].occurred_at if len(rows) > limit and entries else None
+        pricing_versions = sorted(
+            {
+                int(version)
+                for version in (
+                    (agg["pricing_versions"] or []) if agg else []
+                )
+                if version is not None
+            }
+        )
         return UsageSummary(
             total_requests=int(agg["total_requests"]) if agg else 0,
             succeeded_count=int(agg["succeeded_count"]) if agg else 0,
@@ -1900,8 +1989,15 @@ class PostgresProviderStore:
             quota_blocked_count=int(agg["quota_blocked_count"]) if agg else 0,
             measured_tokens=int(agg["measured_tokens"]) if agg else 0,
             estimated_tokens=int(agg["estimated_tokens"]) if agg else 0,
+            measured_audio_seconds=(
+                round(float(agg["measured_audio_seconds"]), 6) if agg else 0.0
+            ),
+            estimated_audio_seconds=(
+                round(float(agg["estimated_audio_seconds"]), 6) if agg else 0.0
+            ),
             estimated_cost=round(float(agg["estimated_cost"]), 6) if agg else 0.0,
             currency=str(agg["currency"]) if agg else "USD",
+            pricing_versions=pricing_versions,
             recent=entries,
             next_cursor=next_cursor,
         )

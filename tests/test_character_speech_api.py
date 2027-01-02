@@ -1233,7 +1233,7 @@ def test_preview_includes_resolution_usage_and_errors() -> None:
         assert usage["outcome"] == "succeeded"
         assert usage["error_code"] is None
         assert usage["latency_ms"] >= 0
-        assert usage["measured"] is False
+        assert usage["measured"] is True
         assert body["errors"] == []
 
 
@@ -1374,7 +1374,7 @@ def test_preview_falls_back_to_configured_binding_when_primary_fails() -> None:
         assert usage["provider_key"] == "fallback-tts"
         assert usage["model"] == "tts-1"
         assert usage["outcome"] == "succeeded"
-        assert usage["measured"] is False
+        assert usage["measured"] is True
     summary = asyncio.run(store.usage_summary(owner))
     assert summary.total_requests == 1
     entry = summary.recent[0]
@@ -1386,7 +1386,10 @@ def test_preview_falls_back_to_configured_binding_when_primary_fails() -> None:
     assert entry.prompt_tokens == 0
     assert entry.completion_tokens == 0
     assert entry.total_tokens == 0
-    assert entry.measured is False
+    assert entry.measured is True
+    assert entry.unit == "audio_seconds"
+    assert entry.audio_seconds is not None and entry.audio_seconds > 0
+    assert entry.pricing_version == provider.usage_policy.version
 
 
 def test_preview_falls_back_to_text_when_primary_and_fallback_fail() -> None:
@@ -1648,7 +1651,7 @@ def test_preview_records_usage_ledger_for_success_failure_and_timeout(
         assert success_body["usage"]["provider_key"] == "primary-tts"
         assert success_body["usage"]["model"] == "tts-1"
         assert success_body["usage"]["outcome"] == "succeeded"
-        assert success_body["usage"]["measured"] is False
+        assert success_body["usage"]["measured"] is True
 
         app.state.providers_transport = _audio_transport(status=500)
         invalidate_speech_providers(app)
@@ -1684,6 +1687,8 @@ def test_preview_records_usage_ledger_for_success_failure_and_timeout(
         "tts_failed",
         None,
     ]
+    assert [entry.measured for entry in entries] == [False, False, True]
+    assert [entry.unit for entry in entries] == ["audio_seconds"] * 3
     for entry in entries:
         assert entry.provider_id == provider.id
         assert entry.provider_key == "primary-tts"
@@ -1691,7 +1696,6 @@ def test_preview_records_usage_ledger_for_success_failure_and_timeout(
         assert entry.prompt_tokens == 0
         assert entry.completion_tokens == 0
         assert entry.total_tokens == 0
-        assert entry.measured is False
         assert entry.latency_ms >= 0
 
 

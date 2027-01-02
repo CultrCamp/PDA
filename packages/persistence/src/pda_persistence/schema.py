@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Double,
     ForeignKey,
@@ -248,7 +249,8 @@ usage_policy = Table(
     Column("currency", Text, nullable=False, server_default=text("'USD'")),
     Column("version", Integer, nullable=False, server_default=text("1")),
     CheckConstraint(
-        "metric IN ('requests', 'tokens', 'cost')", name="usage_policy_metric_check"
+        "metric IN ('requests', 'tokens', 'cost', 'audio_seconds')",
+        name="usage_policy_metric_check",
     ),
     CheckConstraint(
         "window_unit IN ('day', 'month')", name="usage_policy_window_unit_check"
@@ -299,6 +301,10 @@ usage_ledger = Table(
     Column("estimated_cost", Double, nullable=True),
     Column("currency", Text, nullable=False, server_default=text("'USD'")),
     Column("soft_limit_warning", Boolean, nullable=False, server_default=text("false")),
+    Column("pricing_version", Integer, nullable=True),
+    Column("unit", Text, nullable=False, server_default=text("'tokens'")),
+    Column("audio_seconds", Double, nullable=True),
+    Column("period_utc", Date, nullable=False),
     Column(
         "occurred_at",
         DateTime(timezone=True),
@@ -311,6 +317,13 @@ usage_ledger = Table(
     ),
     CheckConstraint("total_tokens >= 0", name="usage_ledger_total_tokens_check"),
     CheckConstraint("latency_ms >= 0", name="usage_ledger_latency_ms_check"),
+    CheckConstraint(
+        "unit IN ('tokens', 'audio_seconds')", name="usage_ledger_unit_check"
+    ),
+    CheckConstraint(
+        "audio_seconds IS NULL OR audio_seconds >= 0",
+        name="usage_ledger_audio_seconds_check",
+    ),
 )
 
 Index(

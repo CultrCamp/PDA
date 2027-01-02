@@ -6,12 +6,32 @@ import re
 import secrets
 import ssl
 import struct
+from contextlib import suppress
 from ipaddress import IPv4Address
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit
+
+from pda_logging.metrics import counter as _metric_counter
+from pda_logging.metrics import gauge as _metric_gauge
+from pda_logging.metrics import summary as _metric_summary
 
 from .config import Target
 from .network import request
+
+# Low-cardinality monitoring families (#41): bounded source, state and outcome.
+_MONITOR_CHECKS_TOTAL = _metric_counter(
+    "pda_monitoring_checks_total",
+    "Monitoring target checks by source and outcome.",
+)
+_MONITOR_CHECK_DURATION_SECONDS = _metric_summary(
+    "pda_monitoring_check_duration_seconds",
+    "Monitoring target check duration in seconds by source.",
+)
+_MONITOR_STATES = _metric_gauge(
+    "pda_monitoring_states",
+    "Latest monitoring alert/container states by source and state.",
+)
 
 
 async def _service(source: str, target: Target) -> dict[str, object]:
@@ -64,6 +84,31 @@ async def _service(source: str, target: Target) -> dict[str, object]:
 
 
 async def monitor(source: str, target: Target) -> dict[str, object]:
+    """Run one monitoring check and record bounded-label metrics (#41)."""
+
+    started = monotonic()
+    outcome = "ok"
+    try:
+        result = await _monitor(source, target)
+    except Exception:
+        outcome = "failed"
+        raise
+    finally:
+        with suppress(Exception):
+            _MONITOR_CHECKS_TOTAL.inc({"source": source, "outcome": outcome})
+            _MONITOR_CHECK_DURATION_SECONDS.observe(
+                {"source": source}, max(0.0, monotonic() - started)
+            )
+    with suppress(Exception):
+        states = result.get("states")
+        if isinstance(states, dict):
+            for state, count in states.items():
+                if isinstance(state, str) and isinstance(count, int):
+                    _MONITOR_STATES.set({"source": source, "state": state}, count)
+    return result
+
+
+async def _monitor(source: str, target: Target) -> dict[str, object]:
     endpoint = urlsplit(target.endpoint)
     scheme = endpoint.scheme
     if source == "http":

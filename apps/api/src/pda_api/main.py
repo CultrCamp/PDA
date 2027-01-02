@@ -33,7 +33,7 @@ from pda_api.auth import (
     parse_reproof_frame,
 )
 from pda_api.character_activation import CharacterActivationService
-from pda_api.emergency import emergency_banner_from_app
+from pda_api.emergency import emergency_banner_from_app, emergency_view_from_app
 from pda_api.frames import (
     FrameAnalysisError,
     FrameAnalysisStore,
@@ -68,6 +68,7 @@ from pda_emotion import (
 )
 from pda_logging import emit
 from pda_logging.context import get_trace_dict
+from pda_logging.metrics import render_metrics as render_observability_metrics
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
 from pda_memory.hybrid import HybridSearchEngine
 from pda_memory.knowledge import KnowledgeIndexingService
@@ -359,6 +360,50 @@ def _format_metrics(snapshot: OpsDiagnostics) -> str:
     return (
         "\n".join(lines) + "\n" + render_http_metrics() + render_worker_turn_metrics()
     )
+
+
+def _emergency_metrics(app: FastAPI) -> str:
+    """Render bounded emergency-mode gauges independent of Grafana (#41)."""
+
+    view = emergency_view_from_app(app)
+    lines = [
+        "# HELP pda_emergency_mode Current emergency mode (one series set to 1).",
+        "# TYPE pda_emergency_mode gauge",
+        f'pda_emergency_mode{{mode="{view.mode}"}} 1',
+        "# HELP pda_emergency_writable Whether normal-mode writes are allowed.",
+        "# TYPE pda_emergency_writable gauge",
+        f"pda_emergency_writable {1 if view.writable else 0}",
+        "# HELP pda_emergency_journal_available Whether the emergency journal is available.",
+        "# TYPE pda_emergency_journal_available gauge",
+        f"pda_emergency_journal_available {1 if view.journal_available else 0}",
+        "# HELP pda_emergency_journal_sequence Latest emergency journal sequence.",
+        "# TYPE pda_emergency_journal_sequence gauge",
+        f"pda_emergency_journal_sequence {view.journal_sequence}",
+        "# HELP pda_emergency_snapshot_version Emergency snapshot version.",
+        "# TYPE pda_emergency_snapshot_version gauge",
+        f"pda_emergency_snapshot_version {view.snapshot_version}",
+    ]
+    if view.snapshot_at is not None:
+        age = max(0.0, (datetime.now(UTC) - view.snapshot_at).total_seconds())
+        lines.extend(
+            [
+                "# HELP pda_emergency_snapshot_age_seconds Age of the emergency snapshot in seconds.",
+                "# TYPE pda_emergency_snapshot_age_seconds gauge",
+                f"pda_emergency_snapshot_age_seconds {age}",
+            ]
+        )
+    if view.replay is not None:
+        lines.extend(
+            [
+                "# HELP pda_emergency_replay_conflicts Emergency replay conflict count.",
+                "# TYPE pda_emergency_replay_conflicts gauge",
+                f"pda_emergency_replay_conflicts {view.replay.conflict_count}",
+                "# HELP pda_emergency_replay_unknown_effects Emergency replay unknown effect count.",
+                "# TYPE pda_emergency_replay_unknown_effects gauge",
+                f"pda_emergency_replay_unknown_effects {view.replay.unknown_effect_count}",
+            ]
+        )
+    return "\n".join(lines) + "\n"
 
 
 def _accepts_keyword(function: Any, name: str) -> bool:
@@ -1159,7 +1204,9 @@ def create_app(
         return PlainTextResponse(
             _format_metrics(snapshot)
             + render_request_queue_metrics(provider_ids)
-            + process_decision_metrics.render(),
+            + process_decision_metrics.render()
+            + render_observability_metrics()
+            + _emergency_metrics(request.app),
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 

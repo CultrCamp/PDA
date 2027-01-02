@@ -6,12 +6,14 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime, time, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from pda_logging.metrics import counter as _metric_counter
 from pda_notifications.channels.base import (
     DeliveryResult,
     NotificationProvider,
@@ -65,6 +67,12 @@ from pda_notifications.store import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Low-cardinality notification families (#41): bounded channel and outcome only.
+_NOTIFICATION_DELIVERIES_TOTAL = _metric_counter(
+    "pda_notification_deliveries_total",
+    "Notification channel deliveries by channel and outcome.",
+)
 
 DEFAULT_LEASE_SECONDS = 300.0
 _LEASE_TIMEOUT_MARGIN_SECONDS = 30.0
@@ -705,6 +713,10 @@ class NotifyWorker:
         policy_version: int | None = None,
     ) -> tuple[str, int]:
         kind = task.channel
+        with suppress(Exception):
+            _NOTIFICATION_DELIVERIES_TOTAL.inc(
+                {"channel": kind, "outcome": result.outcome}
+            )
         state: str
         next_attempt_at: datetime | None = None
         retry_at: datetime | None = None

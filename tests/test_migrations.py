@@ -85,6 +85,7 @@ EXPECTED_ORDER = [
     "0047_migrate_auth_state.sql",
     "0048_notification_audit_append_only.sql",
     "0049_attachment_file_storage.sql",
+    "0050_usage_ledger_units.sql",
 ]
 
 # Revision 0047 irreversibly drops auth_state, so round-trip migration tests
@@ -1189,6 +1190,129 @@ def test_attachment_file_storage_migration_round_trip_and_constraints(
                     text("DELETE FROM attachment_blob WHERE owner_id = :owner"),
                     {"owner": owner_id},
                 )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_usage_ledger_units_migration_round_trip(postgres_dsn: str) -> None:
+    async def exercise() -> None:
+        engine = create_engine(postgres_dsn)
+        try:
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _upgrade_to(sync, "b6e2f4a8c1d3")
+                )
+                await connection.commit()
+            async with engine.begin() as connection:
+                owner_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO owner (id) VALUES (gen_random_uuid()) "
+                            "RETURNING id"
+                        )
+                    )
+                ).scalar_one()
+                provider_id = (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO provider "
+                            "(id, owner_id, kind, provider_key, adapter_type, endpoint) "
+                            "VALUES (gen_random_uuid(), :owner, 'llm', 'p1', "
+                            "'openai_compatible', 'https://p1.example.test/v1') "
+                            "RETURNING id"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    text(
+                        "INSERT INTO usage_ledger "
+                        "(id, owner_id, provider_id, provider_key, request_id, "
+                        "model, outcome, occurred_at) "
+                        "VALUES (gen_random_uuid(), :owner, :provider, 'p1', "
+                        "gen_random_uuid(), 'm', 'succeeded', "
+                        "'2027-01-02T23:30:00+00')"
+                    ),
+                    {"owner": owner_id, "provider": provider_id},
+                )
+
+            async with engine.connect() as connection:
+                await connection.run_sync(lambda sync: _upgrade_to(sync, "head"))
+                await connection.commit()
+
+            async with engine.begin() as connection:
+                row = (
+                    await connection.execute(
+                        text(
+                            "SELECT unit, pricing_version, audio_seconds, "
+                            "period_utc::text AS period_utc "
+                            "FROM usage_ledger WHERE owner_id = :owner"
+                        ),
+                        {"owner": owner_id},
+                    )
+                ).one()
+                assert row.unit == "tokens"
+                assert row.pricing_version is None
+                assert row.audio_seconds is None
+                assert row.period_utc == "2027-01-02"
+                await connection.execute(
+                    text(
+                        "INSERT INTO usage_policy "
+                        "(provider_id, metric, window_unit, mode, threshold) "
+                        "VALUES (:provider, 'audio_seconds', 'day', 'soft', 10)"
+                    ),
+                    {"provider": provider_id},
+                )
+                with pytest.raises(IntegrityError):
+                    savepoint = await connection.begin_nested()
+                    try:
+                        await connection.execute(
+                            text(
+                                "UPDATE usage_ledger SET unit = 'unknown' "
+                                "WHERE owner_id = :owner"
+                            ),
+                            {"owner": owner_id},
+                        )
+                    finally:
+                        await savepoint.rollback()
+
+            async with engine.connect() as connection:
+                await connection.run_sync(
+                    lambda sync: _downgrade_to(sync, "b6e2f4a8c1d3")
+                )
+                await connection.commit()
+
+            async with engine.connect() as connection:
+                columns = {
+                    row[0]
+                    for row in (
+                        await connection.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_schema = 'public' "
+                                "AND table_name = 'usage_ledger'"
+                            )
+                        )
+                    ).all()
+                }
+                assert not {
+                    "pricing_version",
+                    "unit",
+                    "audio_seconds",
+                    "period_utc",
+                } & columns
+                metric = (
+                    await connection.execute(
+                        text(
+                            "SELECT metric FROM usage_policy "
+                            "WHERE provider_id = :provider"
+                        ),
+                        {"provider": provider_id},
+                    )
+                ).scalar_one()
+                assert metric == "requests"
         finally:
             await engine.dispose()
 

@@ -445,6 +445,14 @@ export function OperationsSettings() {
                 <dd>{usage.summary.estimated_tokens}</dd>
               </div>
               <div>
+                <dt>실측 오디오(초)</dt>
+                <dd>{usage.summary.measured_audio_seconds ?? 0}</dd>
+              </div>
+              <div>
+                <dt>추정 오디오(초)</dt>
+                <dd>{usage.summary.estimated_audio_seconds ?? 0}</dd>
+              </div>
+              <div>
                 <dt>추정 비용</dt>
                 <dd>{formatEstimatedCost(usage.summary.estimated_cost, usage.summary.currency)}</dd>
               </div>

@@ -377,6 +377,44 @@ def test_registry_tts_uses_configured_character_voice_binding(tmp_path):
     assert all(payload["instructions"] == "warm" for payload in payloads)
 
 
+def test_registry_speech_records_audio_usage_ledger(tmp_path):
+    app, auth, store, requests = speech_registry(
+        tmp_path, speech_handler(speech_response=pcm_audio_response)
+    )
+    provider_id = register_speech_provider(store, auth.owner_id)
+    with (
+        TestClient(app, base_url=ORIGIN) as client,
+        client.websocket_connect(
+            "wss://testserver/api/v1/voice/ws", headers={"origin": ORIGIN}
+        ) as socket,
+    ):
+        record(socket, str(uuid4()))
+        events = collect_voice_events(socket)
+    assert any(e["type"] == "speech.chunk" for e in events)
+    assert requests
+    summary = asyncio.run(store.usage_summary(auth.owner_id))
+    assert summary.total_requests >= 2
+    assert summary.succeeded_count >= 2
+    assert summary.measured_audio_seconds > 0
+    assert summary.estimated_audio_seconds == 0.0
+    assert summary.pricing_versions == [1]
+    for entry in summary.recent:
+        assert entry.provider_id == provider_id
+        assert entry.provider_key == "registry-speech"
+        assert entry.outcome == "succeeded"
+        assert entry.unit == "audio_seconds"
+        assert entry.audio_seconds is not None and entry.audio_seconds > 0
+        assert entry.measured is True
+        assert entry.pricing_version == 1
+        assert entry.total_tokens == 0
+    audio_window = asyncio.run(
+        store.windowed_usage(
+            auth.owner_id, provider_id, metric="audio_seconds", window="day"
+        )
+    )
+    assert audio_window == pytest.approx(summary.measured_audio_seconds)
+
+
 @pytest.mark.parametrize(
     ("status", "code"),
     [(400, "invalid_request"), (404, "unsupported_model")],

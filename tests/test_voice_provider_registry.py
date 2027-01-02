@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -9,6 +10,7 @@ from fastapi import FastAPI
 
 from pda_api import voice_providers
 from pda_api.provider_service import ProviderAPISettings
+from pda_api.speech_usage import SpeechUsageRecord
 from pda_api.voice_providers import (
     invalidate_speech_providers,
     resolve_speech_provider,
@@ -214,7 +216,7 @@ async def _registry():
     other = uuid4()
     with pytest.raises(SpeechProviderError, match="not_configured"):
         await resolve_speech_provider(app, other, "stt")
-    await _add(
+    quota_provider = await _add(
         store,
         other,
         "quota",
@@ -223,10 +225,100 @@ async def _registry():
         policy=UsagePolicyConfig(mode="hard", threshold=1),
     )
     count = len(requests)
+    # A hard policy is enforced against the usage window, not unconditionally.
+    assert await resolve_speech_provider(app, other, "tts") is not None
+    assert (await speech_capabilities(app, other))["tts"]["available"] is True
+    assert len(requests) == count
+    await store.record_usage(
+        other,
+        SpeechUsageRecord(
+            provider_id=quota_provider.id,
+            provider_key="quota",
+            request_id=uuid4(),
+            model="tts-1",
+            outcome="succeeded",
+            error_code=None,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            measured=True,
+            latency_ms=10,
+            ttft_ms=5,
+            estimated_cost=None,
+            currency="USD",
+            soft_limit_warning=False,
+            occurred_at=datetime.now(UTC),
+            pricing_version=1,
+            unit="audio_seconds",
+            audio_seconds=1.0,
+        ),
+    )
+    invalidate_speech_providers(app)
     with pytest.raises(SpeechProviderError, match="quota_unavailable"):
         await resolve_speech_provider(app, other, "tts")
     assert len(requests) == count
     assert (await speech_capabilities(app, other))["tts"]["available"] is False
+
+
+def test_speech_soft_policy_warns_but_stays_available():
+    asyncio.run(_soft_policy())
+
+
+async def _soft_policy():
+    owner = uuid4()
+    app = FastAPI()
+    store = _store()
+    app.state.providers_store = store
+    app.state.providers_settings = ProviderAPISettings()
+    app.state.providers_transport = httpx2.MockTransport(lambda _: httpx2.Response(500))
+    provider = await _add(
+        store,
+        owner,
+        "soft",
+        "tts",
+        "tts-1",
+        policy=UsagePolicyConfig(
+            mode="soft",
+            metric="audio_seconds",
+            window="day",
+            threshold=1.0,
+            currency="EUR",
+            version=4,
+        ),
+    )
+    target = await resolve_speech_target(app, owner, "tts")
+    assert target.soft_limit_warning is False
+    assert target.pricing_version == 4
+    assert target.currency == "EUR"
+    await store.record_usage(
+        owner,
+        SpeechUsageRecord(
+            provider_id=provider.id,
+            provider_key="soft",
+            request_id=uuid4(),
+            model="tts-1",
+            outcome="succeeded",
+            error_code=None,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            measured=True,
+            latency_ms=10,
+            ttft_ms=5,
+            estimated_cost=None,
+            currency="EUR",
+            soft_limit_warning=False,
+            occurred_at=datetime.now(UTC),
+            pricing_version=4,
+            unit="audio_seconds",
+            audio_seconds=1.5,
+        ),
+    )
+    invalidate_speech_providers(app)
+    warned = await resolve_speech_target(app, owner, "tts")
+    assert warned.soft_limit_warning is True
+    assert warned.pricing_version == 4
+    assert (await speech_capabilities(app, owner))["tts"]["available"] is True
 
 
 def test_speech_resolution_keeps_source_queue_across_cache_invalidation():

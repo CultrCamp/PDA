@@ -315,7 +315,9 @@ def test_router_enforces_hard_soft_unlimited_quotas_and_authorized_fallback(
                     "https://a.example.test/v1", "key-a"
                 ),
                 gateway=primary_gw,
-                policy=UsagePolicy(mode="hard", metric="requests", threshold=100),
+                policy=UsagePolicy(
+                    mode="hard", metric="requests", threshold=100, version=4
+                ),
             ),
             ProviderRoute(
                 provider_id=fallback_id,
@@ -325,7 +327,9 @@ def test_router_enforces_hard_soft_unlimited_quotas_and_authorized_fallback(
                     "https://b.example.test/v1", "key-b"
                 ),
                 gateway=fallback_gw,
-                policy=UsagePolicy(mode="soft", metric="requests", threshold=5),
+                policy=UsagePolicy(
+                    mode="soft", metric="requests", threshold=5, version=7
+                ),
             ),
         ]
 
@@ -341,6 +345,8 @@ def test_router_enforces_hard_soft_unlimited_quotas_and_authorized_fallback(
                 pass
         assert records[-1].outcome == "quota_blocked"
         assert records[-1].provider_id == primary_id
+        assert records[-1].pricing_version == 4
+        assert records[-1].unit == "tokens"
 
         # When allow_fallback=True, distinct fallback executes and marks soft limit warning.
         fallback_router = PolicyLLMRouter(
@@ -358,6 +364,7 @@ def test_router_enforces_hard_soft_unlimited_quotas_and_authorized_fallback(
         assert records[-1].soft_limit_warning is True
         assert records[-1].total_tokens == 7
         assert records[-1].measured is True
+        assert records[-1].pricing_version == 7
 
     asyncio.run(run())
 
