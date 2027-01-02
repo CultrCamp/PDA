@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite --strictPort",
-    "lint": "oxlint src tests e2e vite.config.ts sw-plugin.ts playwright.config.ts playwright.appearance.config.ts playwright.avatar.config.ts playwright.auth.config.ts playwright.capture.config.ts playwright.character-switch.config.ts playwright.diagnostics.config.ts playwright.inbox.config.ts playwright.integrations.config.ts playwright.issue32.config.ts playwright.layout.config.ts playwright.mail-mcp.config.ts playwright.notifications.config.ts playwright.providers.config.ts playwright.pwa.config.ts playwright.server-timezone.config.ts playwright.settings-ui.config.ts playwright.voice.config.ts",
+    "lint": "oxlint src tests e2e vite.config.ts sw-plugin.ts playwright.config.ts playwright.appearance.config.ts playwright.avatar.config.ts playwright.auth.config.ts playwright.capture.config.ts playwright.character-switch.config.ts playwright.diagnostics.config.ts playwright.inbox.config.ts playwright.integrations.config.ts playwright.issue32.config.ts playwright.layout.config.ts playwright.licenses.config.ts playwright.mail-mcp.config.ts playwright.notifications.config.ts playwright.providers.config.ts playwright.pwa.config.ts playwright.server-timezone.config.ts playwright.settings-ui.config.ts playwright.voice.config.ts",
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
@@ -19,6 +19,7 @@
     "test:e2e:diagnostics": "playwright test -c playwright.diagnostics.config.ts",
     "test:e2e:issue32": "playwright test -c playwright.issue32.config.ts",
     "test:e2e:layout": "playwright test -c playwright.layout.config.ts",
+    "test:e2e:licenses": "playwright test -c playwright.licenses.config.ts",
     "test:e2e:server-timezone": "playwright test -c playwright.server-timezone.config.ts",
     "test:e2e:settings-ui": "playwright test -c playwright.settings-ui.config.ts",
     "test:e2e:auth": "playwright test -c playwright.auth.config.ts",

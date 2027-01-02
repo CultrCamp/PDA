@@ -5,6 +5,7 @@ import { AutomationSettings } from "./AutomationSettings";
 import { CharacterSettings } from "./CharacterSettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
+import { LicensesPage } from "./LicensesPage";
 import { NotificationSettings } from "./NotificationSettings.tsx";
 import { OperationsLogsView } from "./OperationsLogsView";
 import { OperationsSettings } from "./OperationsSettings";
@@ -32,7 +33,6 @@ import { readSidebarCollapsed, writeSidebarCollapsed } from "./devicePrefs";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry";
 import {
   isSettingsPath,
-  linkClickHandler,
   navigateTo,
   settingsPageTitle,
 } from "./navigation";
@@ -273,6 +273,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const automation = page === "/settings/automation";
   const setup = page === "/setup";
   const licenses = page === "/licenses";
+  const loggedIn = !deviceIssue && (status?.authenticated || (status?.mode === "disabled" && !status.setup_pending));
+
+  if (licenses) {
+    return <LicensesPage backHref={loggedIn ? "/settings" : "/login"} />;
+  }
 
   if (legacy) {
     if (settingsPath) {
@@ -301,9 +306,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
 
-  const loggedIn = !deviceIssue && (status?.authenticated || (status?.mode === "disabled" && !status.setup_pending));
-
-  if (loggedIn && !settingsPath && !setup && !licenses && !unavailable) {
+  if (loggedIn && !settingsPath && !setup && !unavailable) {
     return (
       <ServerTimezoneProvider mode="authenticated">
         {status?.warning && <p className="auth-warning" role="alert">{status.warning}</p>}
@@ -389,24 +392,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
           {busy && <p role="status">인증 요청 처리 중</p>}
         </SettingsFrame>
       </ServerTimezoneProvider>
-    );
-  }
-
-  if (loggedIn && licenses) {
-    return (
-      <main className="licenses-page">
-        <header className="licenses-top-bar">
-          <a href="/app" className="mobile-back-link" onClick={linkClickHandler("/app")}>
-            <span aria-hidden="true">‹</span>
-            <span>돌아가기</span>
-          </a>
-          <h1>라이선스 · 출처 고지</h1>
-          <span className="licenses-meta">출처 및 라이선스</span>
-        </header>
-        <div className="licenses-body">
-          <ReadySoonView title="라이선스 · 출처 고지" />
-        </div>
-      </main>
     );
   }
 
