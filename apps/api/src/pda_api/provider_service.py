@@ -27,6 +27,8 @@ from pda_logging import (
     JsonlFileReceiptStore,
     ReceiptStoreProtocol,
 )
+from pda_persistence.env_config import DEFAULT_LOCALE
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import InstallProviderConfig
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
@@ -91,19 +93,23 @@ _DECISION_TEST_ERROR_CODES = {
 def _resolve_decision_options(
     adapter_type: ProviderAdapterType,
     options: DecisionProviderOptions | None,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> DecisionProviderOptions | None:
     if not is_decision_adapter_type(adapter_type):
         if options is not None:
             raise ProviderValidationError(
                 "invalid_request",
-                "decision_options는 Decision Provider에만 설정할 수 있습니다.",
+                translate_server_message(
+                    "providers.decision_options_only_for_decision", locale
+                ),
             )
         return None
     resolved = resolve_decision_options(adapter_type, options)
     if adapter_type == "typesafe_systemone_v1" and resolved.evaluate_mode != "evaluate":
         raise ProviderValidationError(
             "invalid_request",
-            "SystemOne Decision Provider는 evaluate 모드만 지원합니다.",
+            translate_server_message("providers.systemone_evaluate_only", locale),
         )
     if resolved.auth_type == "mtls":
         for label, path in (
@@ -114,7 +120,12 @@ def _resolve_decision_options(
             if path and not Path(path).is_file():
                 raise ProviderValidationError(
                     "invalid_request",
-                    f"mTLS {label} 파일을 찾을 수 없습니다: {path}",
+                    translate_server_message(
+                        "providers.mtls_file_missing",
+                        locale,
+                        label=label,
+                        path=path,
+                    ),
                 )
     return resolved
 
@@ -346,6 +357,7 @@ class ProviderService:
         *,
         validator: SafeDestinationValidator | None = None,
         allow_private_network: bool | None = None,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         default_validator, default_allow_private = self._decision_validator()
         active_validator = validator or default_validator
@@ -362,11 +374,11 @@ class ProviderService:
             if exc.code in {"dns_resolution_failed", "dns_no_addresses"}:
                 raise ProviderValidationError(
                     "endpoint_unresolved",
-                    "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
+                    translate_server_message("providers.endpoint_unresolved", locale),
                 ) from exc
             raise ProviderValidationError(
                 "endpoint_blocked",
-                "보안 정책상 허용되지 않는 엔드포인트 주소입니다.",
+                translate_server_message("providers.endpoint_blocked", locale),
             ) from exc
 
     async def _apply_decision_runtime(self, owner_id: UUID, item: ProviderView) -> None:
@@ -393,19 +405,27 @@ class ProviderService:
 
     @staticmethod
     def _validate_capabilities(
-        adapter_type: ProviderAdapterType, capabilities: list[ProviderCapability]
+        adapter_type: ProviderAdapterType,
+        capabilities: list[ProviderCapability],
+        *,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         if is_decision_adapter_type(adapter_type):
             if capabilities != ["decision"]:
                 raise ProviderValidationError(
                     "unsupported_capability",
-                    "Decision Provider는 decision 기능만 사용할 수 있습니다.",
+                    translate_server_message(
+                        "providers.decision_capability_only", locale
+                    ),
                 )
             return
         if "decision" in capabilities:
             raise ProviderValidationError(
                 "unsupported_capability",
-                "decision 기능은 Decision Provider 타입에서만 사용할 수 있습니다.",
+                translate_server_message(
+                    "providers.decision_capability_requires_decision_adapter",
+                    locale,
+                ),
             )
         adapter = get_adapter(adapter_type)
         unsupported = [
@@ -416,7 +436,12 @@ class ProviderService:
         if unsupported:
             raise ProviderValidationError(
                 "unsupported_capability",
-                f"{adapter_type} Provider는 {', '.join(unsupported)} 기능을 지원하지 않습니다.",
+                translate_server_message(
+                    "providers.unsupported_capability",
+                    locale,
+                    adapter_type=adapter_type,
+                    capabilities=", ".join(unsupported),
+                ),
             )
 
     @staticmethod
@@ -459,13 +484,16 @@ class ProviderService:
         queue: ProviderQueueSettings | None = None,
         decision_options: DecisionProviderOptions | None = None,
         trace_id: UUID,
+        locale: str = DEFAULT_LOCALE,
     ) -> ProviderView:
         caps = normalize_capabilities(capabilities)
-        self._validate_capabilities(adapter_type, caps)
-        resolved_decision = _resolve_decision_options(adapter_type, decision_options)
+        self._validate_capabilities(adapter_type, caps, locale=locale)
+        resolved_decision = _resolve_decision_options(
+            adapter_type, decision_options, locale=locale
+        )
         normalized_endpoint = validate_provider_endpoint(endpoint)
         if is_decision_adapter_type(adapter_type):
-            await self._validate_decision_endpoint(normalized_endpoint)
+            await self._validate_decision_endpoint(normalized_endpoint, locale=locale)
         secret_clean = api_key.strip() if api_key else None
         key_scope_hash = (
             compute_key_scope_hash(normalized_endpoint, secret_clean)
@@ -534,6 +562,7 @@ class ProviderService:
         queue: ProviderQueueSettings | None = None,
         decision_options: DecisionProviderOptions | None = None,
         trace_id: UUID,
+        locale: str = DEFAULT_LOCALE,
     ) -> ProviderView:
         existing = await self._repo.get_provider(owner_id, provider_id)
         normalized_endpoint = (
@@ -546,11 +575,11 @@ class ProviderService:
             if capabilities is not None
             else existing.capabilities
         )
-        self._validate_capabilities(existing.adapter_type, target_caps)
+        self._validate_capabilities(existing.adapter_type, target_caps, locale=locale)
         if is_decision_adapter_type(existing.adapter_type) and (
             endpoint is not None or enabled is True
         ):
-            await self._validate_decision_endpoint(normalized_endpoint)
+            await self._validate_decision_endpoint(normalized_endpoint, locale=locale)
         if is_decision_adapter_type(existing.adapter_type):
             if decision_options is not None:
                 base_options = existing.decision_options or default_decision_options(
@@ -563,7 +592,7 @@ class ProviderService:
                     }
                 )
                 resolved_decision = _resolve_decision_options(
-                    existing.adapter_type, merged_options
+                    existing.adapter_type, merged_options, locale=locale
                 )
             else:
                 resolved_decision = None
@@ -571,7 +600,9 @@ class ProviderService:
             if decision_options is not None:
                 raise ProviderValidationError(
                     "invalid_request",
-                    "decision_options는 Decision Provider에만 설정할 수 있습니다.",
+                    translate_server_message(
+                        "providers.decision_options_only_for_decision", locale
+                    ),
                 )
             resolved_decision = None
         update_scope = False
@@ -681,17 +712,22 @@ class ProviderService:
             self._decision_runtime.remove_provider(existing.provider_key)
 
     async def test_provider(
-        self, owner_id: UUID, provider_id: UUID, *, trace_id: UUID
+        self,
+        owner_id: UUID,
+        provider_id: UUID,
+        *,
+        trace_id: UUID,
+        locale: str = DEFAULT_LOCALE,
     ) -> ProviderTestResult:
         item = await self._repo.get_provider(owner_id, provider_id)
         if not item.enabled:
             raise ProviderConflict(
                 "provider_disabled",
-                "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요.",
+                translate_server_message("providers.provider_disabled", locale),
             )
         if is_decision_adapter_type(item.adapter_type):
             return await self._test_decision_provider(
-                owner_id, provider_id, item, trace_id=trace_id
+                owner_id, provider_id, item, trace_id=trace_id, locale=locale
             )
         started = time.monotonic()
         tested_at = datetime.now(UTC)
@@ -793,6 +829,7 @@ class ProviderService:
         item: ProviderView,
         *,
         trace_id: UUID,
+        locale: str = DEFAULT_LOCALE,
     ) -> ProviderTestResult:
         started = time.monotonic()
         tested_at = datetime.now(UTC)
@@ -805,6 +842,7 @@ class ProviderService:
                 item.endpoint,
                 validator=validator,
                 allow_private_network=allow_private_network,
+                locale=locale,
             )
             config = build_decision_provider_config(item, secret)
             adapter = create_decision_adapter(

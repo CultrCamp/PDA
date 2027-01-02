@@ -121,6 +121,7 @@ from pda_persistence.env_config import (
     ensure_vapid_keys,
 )
 from pda_persistence.ephemeral import EphemeralConversationStore
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.install_config import (
     CONFIG_FILE_ENV,
     InstallConfig,
@@ -986,7 +987,10 @@ def create_server_app(
                         )
                         raise InstallConfigError(
                             "provider_apply_failed",
-                            "설치용 Provider 설정을 적용할 수 없습니다.",
+                            translate_server_message(
+                                "providers.install_apply_failed",
+                                locale_resolver.locale,
+                            ),
                         ) from None
                     logger.info("install_providers_applied count=%s", applied_providers)
                 await chat_store.ensure_owner_conversation(owner_exists)

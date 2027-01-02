@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { defaultDecisionPath } from "./providersApi";
 import type {
   DecisionAdapterType,
@@ -40,6 +41,7 @@ export function DecisionOptionsFields({
   onChange,
   disabled = false,
 }: DecisionOptionsFieldsProps) {
+  const { t } = useI18n();
   const id = (name: string) => `${idPrefix}-decision-${name}`;
   const [piiText, setPiiText] = useState(options.pii_features.join(", "));
   const [routesText, setRoutesText] = useState(options.model_routes.join(", "));
@@ -60,7 +62,7 @@ export function DecisionOptionsFields({
   return (
     <>
       <div className="provider-form-row">
-        <label htmlFor={id("auth-type")}>인증 방식</label>
+        <label htmlFor={id("auth-type")}>{t("providers.decision.authTypeLabel")}</label>
         <select
           id={id("auth-type")}
           value={options.auth_type}
@@ -69,16 +71,16 @@ export function DecisionOptionsFields({
             update({ auth_type: event.target.value as DecisionAuthType })
           }
         >
-          <option value="bearer_token">Bearer Token</option>
-          <option value="service_token">Service Token</option>
-          <option value="none">없음</option>
-          <option value="mtls">mTLS</option>
+          <option value="bearer_token">{t("providers.decision.authBearer")}</option>
+          <option value="service_token">{t("providers.decision.authService")}</option>
+          <option value="none">{t("providers.decision.authNone")}</option>
+          <option value="mtls">{t("providers.decision.authMtls")}</option>
         </select>
       </div>
       {options.auth_type === "mtls" && (
         <>
           <div className="provider-form-row">
-            <label htmlFor={id("ca-cert")}>CA 인증서 경로</label>
+            <label htmlFor={id("ca-cert")}>{t("providers.decision.caCertLabel")}</label>
             <input
               id={id("ca-cert")}
               value={options.ca_cert_path ?? ""}
@@ -86,12 +88,14 @@ export function DecisionOptionsFields({
               onChange={(event) =>
                 update({ ca_cert_path: event.target.value || null })
               }
-              placeholder="/etc/pda/decision-ca.pem (선택)"
+              placeholder={t("providers.decision.caCertPlaceholder")}
               maxLength={512}
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor={id("client-cert")}>클라이언트 인증서 경로</label>
+            <label htmlFor={id("client-cert")}>
+              {t("providers.decision.clientCertLabel")}
+            </label>
             <input
               id={id("client-cert")}
               value={options.client_cert_path ?? ""}
@@ -104,7 +108,7 @@ export function DecisionOptionsFields({
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor={id("client-key")}>클라이언트 키 경로</label>
+            <label htmlFor={id("client-key")}>{t("providers.decision.clientKeyLabel")}</label>
             <input
               id={id("client-key")}
               value={options.client_key_path ?? ""}
@@ -119,7 +123,7 @@ export function DecisionOptionsFields({
         </>
       )}
       <div className="provider-form-row">
-        <label htmlFor={id("path")}>평가 경로</label>
+        <label htmlFor={id("path")}>{t("providers.decision.pathLabel")}</label>
         <input
           id={id("path")}
           value={options.path}
@@ -133,7 +137,9 @@ export function DecisionOptionsFields({
       </div>
       {protocol === "rest_decisions_v1" && (
         <div className="provider-form-row">
-          <label htmlFor={id("evaluate-mode")}>평가 모드</label>
+          <label htmlFor={id("evaluate-mode")}>
+            {t("providers.decision.evaluateModeLabel")}
+          </label>
           <select
             id={id("evaluate-mode")}
             value={options.evaluate_mode}
@@ -144,14 +150,16 @@ export function DecisionOptionsFields({
               })
             }
           >
-            <option value="evaluate">단순 평가 (:evaluate)</option>
-            <option value="record">이력 저장 (/v1/decisions)</option>
+            <option value="evaluate">{t("providers.decision.evaluateModeEvaluate")}</option>
+            <option value="record">{t("providers.decision.evaluateModeRecord")}</option>
           </select>
         </div>
       )}
       <div className="provider-form-grid">
         <div className="provider-form-row">
-          <label htmlFor={id("fallback-strategy")}>Fallback 전략</label>
+          <label htmlFor={id("fallback-strategy")}>
+            {t("providers.decision.fallbackStrategyLabel")}
+          </label>
           <select
             id={id("fallback-strategy")}
             value={options.fallback_strategy}
@@ -167,14 +175,20 @@ export function DecisionOptionsFields({
               });
             }}
           >
-            <option value="default_outcome">기본 안전 결과</option>
-            <option value="secondary_provider">보조 프로바이더</option>
-            <option value="fail_fast">즉시 실패</option>
+            <option value="default_outcome">
+              {t("providers.decision.fallbackDefaultOutcome")}
+            </option>
+            <option value="secondary_provider">
+              {t("providers.decision.fallbackSecondary")}
+            </option>
+            <option value="fail_fast">{t("providers.decision.fallbackFailFast")}</option>
           </select>
         </div>
         {options.fallback_strategy === "default_outcome" && (
           <div className="provider-form-row">
-            <label htmlFor={id("default-outcome")}>기본 결과</label>
+            <label htmlFor={id("default-outcome")}>
+              {t("providers.decision.defaultOutcomeLabel")}
+            </label>
             <select
               id={id("default-outcome")}
               value={options.default_outcome}
@@ -196,7 +210,9 @@ export function DecisionOptionsFields({
       </div>
       {options.fallback_strategy === "secondary_provider" && (
         <div className="provider-form-row">
-          <label htmlFor={id("secondary-provider")}>보조 Provider Key</label>
+          <label htmlFor={id("secondary-provider")}>
+            {t("providers.decision.secondaryProviderLabel")}
+          </label>
           <input
             id={id("secondary-provider")}
             value={options.secondary_provider_key ?? ""}
@@ -204,7 +220,7 @@ export function DecisionOptionsFields({
             onChange={(event) =>
               update({ secondary_provider_key: event.target.value || null })
             }
-            placeholder="보조 Decision Provider의 Provider Key"
+            placeholder={t("providers.decision.secondaryProviderPlaceholder")}
             pattern="^[a-zA-Z0-9._-]+$"
             required
             maxLength={64}
@@ -212,7 +228,9 @@ export function DecisionOptionsFields({
         </div>
       )}
       <div className="provider-form-row">
-        <label htmlFor={id("shadow-provider")}>Shadow Provider Key</label>
+        <label htmlFor={id("shadow-provider")}>
+          {t("providers.decision.shadowProviderLabel")}
+        </label>
         <input
           id={id("shadow-provider")}
           value={options.shadow_provider_key ?? ""}
@@ -220,13 +238,13 @@ export function DecisionOptionsFields({
           onChange={(event) =>
             update({ shadow_provider_key: event.target.value || null })
           }
-          placeholder="선택: Shadow 모드 복제 호출 대상"
+          placeholder={t("providers.decision.shadowProviderPlaceholder")}
           pattern="^[a-zA-Z0-9._-]+$"
           maxLength={64}
         />
       </div>
       <div className="provider-form-row">
-        <label htmlFor={id("pii-features")}>PII features (쉼표 구분)</label>
+        <label htmlFor={id("pii-features")}>{t("providers.decision.piiLabel")}</label>
         <input
           id={id("pii-features")}
           value={piiText}
@@ -238,7 +256,7 @@ export function DecisionOptionsFields({
         />
       </div>
       <div className="provider-form-row">
-        <label htmlFor={id("model-routes")}>라우팅 모델 ID (쉼표 구분)</label>
+        <label htmlFor={id("model-routes")}>{t("providers.decision.routesLabel")}</label>
         <input
           id={id("model-routes")}
           value={routesText}

@@ -412,6 +412,47 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "speech.binding_voice_unavailable": (
             "선택한 음성을 이 Provider에서 사용할 수 없습니다."
         ),
+        "providers.not_found": "등록된 Provider를 찾을 수 없습니다.",
+        "providers.duplicate_key_scope": (
+            "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다."
+        ),
+        "providers.duplicate_key": "이미 등록된 Provider 식별자입니다.",
+        "providers.provider_disabled": (
+            "비활성화된 Provider는 테스트할 수 없습니다. "
+            "Provider를 활성화한 뒤 다시 테스트해 주세요."
+        ),
+        "providers.storage_unavailable": "Provider 저장소에 연결할 수 없습니다.",
+        "providers.endpoint_unresolved": (
+            "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요."
+        ),
+        "providers.endpoint_blocked": (
+            "보안 정책상 허용되지 않는 엔드포인트 주소입니다."
+        ),
+        "providers.slot_release_rejected": (
+            "슬롯이 활성 프로세스에 의해 점유 중이거나 "
+            "요청 ID·epoch가 일치하지 않습니다."
+        ),
+        "providers.install_apply_failed": (
+            "설치용 Provider 설정을 적용할 수 없습니다."
+        ),
+        "providers.decision_options_only_for_decision": (
+            "decision_options는 Decision Provider에만 설정할 수 있습니다."
+        ),
+        "providers.systemone_evaluate_only": (
+            "SystemOne Decision Provider는 evaluate 모드만 지원합니다."
+        ),
+        "providers.mtls_file_missing": (
+            "mTLS {label} 파일을 찾을 수 없습니다: {path}"
+        ),
+        "providers.decision_capability_only": (
+            "Decision Provider는 decision 기능만 사용할 수 있습니다."
+        ),
+        "providers.decision_capability_requires_decision_adapter": (
+            "decision 기능은 Decision Provider 타입에서만 사용할 수 있습니다."
+        ),
+        "providers.unsupported_capability": (
+            "{adapter_type} Provider는 {capabilities} 기능을 지원하지 않습니다."
+        ),
     },
     "ja": {
         "invalid_locale": "サポートされていない言語です。",
@@ -852,6 +893,52 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "speech.binding_voice_unavailable": (
             "選択した音声をこの Provider で使用できません。"
         ),
+        "providers.not_found": "登録された Provider が見つかりません。",
+        "providers.duplicate_key_scope": (
+            "同じ API キーとエンドポイントの組み合わせは重複して登録できません。"
+        ),
+        "providers.duplicate_key": (
+            "すでに登録された Provider 識別子です。"
+        ),
+        "providers.provider_disabled": (
+            "無効化された Provider はテストできません。"
+            "Provider を有効にしてから再度テストしてください。"
+        ),
+        "providers.storage_unavailable": (
+            "Provider の保存先に接続できません。"
+        ),
+        "providers.endpoint_unresolved": (
+            "Provider のホストが見つかりません。"
+            "エンドポイントのアドレスを確認してください。"
+        ),
+        "providers.endpoint_blocked": (
+            "セキュリティポリシー上許可されていないエンドポイントのアドレスです。"
+        ),
+        "providers.slot_release_rejected": (
+            "スロットがアクティブなプロセスに占有されているか、"
+            "リクエスト ID・epoch が一致しません。"
+        ),
+        "providers.install_apply_failed": (
+            "インストール用 Provider 設定を適用できません。"
+        ),
+        "providers.decision_options_only_for_decision": (
+            "decision_options は Decision Provider にのみ設定できます。"
+        ),
+        "providers.systemone_evaluate_only": (
+            "SystemOne Decision Provider は evaluate モードのみサポートします。"
+        ),
+        "providers.mtls_file_missing": (
+            "mTLS {label} ファイルが見つかりません: {path}"
+        ),
+        "providers.decision_capability_only": (
+            "Decision Provider は decision 機能のみ使用できます。"
+        ),
+        "providers.decision_capability_requires_decision_adapter": (
+            "decision 機能は Decision Provider タイプでのみ使用できます。"
+        ),
+        "providers.unsupported_capability": (
+            "{adapter_type} Provider は {capabilities} 機能をサポートしていません。"
+        ),
     },
     "zh-CN": {
         "invalid_locale": "不支持的语言。",
@@ -1152,6 +1239,45 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         "speech.binding_voice_unavailable": (
             "所选语音在此 Provider 中不可用。"
         ),
+        "providers.not_found": "找不到已注册的 Provider。",
+        "providers.duplicate_key_scope": (
+            "相同的 API 密钥与端点组合不能重复注册。"
+        ),
+        "providers.duplicate_key": "该 Provider 标识符已注册。",
+        "providers.provider_disabled": (
+            "无法测试已停用的 Provider。请启用 Provider 后重新测试。"
+        ),
+        "providers.storage_unavailable": "无法连接到 Provider 存储。",
+        "providers.endpoint_unresolved": (
+            "找不到 Provider 主机。请确认端点地址。"
+        ),
+        "providers.endpoint_blocked": (
+            "该端点地址不被安全策略允许。"
+        ),
+        "providers.slot_release_rejected": (
+            "槽位正被活动进程占用，或请求 ID·epoch 不匹配。"
+        ),
+        "providers.install_apply_failed": (
+            "无法应用安装用 Provider 配置。"
+        ),
+        "providers.decision_options_only_for_decision": (
+            "decision_options 只能为 Decision Provider 设置。"
+        ),
+        "providers.systemone_evaluate_only": (
+            "SystemOne Decision Provider 仅支持 evaluate 模式。"
+        ),
+        "providers.mtls_file_missing": (
+            "找不到 mTLS {label} 文件：{path}"
+        ),
+        "providers.decision_capability_only": (
+            "Decision Provider 只能使用 decision 功能。"
+        ),
+        "providers.decision_capability_requires_decision_adapter": (
+            "decision 功能只能在 Decision Provider 类型中使用。"
+        ),
+        "providers.unsupported_capability": (
+            "{adapter_type} Provider 不支持 {capabilities} 功能。"
+        ),
     },
     "zh-TW": {
         "invalid_locale": "不支援的語言。",
@@ -1451,6 +1577,45 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         ),
         "speech.binding_voice_unavailable": (
             "所選語音在此 Provider 中無法使用。"
+        ),
+        "providers.not_found": "找不到已註冊的 Provider。",
+        "providers.duplicate_key_scope": (
+            "相同的 API 金鑰與端點組合不能重複註冊。"
+        ),
+        "providers.duplicate_key": "該 Provider 識別碼已註冊。",
+        "providers.provider_disabled": (
+            "無法測試已停用的 Provider。請啟用 Provider 後重新測試。"
+        ),
+        "providers.storage_unavailable": "無法連線到 Provider 儲存庫。",
+        "providers.endpoint_unresolved": (
+            "找不到 Provider 主機。請確認端點位址。"
+        ),
+        "providers.endpoint_blocked": (
+            "該端點位址不被安全政策允許。"
+        ),
+        "providers.slot_release_rejected": (
+            "槽位正被作用中程序占用，或請求 ID·epoch 不相符。"
+        ),
+        "providers.install_apply_failed": (
+            "無法套用安裝用 Provider 設定。"
+        ),
+        "providers.decision_options_only_for_decision": (
+            "decision_options 只能為 Decision Provider 設定。"
+        ),
+        "providers.systemone_evaluate_only": (
+            "SystemOne Decision Provider 僅支援 evaluate 模式。"
+        ),
+        "providers.mtls_file_missing": (
+            "找不到 mTLS {label} 檔案：{path}"
+        ),
+        "providers.decision_capability_only": (
+            "Decision Provider 只能使用 decision 功能。"
+        ),
+        "providers.decision_capability_requires_decision_adapter": (
+            "decision 功能只能在 Decision Provider 類型中使用。"
+        ),
+        "providers.unsupported_capability": (
+            "{adapter_type} Provider 不支援 {capabilities} 功能。"
         ),
     },
     "en": {
@@ -1904,6 +2069,52 @@ SERVER_MESSAGES: dict[str, dict[str, str]] = {
         ),
         "speech.binding_voice_unavailable": (
             "The selected voice is not available from this Provider."
+        ),
+        "providers.not_found": "The registered Provider was not found.",
+        "providers.duplicate_key_scope": (
+            "The same API key and endpoint combination cannot be registered "
+            "more than once."
+        ),
+        "providers.duplicate_key": (
+            "This Provider identifier is already registered."
+        ),
+        "providers.provider_disabled": (
+            "A disabled Provider cannot be tested. "
+            "Enable the Provider and test again."
+        ),
+        "providers.storage_unavailable": "Cannot connect to the Provider store.",
+        "providers.endpoint_unresolved": (
+            "The Provider host could not be found. Check the endpoint address."
+        ),
+        "providers.endpoint_blocked": (
+            "This endpoint address is not allowed by the security policy."
+        ),
+        "providers.slot_release_rejected": (
+            "The slot is held by an active process, or the request ID and "
+            "epoch do not match."
+        ),
+        "providers.install_apply_failed": (
+            "Cannot apply the install Provider configuration."
+        ),
+        "providers.decision_options_only_for_decision": (
+            "decision_options can only be set on a Decision Provider."
+        ),
+        "providers.systemone_evaluate_only": (
+            "The SystemOne Decision Provider supports only the evaluate mode."
+        ),
+        "providers.mtls_file_missing": (
+            "The mTLS {label} file was not found: {path}"
+        ),
+        "providers.decision_capability_only": (
+            "A Decision Provider can use only the decision capability."
+        ),
+        "providers.decision_capability_requires_decision_adapter": (
+            "The decision capability can only be used with a Decision "
+            "Provider adapter type."
+        ),
+        "providers.unsupported_capability": (
+            "The {adapter_type} Provider does not support the "
+            "{capabilities} capability."
         ),
     },
 }

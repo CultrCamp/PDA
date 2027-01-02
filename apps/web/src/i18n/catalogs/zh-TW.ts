@@ -5,6 +5,8 @@ import { notificationsCatalogs } from "./domains/notifications.ts";
 import { memoryKnowledgeCatalogs } from "./domains/memoryKnowledge.ts";
 import { characterCatalogs } from "./domains/character.ts";
 import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
+import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
+import { appearanceCatalogs } from "./domains/appearance.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const zhTW: Record<MessageKey, string> = {
@@ -149,4 +151,6 @@ export const zhTW: Record<MessageKey, string> = {
   ...memoryKnowledgeCatalogs["zh-TW"],
   ...characterCatalogs["zh-TW"],
   ...voiceAvatarCatalogs["zh-TW"],
+  ...providerSecurityCatalogs["zh-TW"],
+  ...appearanceCatalogs["zh-TW"],
 };

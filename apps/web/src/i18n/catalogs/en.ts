@@ -5,6 +5,8 @@ import { notificationsCatalogs } from "./domains/notifications.ts";
 import { memoryKnowledgeCatalogs } from "./domains/memoryKnowledge.ts";
 import { characterCatalogs } from "./domains/character.ts";
 import { voiceAvatarCatalogs } from "./domains/voiceAvatar.ts";
+import { providerSecurityCatalogs } from "./domains/providerSecurity.ts";
+import { appearanceCatalogs } from "./domains/appearance.ts";
 import type { MessageKey } from "./ko.ts";
 
 export const en: Record<MessageKey, string> = {
@@ -149,4 +151,6 @@ export const en: Record<MessageKey, string> = {
   ...memoryKnowledgeCatalogs.en,
   ...characterCatalogs.en,
   ...voiceAvatarCatalogs.en,
+  ...providerSecurityCatalogs.en,
+  ...appearanceCatalogs.en,
 };
