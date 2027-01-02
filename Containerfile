@@ -67,6 +67,12 @@ COPY --from=web /build/apps/web/dist /app/apps/web/dist
 RUN mkdir -p /app/deploy \
     && chown 10001:10001 /app/deploy
 
+# Short commit hash of the source checkout at image build time, used by the
+# debug build banner. Keep it after the COPY layers so a new commit does not
+# invalidate the cached application layers.
+ARG git_hash=""
+ENV git_hash=${git_hash}
+
 USER 10001:10001
 VOLUME ["/app/deploy"]
 # The server listens on the port in PORT (default 9444). The image passes
