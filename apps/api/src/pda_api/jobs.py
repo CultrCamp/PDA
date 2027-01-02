@@ -9,6 +9,8 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
+from pda_api.server_locale import current_locale
+from pda_persistence.i18n import translate_server_message
 from pda_scheduler import (
     Job,
     JobBudget,
@@ -368,7 +370,10 @@ class OpsJobAPI:
 def _install_job_error_handlers(app: FastAPI) -> None:
     async def missing(request: Request, _exc: Exception) -> Response:
         return request.app.state.error_response(
-            request, 404, "not_found", "요청한 항목을 찾을 수 없습니다."
+            request,
+            404,
+            "not_found",
+            translate_server_message("jobs.not_found", current_locale(request.app)),
         )
 
     async def conflict(request: Request, _exc: Exception) -> Response:
@@ -376,7 +381,7 @@ def _install_job_error_handlers(app: FastAPI) -> None:
             request,
             409,
             "job_conflict",
-            "작업 상태가 변경되어 처리할 수 없습니다.",
+            translate_server_message("jobs.conflict", current_locale(request.app)),
         )
 
     async def unavailable(request: Request, _exc: Exception) -> Response:
@@ -384,7 +389,7 @@ def _install_job_error_handlers(app: FastAPI) -> None:
             request,
             409,
             "job_unavailable",
-            "현재 상태에서는 작업을 처리할 수 없습니다.",
+            translate_server_message("jobs.unavailable", current_locale(request.app)),
         )
 
     async def storage_error(request: Request, _exc: Exception) -> Response:
@@ -392,7 +397,9 @@ def _install_job_error_handlers(app: FastAPI) -> None:
             request,
             503,
             "storage_unavailable",
-            "작업 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "jobs.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     app.add_exception_handler(JobMissing, missing)

@@ -1,9 +1,15 @@
 import { authenticatedFetch } from "../authApi.ts";
+import { subscribeLocale, t } from "../i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "../sessionExpiry.ts";
 
 export const VISION_FRAME_TIMEOUT_MS = 12_000;
-export const VISION_UNAVAILABLE_MESSAGE = "Vision 미설정 · 텍스트만 전송";
-export const VISION_FAILURE_MESSAGE = "프레임 분석 실패 · 텍스트만 전송";
+export let VISION_UNAVAILABLE_MESSAGE = t("capture.vision.unavailable");
+export let VISION_FAILURE_MESSAGE = t("capture.vision.failure");
+
+subscribeLocale(() => {
+  VISION_UNAVAILABLE_MESSAGE = t("capture.vision.unavailable");
+  VISION_FAILURE_MESSAGE = t("capture.vision.failure");
+});
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -45,8 +51,8 @@ export class VisionRequestError extends Error {
 }
 
 export function visionFailureMessage(code: string | null | undefined): string {
-  if (code === "vision_unavailable") return VISION_UNAVAILABLE_MESSAGE;
-  return VISION_FAILURE_MESSAGE;
+  if (code === "vision_unavailable") return t("capture.vision.unavailable");
+  return t("capture.vision.failure");
 }
 
 // Matches the CSRF cookie contract used by chat.ts/authApi.ts without pulling
@@ -149,7 +155,11 @@ export async function analyzeFrame(
   try {
     return (await response.json()) as FrameAnalysisResult;
   } catch {
-    throw new VisionRequestError(response.status, VISION_FAILURE_MESSAGE, "invalid_response");
+    throw new VisionRequestError(
+      response.status,
+      t("capture.vision.failure"),
+      "invalid_response",
+    );
   }
 }
 

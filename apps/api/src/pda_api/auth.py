@@ -31,6 +31,7 @@ from fido2.webauthn import (
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from starlette.exceptions import HTTPException
 
+from pda_api.server_locale import current_locale
 from pda_logging.context import get_trace, trace_scope
 from pda_logging.logging_audit import AuditRecord
 from pda_persistence.auth import AuthUnavailable
@@ -70,6 +71,7 @@ from pda_persistence.auth_store import (
     NormalizedAuthStoreProtocol,
     NormalizedAuthTx,
 )
+from pda_persistence.i18n import translate_server_message
 from pda_security.audit_bridge import (
     AUTH_POLICY_VERSION,
     AuditBridgeResult,
@@ -1945,23 +1947,24 @@ def install_auth(
         )
 
     @app.exception_handler(AuthUnavailable)
-    async def unavailable(_request: Request, _exc: AuthUnavailable):
+    async def unavailable(request: Request, _exc: AuthUnavailable):
+        locale = current_locale(request.app)
         return JSONResponse(
             {
                 "code": "auth_unavailable",
-                "message": "인증 저장소를 사용할 수 없습니다.",
+                "message": translate_server_message("auth_storage_unavailable", locale),
             },
             status_code=503,
         )
 
     @app.exception_handler(AuthFailure)
     async def auth_failure(request: Request, exc: AuthFailure):
+        locale = current_locale(request.app)
+        key = exc.code if exc.code in AUTH_ERROR_MESSAGES else "auth_generic_error"
         response = JSONResponse(
             {
                 "code": exc.code,
-                "message": AUTH_ERROR_MESSAGES.get(
-                    exc.code, "요청을 처리할 수 없습니다."
-                ),
+                "message": translate_server_message(key, locale),
                 "trace_id": str(request_trace_id(request)),
             },
             status_code=exc.status_code,
@@ -1997,7 +2000,9 @@ def install_auth(
                 "authenticated": authenticated,
                 "recovery_pending": recovery_pending,
                 "existing_passkeys_revoked": recovery_pending,
-                "warning": "앱 인증이 꺼져 있습니다. 외부 보호 계층이 필요합니다."
+                "warning": translate_server_message(
+                    "auth_disabled_warning", current_locale(request.app)
+                )
                 if settings.mode == "disabled"
                 else None,
             }

@@ -17,10 +17,12 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from pda_api.server_locale import current_locale
 from pda_api.vision_providers import resolve_vision_target
 from pda_attachments import DEFAULT_LIMITS, AttachmentError
 from pda_attachments.image import image_dimensions, sniff_image
 from pda_attachments.text import clean_text
+from pda_persistence.i18n import translate_server_message
 from pda_providers.vision import (
     DEFAULT_VISION_PROMPT,
     VisionAuthenticationError,
@@ -634,6 +636,28 @@ def _frame_store(app: FastAPI) -> FrameAnalysisStore:
 def install_frames(
     app: FastAPI, authorize: Callable[[Request], Awaitable[UUID]]
 ) -> None:
+    @app.exception_handler(FrameAnalysisError)
+    async def frame_analysis_error(
+        request: Request, exc: FrameAnalysisError
+    ) -> Response:
+        key = f"frames.{exc.code}"
+        message = translate_server_message(key, current_locale(request.app))
+        if message == key:
+            message = exc.message
+        error_response = getattr(request.app.state, "error_response", None)
+        if callable(error_response):
+            response = error_response(request, exc.status, exc.code, message)
+            if isinstance(response, Response):
+                return response
+        return JSONResponse(
+            {
+                "code": exc.code,
+                "message": message,
+                "trace_id": str(getattr(request.state, "trace_id", "")),
+            },
+            status_code=exc.status,
+        )
+
     @app.get("/api/v1/vision/capabilities")
     async def vision_capabilities(
         request: Request,

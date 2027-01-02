@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
 from pda_agent_runtime.main_agent import render_worker_turn_metrics
+from pda_api.attachments import install_attachments, localized_attachment_message
 from pda_api.auth import (
     CONNECTION_DB_RECHECK_SECONDS,
     CONNECTION_REPROOF_HTM,
@@ -49,6 +50,7 @@ from pda_api.realtime import (
     sse_event_id,
 )
 from pda_api.runtime_info import install_runtime_info
+from pda_api.server_locale import current_locale, install_server_locale
 from pda_api.speech_output import SpeechOutputService, SpeechSubscription
 from pda_api.voice import VoiceSessionRegistry
 from pda_attachments import (
@@ -97,12 +99,11 @@ from pda_persistence.context_capture import (
 from pda_persistence.emotion import EmotionUnavailable
 from pda_persistence.env_config import DEFAULT_TIMEZONE
 from pda_persistence.ephemeral import EphemeralStatus
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderUnavailable
 from pda_persistence.realtime import OwnerEvent, merge_realtime_events
 from pda_persistence.retention import (
-    BACKUP_DELAY_NOTE,
     CONTROLLABLE_DELETION_SCOPE,
-    EXTERNAL_RETENTION_NOTE,
     InMemoryRetentionStore,
     RetentionConflict,
     RetentionPolicy,
@@ -562,40 +563,56 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, _exc: RequestValidationError) -> Response:
-        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+        return error(
+            request,
+            422,
+            "invalid_request",
+            translate_server_message("api.invalid_request", current_locale(request.app)),
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> Response:
-        code, message = {
-            401: ("auth_required", "인증된 소유자 세션이 필요합니다."),
-            403: ("origin_denied", "이 페이지에서 요청을 보낼 수 없습니다."),
-            404: ("not_found", "요청한 항목을 찾을 수 없습니다."),
-            422: ("invalid_request", "입력값을 확인해 주세요."),
-        }.get(exc.status_code, ("request_error", "요청을 처리할 수 없습니다."))
-        response = error(request, exc.status_code, code, message)
+        locale = current_locale(request.app)
+        code, key = {
+            401: ("auth_required", "api.auth_required"),
+            403: ("origin_denied", "api.origin_denied"),
+            404: ("not_found", "api.not_found"),
+            422: ("invalid_request", "api.invalid_request"),
+        }.get(exc.status_code, ("request_error", "api.request_error"))
+        response = error(
+            request,
+            exc.status_code,
+            code,
+            translate_server_message(key, locale),
+        )
         if exc.headers:
             response.headers.update(exc.headers)
         return response
 
     @app.exception_handler(ChatMissing)
     async def missing(request: Request, _exc: ChatMissing) -> Response:
-        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+        return error(
+            request,
+            404,
+            "not_found",
+            translate_server_message("api.not_found", current_locale(request.app)),
+        )
 
     @app.exception_handler(ChatConflict)
     async def conflict(request: Request, exc: ChatConflict) -> Response:
+        locale = current_locale(request.app)
         code = str(exc) or "idempotency_conflict"
-        message = ATTACHMENT_ERROR_MESSAGES.get(code) or (
-            "이미 사용된 요청 ID입니다."
-            if code == "idempotency_conflict"
-            else "대화 상태가 변경되어 처리할 수 없습니다."
-        )
+        if code in ATTACHMENT_ERROR_MESSAGES:
+            message = localized_attachment_message(request.app, code)
+        elif code == "idempotency_conflict":
+            message = translate_server_message("chat.idempotency_conflict", locale)
+        else:
+            message = translate_server_message("chat.conflict_state", locale)
         return error(request, 409, code, message)
 
     @app.exception_handler(AttachmentError)
     async def attachment_error(request: Request, exc: AttachmentError) -> Response:
-        message = ATTACHMENT_ERROR_MESSAGES.get(
-            exc.code, "첨부 파일을 처리할 수 없습니다."
-        )
+        message = localized_attachment_message(request.app, exc.code)
         return error(request, exc.status, exc.code, message)
 
     @app.exception_handler(FrameAnalysisError)
@@ -610,7 +627,7 @@ def create_app(
             request,
             410,
             "attachment_unavailable",
-            ATTACHMENT_ERROR_MESSAGES["attachment_unavailable"],
+            localized_attachment_message(request.app, "attachment_unavailable"),
         )
 
     @app.exception_handler(AttachmentStorageUnavailable)
@@ -626,7 +643,9 @@ def create_app(
             request,
             503,
             "storage_unavailable",
-            "파일 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "file_storage.unreachable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(RetentionConflict)
@@ -635,7 +654,9 @@ def create_app(
             request,
             409,
             "retention_version_conflict",
-            "보존 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "retention.version_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(RetentionUnavailable)
@@ -655,13 +676,18 @@ def create_app(
             request,
             503,
             "storage_unavailable",
-            "보존 설정 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "retention.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ChatCapacity)
     async def capacity(request: Request, _exc: ChatCapacity) -> Response:
         return error(
-            request, 429, "queue_full", "대기 중인 메시지를 처리하고 있습니다."
+            request,
+            429,
+            "queue_full",
+            translate_server_message("api.queue_full", current_locale(request.app)),
         )
 
     @app.exception_handler(ChatUnavailable)
@@ -676,7 +702,12 @@ def create_app(
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
-            request, 503, "storage_unavailable", "대화 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "api.chat_storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(EmotionUnavailable)
@@ -693,14 +724,24 @@ def create_app(
             sanitize_traceback_text("".join(traceback.format_exception(exc))),
         )
         return error(
-            request, 503, "storage_unavailable", "감정 저장소에 연결할 수 없습니다."
+            request,
+            503,
+            "storage_unavailable",
+            translate_server_message(
+                "emotion.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ContextCaptureMissing)
     async def context_capture_missing(
         request: Request, _exc: ContextCaptureMissing
     ) -> Response:
-        return error(request, 404, "not_found", "요청한 항목을 찾을 수 없습니다.")
+        return error(
+            request,
+            404,
+            "not_found",
+            translate_server_message("api.not_found", current_locale(request.app)),
+        )
 
     @app.exception_handler(ContextCaptureConflict)
     async def context_capture_conflict(
@@ -710,14 +751,21 @@ def create_app(
             request,
             409,
             "context_capture_version_conflict",
-            "다른 곳에서 캡처 설정이 변경되었습니다. 다시 확인한 뒤 저장해 주세요.",
+            translate_server_message(
+                "api.context_capture_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ContextCaptureInvalid)
     async def context_capture_invalid(
         request: Request, _exc: ContextCaptureInvalid
     ) -> Response:
-        return error(request, 422, "invalid_request", "입력값을 확인해 주세요.")
+        return error(
+            request,
+            422,
+            "invalid_request",
+            translate_server_message("api.invalid_request", current_locale(request.app)),
+        )
 
     @app.exception_handler(ContextCaptureUnavailable)
     async def context_capture_unavailable(
@@ -732,7 +780,10 @@ def create_app(
             request,
             503,
             "storage_unavailable",
-            "진단 저장소를 사용할 수 없습니다.",
+            translate_server_message(
+                "api.context_capture_storage_unavailable",
+                current_locale(request.app),
+            ),
             reason=exc.reason,
         )
 
@@ -774,7 +825,7 @@ def create_app(
         repository = getattr(request.app.state, "chat", None)
         return RetentionService(store, repository)
 
-    def retention_view(policy: RetentionPolicy) -> RetentionView:
+    def retention_view(policy: RetentionPolicy, locale: str) -> RetentionView:
         return RetentionView(
             owner_id=policy.owner_id,
             retention_days=policy.retention_days,
@@ -782,8 +833,12 @@ def create_app(
             version=policy.version,
             updated_at=policy.updated_at,
             controllable_deletion_scope=list(CONTROLLABLE_DELETION_SCOPE),
-            external_retention_note=EXTERNAL_RETENTION_NOTE,
-            backup_delay_note=BACKUP_DELAY_NOTE,
+            external_retention_note=translate_server_message(
+                "retention.external_provider_note", locale
+            ),
+            backup_delay_note=translate_server_message(
+                "retention.backup_delay_note", locale
+            ),
         )
 
     def config_audit_bridge(app_instance: FastAPI) -> ConfigAuditBridge:
@@ -824,7 +879,6 @@ def create_app(
                 denied=False,
             )
 
-    from pda_api.attachments import install_attachments
     from pda_api.availability import install_availability
     from pda_api.backup import install_backup
     from pda_api.character_speech import install_character_speech
@@ -857,6 +911,7 @@ def create_app(
     install_jobs(app, owner)
     install_diagnostics(app, owner)
     install_server_timezone(app, owner)
+    install_server_locale(app, owner)
     install_runtime_info(app, owner)
     install_operations(app, owner)
     install_availability(app, owner)
@@ -1048,7 +1103,10 @@ def create_app(
 
     @app.get("/api/v1/settings/retention")
     async def retention_setting(request: Request, owner_id: Owner) -> RetentionView:
-        return retention_view(await retention_service(request).get_policy(owner_id))
+        return retention_view(
+            await retention_service(request).get_policy(owner_id),
+            current_locale(request.app),
+        )
 
     @app.put("/api/v1/settings/retention")
     async def set_retention_setting(
@@ -1061,7 +1119,7 @@ def create_app(
             expected_version=body.expected_version,
             now=datetime.now(UTC),
         )
-        return retention_view(policy)
+        return retention_view(policy, current_locale(request.app))
 
     @app.get("/api/v1/ephemeral")
     async def ephemeral_status(request: Request, owner_id: Owner) -> EphemeralStatus:

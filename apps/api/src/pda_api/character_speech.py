@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pda_api.server_locale import current_locale
 from pda_api.speech_pipeline import (
     ALLOWED_PRESETS,
     SpeechErrorReport,
@@ -31,6 +32,7 @@ from pda_emotion.canonical import CanonicalEmotion, canonical_emotion
 from pda_persistence.character_speech import SpeechProfileConflict
 from pda_persistence.chat import ChatUnavailable
 from pda_persistence.emotion import EmotionUnavailable
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import ProviderNotFound, ProviderUnavailable
 from pda_providers.speech import (
     SpeechCapabilities,
@@ -77,10 +79,10 @@ class SpeechProfileVersionConflict(Exception):
 class SpeechProfileValidationError(Exception):
     """A speech profile update references an unusable binding."""
 
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
+    def __init__(self, code: str, message_key: str) -> None:
+        super().__init__(message_key)
         self.code = code
-        self.message = message
+        self.message_key = message_key
 
 
 class SpeechPreviewRequest(BaseModel):
@@ -378,24 +380,24 @@ async def _validate_fallback_bindings(
         except ProviderNotFound:
             raise SpeechProfileValidationError(
                 "speech_binding_provider_unavailable",
-                "설정한 대체 음성 Provider를 찾을 수 없습니다.",
+                "speech.binding_provider_unavailable",
             ) from None
         except ProviderUnavailable:
             raise ChatUnavailable from None
         if not provider.enabled:
             raise SpeechProfileValidationError(
                 "speech_binding_provider_disabled",
-                "비활성화된 Provider는 대체 음성으로 사용할 수 없습니다.",
+                "speech.binding_provider_disabled",
             )
         if "tts" not in provider.capabilities:
             raise SpeechProfileValidationError(
                 "speech_binding_tts_unsupported",
-                "이 Provider는 음성 합성을 지원하지 않습니다.",
+                "speech.binding_tts_unsupported",
             )
         if provider.capability_models.get("tts") != binding.model_id:
             raise SpeechProfileValidationError(
                 "speech_binding_model_mismatch",
-                "Provider에 설정된 음성 모델과 일치하지 않습니다.",
+                "speech.binding_model_mismatch",
             )
         if (
             binding.voice is not None
@@ -404,7 +406,7 @@ async def _validate_fallback_bindings(
         ):
             raise SpeechProfileValidationError(
                 "speech_binding_voice_unavailable",
-                "선택한 음성을 이 Provider에서 사용할 수 없습니다.",
+                "speech.binding_voice_unavailable",
             )
 
 
@@ -434,7 +436,9 @@ def install_character_speech(
             status_code=409,
             content={
                 "code": "preview_in_progress",
-                "message": "미리 듣기가 진행 중입니다.",
+                "message": translate_server_message(
+                    "speech.preview_in_progress", current_locale(request.app)
+                ),
                 "trace_id": str(trace_id(request)),
             },
         )
@@ -447,7 +451,9 @@ def install_character_speech(
             status_code=409,
             content={
                 "code": "speech_profile_version_conflict",
-                "message": "표현 프로파일 버전이 변경되었습니다. 최신 값을 불러온 뒤 다시 시도해 주세요.",
+                "message": translate_server_message(
+                    "speech.profile_version_conflict", current_locale(request.app)
+                ),
                 "trace_id": str(trace_id(request)),
             },
         )
@@ -460,7 +466,9 @@ def install_character_speech(
             status_code=422,
             content={
                 "code": exc.code,
-                "message": exc.message,
+                "message": translate_server_message(
+                    exc.message_key, current_locale(request.app)
+                ),
                 "trace_id": str(trace_id(request)),
             },
         )

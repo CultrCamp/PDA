@@ -7,6 +7,7 @@ import {
 } from "./availability.ts";
 import type { Availability } from "./availability.ts";
 import { navigateTo } from "./navigation.ts";
+import { useI18n } from "./i18n/store.ts";
 import { MobileTopBar } from "./ui/shell";
 
 export interface InfraViewProps {
@@ -24,11 +25,16 @@ export function InfraView({
   backendMode = "unknown",
   availability,
 }: InfraViewProps) {
+  const { t } = useI18n();
   const degraded = backendMode === "degraded";
   const targetDetail = Boolean(targetId);
   const incidentDetail = Boolean(incidentId);
   const detail = targetDetail || incidentDetail;
-  const heading = targetDetail ? "대상 상세" : incidentDetail ? "인시던트 상세" : "서버";
+  const heading = targetDetail
+    ? t("infra.heading.target")
+    : incidentDetail
+      ? t("infra.heading.incident")
+      : t("infra.heading.server");
   const [fetched, setFetched] = useState<Availability | null>(null);
 
   useEffect(() => {
@@ -64,17 +70,17 @@ export function InfraView({
       <MobileTopBar
         title={heading}
         backHref={detail ? "/app/infra" : undefined}
-        backLabel="서버"
+        backLabel={t("infra.back")}
         onNavigate={navigateTo}
       />
       {!online && (
         <div className="state-banner state-banner-stale" role="alert">
-          <span>서버에 연결할 수 없습니다.</span>
+          <span>{t("infra.offline")}</span>
         </div>
       )}
       {degraded && (
         <div className="state-banner state-banner-degraded" role="alert">
-          <span>비상·저하 모드에서는 모니터링 데이터를 불러올 수 없습니다.</span>
+          <span>{t("infra.degraded")}</span>
         </div>
       )}
       {rows.length > 0 && (
@@ -88,10 +94,10 @@ export function InfraView({
       <div className="state-box" role="status">
         <p>
           {targetDetail
-            ? "대상 정보를 아직 사용할 수 없습니다."
+            ? t("infra.empty.target")
             : incidentDetail
-              ? "인시던트 정보를 아직 사용할 수 없습니다."
-              : "모니터링 데이터가 없습니다."}
+              ? t("infra.empty.incident")
+              : t("infra.empty.default")}
         </p>
       </div>
     </section>

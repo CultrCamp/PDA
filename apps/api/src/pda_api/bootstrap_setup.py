@@ -15,11 +15,19 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from pda_api.main import create_app
 from pda_api.setup import (
@@ -43,7 +51,16 @@ from pda_file_storage import (
     build_file_storage_provider,
     default_file_storage_config,
 )
-from pda_persistence.env_config import DEFAULT_ORIGIN, DEFAULT_TIMEZONE
+from pda_persistence.env_config import (
+    DEFAULT_LOCALE,
+    DEFAULT_ORIGIN,
+    DEFAULT_TIMEZONE,
+    validate_locale,
+)
+from pda_persistence.i18n import (
+    resolve_accept_language,
+    translate_server_message,
+)
 from pda_persistence.install_config import (
     INSTALL_SCHEMA_VERSION,
     InstallConfig,
@@ -53,19 +70,33 @@ from pda_persistence.install_config import (
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[4]
-_SETUP_TOKEN_INVALID_MESSAGE = "Setup Token을 확인해 주세요."
-_SETUP_TOKEN_EXPIRED_MESSAGE = (
-    "Setup Token이 만료되었습니다. 서버를 다시 시작해 새 Setup Token을 발급받아 주세요."
-)
-_FILE_STORAGE_CONFIG_MESSAGE = "파일 저장소 설정을 확인해 주세요."
-_FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE = "파일 저장소 경로에 쓸 수 없습니다."
-_FILE_STORAGE_ACCESS_DENIED_MESSAGE = "파일 저장소 경로에 접근할 수 없습니다."
-_FILE_STORAGE_TIMEOUT_MESSAGE = "파일 저장소 확인 시간이 초과되었습니다."
-_FILE_STORAGE_UNREACHABLE_MESSAGE = "파일 저장소에 연결할 수 없습니다."
-_FILE_STORAGE_BUCKET_MISSING_MESSAGE = "파일 저장소 버킷을 찾을 수 없습니다."
-_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE = "파일 저장소에 접근할 수 없습니다."
 _FILE_STORAGE_ADAPTER_TAGS = frozenset({"system_file_io", "s3_compatible"})
 _FILE_STORAGE_ADAPTER = TypeAdapter(FileStorageConfig)
+
+
+def _request_locale(request: Request) -> str:
+    return resolve_accept_language(request.headers.get("accept-language"))
+
+
+def _invalid_locale_error(locale: str) -> SetupError:
+    message = translate_server_message("invalid_locale", locale)
+    return SetupError(
+        422,
+        "invalid_locale",
+        message,
+        [SetupFieldError(field="locale", code="invalid_locale", message=message)],
+    )
+
+
+def _bootstrap_locale(body_locale: object, request_locale: str) -> str:
+    if body_locale is None:
+        return DEFAULT_LOCALE
+    if not isinstance(body_locale, str):
+        raise _invalid_locale_error(request_locale)
+    try:
+        return validate_locale(body_locale)
+    except ValueError:
+        raise _invalid_locale_error(request_locale) from None
 
 
 class BootstrapDefaults(BaseModel):
@@ -85,10 +116,30 @@ def _default_file_storage_input() -> dict[str, object]:
 class BootstrapInput(ServerConnectionInput):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    locale: Any = None
     file_storage: object = Field(default_factory=_default_file_storage_input)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_server_alias(cls, value: object) -> object:
+        if not isinstance(value, dict) or "server" not in value:
+            return value
+        nested = value.get("server")
+        if not isinstance(nested, dict):
+            return value
+        data = dict(value)
+        data.pop("server")
+        merged = dict(nested)
+        if "locale" in data:
+            merged["locale"] = data.pop("locale")
+        merged.update(data)
+        return merged
 
-def _file_storage_field_errors(exc: ValidationError) -> list[SetupFieldError]:
+
+def _file_storage_field_errors(
+    exc: ValidationError, locale: str
+) -> list[SetupFieldError]:
+    message = translate_server_message("file_storage.invalid_config", locale)
     errors: list[SetupFieldError] = []
     seen: set[str] = set()
     for item in exc.errors():
@@ -107,76 +158,84 @@ def _file_storage_field_errors(exc: ValidationError) -> list[SetupFieldError]:
             SetupFieldError(
                 field=field,
                 code="invalid_file_storage_config",
-                message=_FILE_STORAGE_CONFIG_MESSAGE,
+                message=message,
             )
         )
     return errors
 
 
-def _file_storage_probe_error(code: str, adapter_type: str) -> SetupFieldError:
+def _file_storage_probe_error(
+    code: str, adapter_type: str, locale: str
+) -> SetupFieldError:
     if adapter_type == "s3_compatible":
         if code == "not_found":
             return SetupFieldError(
                 field="file_storage.bucket",
                 code="file_storage_bucket_missing",
-                message=_FILE_STORAGE_BUCKET_MISSING_MESSAGE,
+                message=translate_server_message(
+                    "file_storage.bucket_missing", locale
+                ),
             )
         if code == "access_denied":
             return SetupFieldError(
                 field="file_storage",
                 code="file_storage_access_denied",
-                message=_FILE_STORAGE_S3_ACCESS_DENIED_MESSAGE,
+                message=translate_server_message(
+                    "file_storage.s3_access_denied", locale
+                ),
             )
         if code == "timeout":
             return SetupFieldError(
                 field="file_storage",
                 code="file_storage_timeout",
-                message=_FILE_STORAGE_TIMEOUT_MESSAGE,
+                message=translate_server_message("file_storage.timeout", locale),
             )
         return SetupFieldError(
             field="file_storage",
             code="file_storage_unreachable",
-            message=_FILE_STORAGE_UNREACHABLE_MESSAGE,
+            message=translate_server_message("file_storage.unreachable", locale),
         )
     if code == "root_unwritable":
         return SetupFieldError(
             field="file_storage.root_dir",
             code="file_storage_root_unwritable",
-            message=_FILE_STORAGE_ROOT_UNWRITABLE_MESSAGE,
+            message=translate_server_message(
+                "file_storage.root_unwritable", locale
+            ),
         )
     if code == "access_denied":
         return SetupFieldError(
             field="file_storage.root_dir",
             code="file_storage_access_denied",
-            message=_FILE_STORAGE_ACCESS_DENIED_MESSAGE,
+            message=translate_server_message("file_storage.access_denied", locale),
         )
     if code == "timeout":
         return SetupFieldError(
             field="file_storage",
             code="file_storage_timeout",
-            message=_FILE_STORAGE_TIMEOUT_MESSAGE,
+            message=translate_server_message("file_storage.timeout", locale),
         )
     return SetupFieldError(
         field="file_storage",
         code="file_storage_unreachable",
-        message=_FILE_STORAGE_UNREACHABLE_MESSAGE,
+        message=translate_server_message("file_storage.unreachable", locale),
     )
 
 
 async def validate_file_storage(
-    raw: object,
+    raw: object, locale: str = DEFAULT_LOCALE
 ) -> tuple[FileStorageConfig | None, list[SetupFieldError]]:
     payload = default_file_storage_config().model_dump() if raw is None else raw
     try:
         config = _FILE_STORAGE_ADAPTER.validate_python(payload)
     except ValidationError as exc:
-        return None, _file_storage_field_errors(exc)
+        return None, _file_storage_field_errors(exc, locale)
     provider = build_file_storage_provider(config)
     try:
         await provider.probe()
     except FileStorageError as exc:
         logger.warning("bootstrap_file_storage_probe_failed code=%s", exc.code)
-        return None, [_file_storage_probe_error(exc.code, config.adapter_type)]
+        return None, [_file_storage_probe_error(exc.code, config.adapter_type, locale)]
     finally:
         await provider.aclose()
     return config, []
@@ -238,6 +297,20 @@ def create_bootstrap_setup_app(
 
     app = create_app(origin=DEFAULT_ORIGIN)
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(
+        request: Request, _exc: RequestValidationError
+    ) -> JSONResponse:
+        locale = _request_locale(request)
+        return JSONResponse(
+            {
+                "code": "invalid_request",
+                "message": translate_server_message("invalid_request", locale),
+                "trace_id": str(getattr(request.state, "trace_id", "")),
+            },
+            status_code=422,
+        )
+
     @app.exception_handler(SetupError)
     async def handle_setup_error(request: Request, exc: SetupError) -> JSONResponse:
         payload: dict[str, object] = {
@@ -250,23 +323,20 @@ def create_bootstrap_setup_app(
         return JSONResponse(payload, status_code=exc.status_code)
 
     def require_setup_token(request: Request) -> None:
+        locale = _request_locale(request)
         provided = request.headers.get("x-setup-token", "")
         now = time.monotonic()
+        invalid_message = translate_server_message("setup_token_invalid", locale)
+        expired_message = translate_server_message("setup_token_expired", locale)
         with token_lock:
             if consumed or token_hash is None:
-                raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
-                )
+                raise SetupError(401, "setup_token_invalid", invalid_message)
             if now >= expires_at:
-                raise SetupError(
-                    401, "setup_token_expired", _SETUP_TOKEN_EXPIRED_MESSAGE
-                )
+                raise SetupError(401, "setup_token_expired", expired_message)
             if not verify_setup_token(provided, token_hash):
-                raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
-                )
+                raise SetupError(401, "setup_token_invalid", invalid_message)
 
-    def claim_completion() -> None:
+    def claim_completion(locale: str) -> None:
         nonlocal in_flight
         with token_lock:
             if consumed:
@@ -274,21 +344,24 @@ def create_bootstrap_setup_app(
                     raise SetupError(
                         409,
                         "setup_already_configured",
-                        "서버 설정이 이미 저장되어 있습니다.",
+                        translate_server_message("setup_already_configured", locale),
                     )
                 raise SetupError(
-                    401, "setup_token_invalid", _SETUP_TOKEN_INVALID_MESSAGE
+                    401,
+                    "setup_token_invalid",
+                    translate_server_message("setup_token_invalid", locale),
                 )
             if in_flight:
                 raise SetupError(
                     409,
                     "setup_in_progress",
-                    "서버 설정을 저장하는 중입니다.",
+                    translate_server_message("setup_in_progress", locale),
                 )
             in_flight = True
 
     @app.get("/api/v1/setup/bootstrap/status")
     async def bootstrap_status(request: Request) -> BootstrapStatusResponse:
+        locale = _request_locale(request)
         required = not config_path.exists()
         with token_lock:
             token_expired = (
@@ -308,16 +381,22 @@ def create_bootstrap_setup_app(
                 file_storage=default_file_storage_config(),
             ),
             token_expired=token_expired,
-            token_guidance=_SETUP_TOKEN_EXPIRED_MESSAGE if token_expired else None,
+            token_guidance=(
+                translate_server_message("bootstrap_token_guidance", locale)
+                if token_expired
+                else None
+            ),
         )
 
     @app.post("/api/v1/setup/bootstrap/validate")
     async def validate_bootstrap(
         request: Request, body: BootstrapInput
     ) -> ServerValidationResponse:
+        locale = _request_locale(request)
         require_setup_token(request)
-        _, server_errors = await validate_server_connection(None, body)
-        _, storage_errors = await validate_file_storage(body.file_storage)
+        _bootstrap_locale(body.locale, locale)
+        _, server_errors = await validate_server_connection(None, body, locale)
+        _, storage_errors = await validate_file_storage(body.file_storage, locale)
         errors = [*server_errors, *storage_errors]
         return ServerValidationResponse(valid=not errors, errors=errors)
 
@@ -326,28 +405,33 @@ def create_bootstrap_setup_app(
         request: Request, body: BootstrapInput
     ) -> BootstrapCompleteResponse:
         nonlocal consumed, in_flight, token_hash
+        locale = _request_locale(request)
         if config_path.exists():
             raise SetupError(
                 409,
                 "setup_already_configured",
-                "서버 설정이 이미 저장되어 있습니다.",
+                translate_server_message("setup_already_configured", locale),
             )
         require_setup_token(request)
-        claim_completion()
+        claim_completion(locale)
         try:
-            server, server_errors = await validate_server_connection(None, body)
+            server_locale = _bootstrap_locale(body.locale, locale)
+            server, server_errors = await validate_server_connection(None, body, locale)
             file_storage, storage_errors = await validate_file_storage(
-                body.file_storage
+                body.file_storage, locale
             )
             errors = [*server_errors, *storage_errors]
             if server is None or file_storage is None or errors:
                 if server_errors:
                     code = "invalid_server_config"
-                    message = "서버 연결 정보를 확인해 주세요."
+                    message = translate_server_message("invalid_server_config", locale)
                 else:
                     code = "invalid_file_storage_config"
-                    message = _FILE_STORAGE_CONFIG_MESSAGE
+                    message = translate_server_message(
+                        "file_storage.invalid_config", locale
+                    )
                 raise SetupError(422, code, message, errors)
+            server = server.model_copy(update={"locale": server_locale})
             install = InstallConfig(
                 schema_version=INSTALL_SCHEMA_VERSION,
                 server=server,
@@ -361,14 +445,14 @@ def create_bootstrap_setup_app(
                 raise SetupError(
                     500,
                     "install_config_invalid",
-                    "설치용 설정을 검증하지 못했습니다.",
+                    translate_server_message("install_config_invalid", locale),
                 ) from None
             except OSError:
                 logger.error("bootstrap_config_write_failed")
                 raise SetupError(
                     500,
                     "install_config_write_failed",
-                    "설치용 설정 파일을 저장할 수 없습니다. 기존 파일은 변경하지 않았습니다.",
+                    translate_server_message("install_config_write_failed", locale),
                 ) from None
         except BaseException:
             with token_lock:

@@ -14,6 +14,7 @@ import {
   defaultChatSheetHeight,
 } from "./chatSheet";
 import type { ChatSheetBounds } from "./chatSheet";
+import { useI18n } from "./i18n/store.ts";
 
 export interface ChatSheetHandleProps {
   readonly workspaceRef: RefObject<HTMLElement | null>;
@@ -45,6 +46,7 @@ interface SeparatorState {
  * between twice the composer height and the full workspace height.
  */
 export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHandleProps) {
+  const { t } = useI18n();
   const [separator, setSeparator] = useState<SeparatorState | null>(null);
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<HTMLDivElement>(null);
@@ -199,7 +201,7 @@ export function ChatSheetHandle({ workspaceRef, paneRef, enabled }: ChatSheetHan
       className="chat-sheet-handle"
       role="separator"
       tabIndex={0}
-      aria-label="대화 영역 높이 조절"
+      aria-label={t("chat.sheet.resizeHandle")}
       aria-orientation="horizontal"
       aria-valuemin={separator?.min}
       aria-valuemax={separator?.max}

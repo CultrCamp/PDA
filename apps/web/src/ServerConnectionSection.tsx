@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { useI18n } from "./i18n/store.ts";
 import {
   draftFromServer,
   draftToInput,
@@ -29,6 +30,7 @@ export function useServerConnectionForm(
   server: SetupStatus["server"],
   onDraftChange?: () => void,
 ): ServerConnectionForm {
+  const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<ServerConnectionDraft>(() =>
     emptyConnectionDraft(server.origin, server.timezone),
@@ -76,20 +78,20 @@ export function useServerConnectionForm(
       const result = await validateServerConnection(draftToInput(draft));
       if (result.valid) {
         setValid(true);
-        setMessage("서버 연결 정보를 확인했습니다.");
+        setMessage(t("setup.bootstrap.validated"));
       } else {
         setValid(false);
         const mapped: Record<string, SetupFieldError> = {};
         for (const item of result.errors) mapped[item.field] = item;
         setFieldErrors(mapped);
-        setError("서버 연결 정보를 확인해 주세요.");
+        setError(t("setup.bootstrap.invalid"));
       }
     } catch (failure) {
       setValid(false);
       setError(
         failure instanceof Error
           ? failure.message
-          : "서버 연결 정보를 확인할 수 없습니다.",
+          : t("setup.bootstrap.validateError"),
       );
     } finally {
       setBusy(false);
@@ -128,6 +130,7 @@ export function ServerConnectionSection({
   summaryExtra,
   disabled = false,
 }: SectionProps) {
+  const { t } = useI18n();
   const redis = server.redis;
   return (
     <section aria-label={title}>
@@ -137,9 +140,12 @@ export function ServerConnectionSection({
         PostgreSQL: {server.postgres.username}@{server.postgres.host}:
         {server.postgres.port}/{server.postgres.database}
       </p>
-      <p>Redis: {redis ? `${redis.host}:${redis.port}/${redis.database}` : "미설정"}</p>
+      <p>
+        Redis:{" "}
+        {redis ? `${redis.host}:${redis.port}/${redis.database}` : t("setup.connection.redisUnset")}
+      </p>
       <Button type="button" size="sm" onClick={form.toggle}>
-        {form.editing ? "서버 연결 변경 취소" : "서버 연결 변경"}
+        {form.editing ? t("setup.connection.cancel") : t("setup.connection.change")}
       </Button>
 
       {form.editing && (
@@ -151,7 +157,7 @@ export function ServerConnectionSection({
             showServerBasics={showServerBasics}
           />
           <Button type="submit" variant="primary" size="sm" hug disabled={form.busy || disabled}>
-            서버 연결 확인
+            {t("setup.bootstrap.validate")}
           </Button>
           {form.message && <p role="status">{form.message}</p>}
           {form.error && (

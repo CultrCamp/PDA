@@ -143,8 +143,26 @@ import type {
 import { ChatTopBar, PdaShell, ReadySoonView } from "./ui/shell";
 import { Badge, Button } from "./ui/primitives";
 import { ChevronRightIcon } from "./ui/icons";
+import { useI18n } from "./i18n/store.ts";
 
 type ReplyStateTag = "idle" | "partial" | "final" | "cancelled" | "failed" | "disconnected";
+
+type ShellConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "disconnected"
+  | "authRequired";
+
+const CONNECTION_LABEL_KEYS = {
+  connecting: "pwa.connection.connecting",
+  connected: "pwa.connection.connected",
+  reconnecting: "pwa.connection.reconnecting",
+  offline: "pwa.connection.offline",
+  disconnected: "pwa.connection.disconnected",
+  authRequired: "pwa.connection.authRequired",
+} as const satisfies Record<ShellConnectionState, string>;
 
 function detectBrowserCaptureCapabilities(): CaptureCapabilities {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
@@ -177,6 +195,7 @@ function detectBrowserCaptureCapabilities(): CaptureCapabilities {
 }
 
 export function App() {
+  const { t } = useI18n();
   const pathname = usePathname();
   const route = parseAppRoute(pathname);
   const routeNav = navForRoute(route, pathname);
@@ -186,7 +205,7 @@ export function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [partials, setPartials] = useState<Record<string, string>>({});
   const [partialWidgets, setPartialWidgets] = useState<Record<string, WidgetPart[]>>({});
-  const [connection, setConnection] = useState("연결 중");
+  const [connection, setConnection] = useState<ShellConnectionState>("connecting");
   const [reconnecting, setReconnecting] = useState(false);
   const [activeTransport, setActiveTransport] = useState<RealtimeTransport | null>(null);
   const [transportPreference, setTransportPreference] = useState<TransportPreference>("auto");
@@ -195,7 +214,8 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
   const [voiceCancel, setVoiceCancel] = useState(0);
-  const [voiceStatus, setVoiceStatus] = useState("중지됨");
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState(() => t("chat.voice.stopped"));
   const [speechOutput, setSpeechOutput] = useState(true);
   const [chatMode, setChatMode] = useState<ChatMode>(readChatMode);
   const [inboxSyncRevision, setInboxSyncRevision] = useState(0);
@@ -263,14 +283,14 @@ export function App() {
       setNotice("");
       setLoadError(false);
       setReconnecting(false);
-      setConnection("연결 중");
+      setConnection("connecting");
       setSynced(false);
       setAttempt((previous) => previous + 1);
     },
     onOffline: () => {
       setActiveTransport(null);
       setReconnecting(false);
-      setConnection("오프라인");
+      setConnection("offline");
       setSynced(false);
     },
   });
@@ -331,7 +351,7 @@ export function App() {
       const hadPlayback = performance
         ? performance.suppress("sfw")
         : (textPlayerRef.current?.stop() ?? false);
-      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+      if (hadPlayback) setVoiceStatus(t("chat.voice.playbackStopped"));
     } else if (speechOutputRef.current) {
       textPerformanceRef.current?.resume();
     }
@@ -517,7 +537,7 @@ export function App() {
       setLoadError(true);
       setAuthDenied(true);
       setReconnecting(false);
-      setConnection("인증 필요");
+      setConnection("authRequired");
       conversationEpochRef.current += 1;
       setAwaitingTurnId(null);
       diagnosticsIssueRef.current = null;
@@ -528,7 +548,7 @@ export function App() {
     const scheduleReconnect = () => {
       if (!navigator.onLine) {
         setReconnecting(false);
-        setConnection("오프라인");
+        setConnection("offline");
         setSynced(false);
         return;
       }
@@ -624,7 +644,7 @@ export function App() {
               return;
             }
             if (!isCurrent) return;
-            setNotice("대화 이력을 불러올 수 없습니다.");
+            setNotice(t("chat.error.historyLoad"));
           },
         );
       }, 80);
@@ -704,7 +724,7 @@ export function App() {
 
       const hadPlayback = textPerformanceRef.current?.abort("character_switched") ?? false;
       textPlayerRef.current?.stop();
-      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+      if (hadPlayback) setVoiceStatus(t("chat.voice.playbackStopped"));
       setVoiceCancel((value) => value + 1);
       characterGenerationRef.current = { id: payload.generation_id, epoch: payload.epoch };
       textPerformanceRef.current?.setCharacterGeneration(
@@ -1059,7 +1079,7 @@ export function App() {
             retryDelay.current = 1000;
             setActiveTransport(transport);
             setReconnecting(false);
-            setConnection("연결됨");
+            setConnection("connected");
             setSynced(false);
             setInboxSyncRevision((value) => value + 1);
             void checkCharacterGeneration();
@@ -1091,11 +1111,11 @@ export function App() {
             setSynced(false);
             if (!navigator.onLine) {
               setReconnecting(false);
-              setConnection("오프라인");
+              setConnection("offline");
               return;
             }
             setReconnecting(true);
-            setConnection("다시 연결 중");
+            setConnection("reconnecting");
             if (policyClosed) {
               // Verify whether the session was revoked before attempting reconnect.
               void chatRequest<Conversation>("/conversations/active", {
@@ -1137,13 +1157,13 @@ export function App() {
         setLoadError(true);
         setSynced(false);
         setReconnecting(false);
-        setConnection(!navigator.onLine ? "오프라인" : "연결 끊김");
+        setConnection(!navigator.onLine ? "offline" : "disconnected");
         setNotice(
           !navigator.onLine
-            ? "오프라인 상태입니다. 연결이 복구되면 자동으로 스트림과 이력을 동기화합니다."
+            ? t("chat.error.offlineNotice")
             : error instanceof ChatRequestError
               ? error.message
-              : "대화 서비스에 연결할 수 없습니다.",
+              : t("chat.error.connect"),
         );
         if (shouldScheduleReconnectAfterLoadFailure(navigator.onLine, attempt)) scheduleReconnect();
       });
@@ -1175,7 +1195,7 @@ export function App() {
     setLoadError(false);
     setAuthDenied(false);
     setReconnecting(false);
-    setConnection("연결 중");
+    setConnection("connecting");
     setSynced(false);
     setAttempt((previous) => previous + 1);
   }, []);
@@ -1222,7 +1242,7 @@ export function App() {
     pending.current = null;
     cancelledTurnIdsRef.current.clear();
     const hadPlayback = textPerformanceRef.current?.abort("conversation_reset") ?? false;
-    if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+    if (hadPlayback) setVoiceStatus(t("chat.voice.playbackStopped"));
     setLastEventSeq(0);
     setMessages([]);
     setPartials({});
@@ -1251,7 +1271,7 @@ export function App() {
       setNotice(
         error instanceof ChatRequestError
           ? error.message
-          : "임시 대화 상태를 변경할 수 없습니다.",
+          : t("chat.error.ephemeralToggle"),
       );
     } finally {
       setEphemeralBusy(false);
@@ -1267,7 +1287,7 @@ export function App() {
       setNotice(
         error instanceof ChatRequestError
           ? error.message
-          : "기존 기억 조회 설정을 변경할 수 없습니다.",
+          : t("chat.error.ephemeralRecall"),
       );
     } finally {
       setEphemeralBusy(false);
@@ -1282,7 +1302,7 @@ export function App() {
       const hadPlayback = performance
         ? performance.suppress("speech_disabled")
         : (textPlayerRef.current?.stop() ?? false);
-      if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+      if (hadPlayback) setVoiceStatus(t("chat.voice.playbackStopped"));
       void chatRequest("/speech/output", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1308,7 +1328,7 @@ export function App() {
           continue;
         }
         if (!canAttachMore(attachmentLimits, count)) {
-          setNotice("한 메시지에 첨부할 수 있는 파일 수를 초과했습니다.");
+          setNotice(t("chat.error.attachmentLimit"));
           break;
         }
         const uploaded = await uploadAttachment(file);
@@ -1322,7 +1342,7 @@ export function App() {
     } catch (error) {
       if (uploadEpoch === attachmentEpochRef.current && !isVoiceMode(chatModeRef.current)) {
         setNotice(
-          error instanceof ChatRequestError ? error.message : "첨부 파일을 올리지 못했습니다.",
+          error instanceof ChatRequestError ? error.message : t("chat.error.attachmentUpload"),
         );
       }
     } finally {
@@ -1337,7 +1357,7 @@ export function App() {
       setAttachments((previous) => previous.filter((item) => item.id !== attachmentId));
     } catch (error) {
       setNotice(
-        error instanceof ChatRequestError ? error.message : "첨부 파일을 삭제하지 못했습니다.",
+        error instanceof ChatRequestError ? error.message : t("chat.error.attachmentDelete"),
       );
     }
   }
@@ -1423,7 +1443,7 @@ export function App() {
       setNotice(
         error instanceof ChatRequestError
           ? error.message
-          : "전송 결과를 확인할 수 없습니다. 다시 보내 주세요.",
+          : t("chat.error.sendUnknown"),
       );
     } finally {
       setSending(false);
@@ -1456,7 +1476,7 @@ export function App() {
     if (awaitingTurnId) performance.discardGeneration(awaitingTurnId);
     if (turn !== awaitingTurnId) performance.discardGeneration(turn);
     const hadPlayback = performance.abort("cancelled");
-    if (hadPlayback) setVoiceStatus("음성 재생 중지됨");
+    if (hadPlayback) setVoiceStatus(t("chat.voice.playbackStopped"));
     setCancelling((previous) => [...previous, turn]);
     try {
       const result = await chatRequest<{ state: string }>(`/turns/${turn}/cancellation`, {
@@ -1466,7 +1486,9 @@ export function App() {
         setCancelling((previous) => previous.filter((id) => id !== turn));
       }
     } catch (error) {
-      setNotice(error instanceof ChatRequestError ? error.message : "응답을 중지할 수 없습니다.");
+      setNotice(
+        error instanceof ChatRequestError ? error.message : t("chat.error.cancelFailed"),
+      );
       setCancelling((previous) => previous.filter((id) => id !== turn));
     }
   }
@@ -1548,15 +1570,16 @@ export function App() {
     );
   }, [messages]);
 
-  const connected = connection === "연결됨";
-  const connectionLabel = connected ? "정상" : connection;
+  const connected = connection === "connected";
+  const connectionStateLabel = t(CONNECTION_LABEL_KEYS[connection]);
+  const connectionLabel = connected ? t("pwa.connection.normal") : connectionStateLabel;
   const connectionInfo = { label: connectionLabel, connected };
   const offlineCapabilities = {
     secureContext: typeof window !== "undefined" && window.isSecureContext,
     serviceWorkerSupported:
       typeof navigator !== "undefined" && "serviceWorker" in navigator,
   };
-  const replyStateTag: ReplyStateTag = !connected && connection !== "연결 중"
+  const replyStateTag: ReplyStateTag = !connected && connection !== "connecting"
     ? "disconnected"
     : partial
       ? "partial"
@@ -1584,12 +1607,16 @@ export function App() {
                 ? "empty"
                 : "ready";
 
-  const titleSource = (latestTurn?.text ?? conversation?.persona_name ?? "대화")
+  const titleSource = (latestTurn?.text ?? conversation?.persona_name ?? t("chat.title"))
     .replace(/\s+/g, " ")
     .trim();
   const chatTitle =
-    titleSource.length > 30 ? `${titleSource.slice(0, 29)}…` : titleSource || "대화";
-  const micCaption = voiceStatus.includes("녹음") ? "마이크 활성" : "마이크 꺼짐";
+    titleSource.length > 30
+      ? `${titleSource.slice(0, 29)}…`
+      : titleSource || t("chat.title");
+  const micCaption = voiceRecording
+    ? t("chat.mic.active")
+    : t("chat.mic.inactive");
   const evidenceCount = (displayedReply?.parts ?? []).filter((part) => part.type === "widget").length;
   const speechEnabledEffective = isSpeechEnabledMode(chatMode) && speechOutput;
   const composerBusy = sending || awaitingTurnId !== null;
@@ -1613,7 +1640,7 @@ export function App() {
         dataChatMode={chatMode}
         leading={
           <a href="#main-content" className="skip-link">
-            본문으로 건너뛰기
+            {t("shell.skipToContent")}
           </a>
         }
         sidebar={{
@@ -1666,7 +1693,7 @@ export function App() {
           ) : knowledgeCharacter ? (
             <KnowledgeView key={knowledgeCharacter.id ?? "shared"} activeCharacterId={knowledgeCharacter.id} />
           ) : (
-            <p role="status" data-async-state="loading">활성 캐릭터를 확인하는 중입니다.</p>
+            <p role="status" data-async-state="loading">{t("chat.knowledge.loading")}</p>
           )
         ) : route.kind === "history" || route.kind === "conversation" ? (
           <HistoryView
@@ -1700,10 +1727,15 @@ export function App() {
               tabIndex={-1}
             />
             {ephemeral?.active && (
-              <section className="ephemeral-bar" data-active="true" aria-label="임시 대화">
+              <section
+                className="ephemeral-bar"
+                data-active="true"
+                aria-label={t("shell.ephemeral")}
+              >
                 <Badge tone="info">
-                  임시 대화 · 저장·학습 안 함 ·{" "}
-                  {Math.max(1, Math.round(ephemeral.ttl_seconds / 60))}분 후 종료
+                  {t("chat.ephemeral.badge", {
+                    minutes: Math.max(1, Math.round(ephemeral.ttl_seconds / 60)),
+                  })}
                 </Badge>
                 <label className="ephemeral-recall">
                   <input
@@ -1712,7 +1744,7 @@ export function App() {
                     disabled={ephemeralBusy}
                     onChange={(event) => void toggleEphemeralRecall(event.target.checked)}
                   />
-                  기존 기억 조회
+                  {t("chat.ephemeral.recall")}
                 </label>
               </section>
             )}
@@ -1720,19 +1752,19 @@ export function App() {
               <div className="state-banner state-banner-degraded" role="alert">
                 <span>
                   {slotBlocked
-                    ? "응답을 준비하지 못했습니다. AI 설정에서 연결 상태를 확인해 주세요."
-                    : "응답이 지연될 수 있습니다. 잠시 후 다시 시도해 주세요."}
+                    ? t("chat.degraded.slotBlocked")
+                    : t("chat.degraded.delayed")}
                 </span>
                 {slotBlocked && (
                   <Button size="sm" onClick={() => navigateTo("/settings/providers")}>
-                    AI 설정
+                    {t("chat.degraded.aiSettings")}
                   </Button>
                 )}
               </div>
             )}
             {showAvailabilityNotice && availabilityNoticeRows.length > 0 && (
               <div className="state-banner availability-banner">
-                <span>제한</span>
+                <span>{t("availability.limit")}</span>
                 <AvailabilityList rows={availabilityNoticeRows} />
               </div>
             )}
@@ -1740,18 +1772,18 @@ export function App() {
               <div className="state-banner state-banner-stale" role="alert">
                 <span>
                   {online
-                    ? "실시간 연결이 끊겨 최신 상태가 아닐 수 있습니다."
-                    : "오프라인 · 정적 앱 화면과 마지막 동기화 상태를 표시 중입니다."}
+                    ? t("chat.stale.realtime")
+                    : t("chat.stale.offline")}
                 </span>
                 <Button size="sm" onClick={reconnect}>
-                  다시 연결
+                  {t("chat.messages.reconnect")}
                 </Button>
               </div>
             )}
 
             <div className="chat-workspace" data-mode={chatMode} ref={chatWorkspaceRef}>
               {isSpeechEnabledMode(chatMode) && (
-                <section className="companion-stage" aria-label="캐릭터 스테이지">
+                <section className="companion-stage" aria-label={t("chat.stage")}>
                   <AvatarStage
                     character={activeCharacterBundle ?? conversation?.character}
                     motionState={avatarMotion}
@@ -1771,8 +1803,12 @@ export function App() {
                 />
                 <header className="drawer-header">
                   <div className="drawer-title-group">
-                    <h2>대화</h2>
-                    {evidenceCount > 0 && <Badge tone="neutral">근거 {evidenceCount}건</Badge>}
+                    <h2>{t("chat.title")}</h2>
+                    {evidenceCount > 0 && (
+                      <Badge tone="neutral">
+                        {t("chat.evidence.count", { count: evidenceCount })}
+                      </Badge>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1780,7 +1816,7 @@ export function App() {
                     aria-expanded={!drawerCollapsed}
                     onClick={() => setDrawerCollapsed((value) => !value)}
                   >
-                    {drawerCollapsed ? "펼치기" : "접기"}
+                    {drawerCollapsed ? t("chat.drawer.expand") : t("chat.drawer.collapse")}
                     <ChevronRightIcon />
                   </button>
                 </header>
@@ -1790,7 +1826,7 @@ export function App() {
                 >
                   <section
                     className={`chat-drawer${drawerCollapsed ? " chat-drawer-collapsed" : ""}`}
-                    aria-label="응답 내용"
+                    aria-label={t("chat.drawer.label")}
                     tabIndex={0}
                     onScroll={({ currentTarget }) => scrollNearEndHandler(currentTarget)}
                   >
@@ -1808,7 +1844,7 @@ export function App() {
                     />
                     <div ref={end} />
                   </section>
-                  <aside className="widget-rail" aria-label="위젯">
+                  <aside className="widget-rail" aria-label={t("widget.title")}>
                     <WidgetScreen parts={widgetRailParts} setKey={widgetRailSetKey} />
                   </aside>
                 </div>
@@ -1836,6 +1872,7 @@ export function App() {
                     mode: chatMode,
                     status: voiceStatus,
                     onStatus: setVoiceStatus,
+                    onRecordingChange: setVoiceRecording,
                   }}
                   capture={{
                     status: capture.status,
@@ -1876,7 +1913,7 @@ export function App() {
         synced={synced}
         reconnecting={reconnecting}
         capabilities={offlineCapabilities}
-        connectionLabel={connection}
+        connectionLabel={connectionStateLabel}
         activeTransport={activeTransport}
         transportPreference={transportPreference}
         onTransportChange={(next) => {

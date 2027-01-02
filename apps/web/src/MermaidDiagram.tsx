@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { InitializeConfig } from "mermaid";
+import { useI18n } from "./i18n/store.ts";
 
 type MermaidModule = typeof import("mermaid");
 type MermaidStatus = "loading" | "ready" | "failed";
@@ -74,6 +75,7 @@ export interface MermaidDiagramProps {
  * horizontally scrollable code block so content is never lost.
  */
 export function MermaidDiagram({ code, partial = false }: MermaidDiagramProps) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const renderCount = useRef(0);
   const renderedCode = useRef<string | null>(null);
@@ -139,7 +141,7 @@ export function MermaidDiagram({ code, partial = false }: MermaidDiagramProps) {
         className="markdown-scroll markdown-mermaid-scroll"
         tabIndex={0}
         role="group"
-        aria-label="다이어그램"
+        aria-label={t("mermaid.diagram")}
         hidden={status !== "ready"}
       >
         <div ref={containerRef} className="markdown-mermaid-diagram" />
@@ -149,7 +151,7 @@ export function MermaidDiagram({ code, partial = false }: MermaidDiagramProps) {
           className="markdown-scroll markdown-code-scroll"
           tabIndex={0}
           role="group"
-          aria-label="다이어그램 원문"
+          aria-label={t("mermaid.diagramSource")}
         >
           <pre>
             <code className="language-mermaid">{trimmed}</code>

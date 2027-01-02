@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { linkClickHandler } from "./navigation";
 import { Badge } from "./ui/primitives";
 import {
@@ -33,6 +34,7 @@ function matchesQuery(entry: ManifestEntry, normalizedQuery: string): boolean {
 }
 
 export function LicensesPage({ backHref }: LicensesPageProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -75,7 +77,8 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
   if (!VALIDATION.ok) {
     return (
       <main className="licenses-page">
-        <p role="alert">라이선스 고지를 표시할 수 없습니다.</p>
+        {/* Default ko: 라이선스 고지를 표시할 수 없습니다. */}
+        <p role="alert">{t("licenses.loadError")}</p>
       </main>
     );
   }
@@ -85,36 +88,43 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
       <header className="licenses-top-bar">
         <a href={backHref} className="mobile-back-link" onClick={linkClickHandler(backHref)}>
           <span aria-hidden="true">‹</span>
-          <span>돌아가기</span>
+          <span>{t("licenses.back")}</span>
         </a>
-        <h1>라이선스 · 출처 고지</h1>
-        <Badge tone="info">인증 불필요 · 정적 페이지</Badge>
+        <h1>{t("licenses.title")}</h1>
+        <Badge tone="info">{t("licenses.badge")}</Badge>
         <span className="licenses-meta">
-          매니페스트 v{LICENSE_MANIFEST.schemaVersion} · 기준일 {LICENSE_MANIFEST.updatedAt}
+          {t("licenses.meta", {
+            schemaVersion: LICENSE_MANIFEST.schemaVersion,
+            updatedAt: LICENSE_MANIFEST.updatedAt,
+          })}
         </span>
       </header>
       <div className="licenses-body">
-        <p className="licenses-intro">프로젝트와 제3자 구성요소의 라이선스 고지입니다.</p>
+        <p className="licenses-intro">{t("licenses.intro")}</p>
         <div className="licenses-controls">
           <label className="sr-only" htmlFor="licenses-search">
-            이름 · 라이선스 검색
+            {t("licenses.searchLabel")}
           </label>
           <input
             id="licenses-search"
             className="licenses-search"
             type="search"
-            placeholder="이름 · 라이선스 검색..."
+            placeholder={t("licenses.searchPlaceholder")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <div className="licenses-filters" role="group" aria-label="분류 필터">
+          <div
+            className="licenses-filters"
+            role="group"
+            aria-label={t("licenses.filterGroup")}
+          >
             <button
               type="button"
               className="chip licenses-filter"
               aria-pressed={category === "all"}
               onClick={() => setCategory("all")}
             >
-              전체
+              {t("licenses.filterAll")}
             </button>
             {PRESENT_CATEGORIES.map((item) => (
               <button
@@ -132,9 +142,9 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
 
         {sections.length === 0 ? (
           <div className="licenses-empty">
-            <p>검색 결과가 없습니다.</p>
+            <p>{t("licenses.empty")}</p>
             <button type="button" className="chip" onClick={resetFilters}>
-              검색 초기화
+              {t("licenses.resetSearch")}
             </button>
           </div>
         ) : (
@@ -157,13 +167,13 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
                         <Badge tone="neutral">{entry.license}</Badge>
                       </div>
                       <dl className="licenses-meta-list">
-                        <dt>버전</dt>
+                        <dt>{t("licenses.version")}</dt>
                         <dd>{entry.version}</dd>
-                        <dt>저작권</dt>
+                        <dt>{t("licenses.copyright")}</dt>
                         <dd>{entry.copyright}</dd>
                         {entry.sourceUrl && (
                           <>
-                            <dt>출처</dt>
+                            <dt>{t("licenses.source")}</dt>
                             <dd>
                               <a
                                 className="licenses-source-link"
@@ -185,14 +195,16 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
                         aria-controls={`license-text-${entry.id}`}
                         onClick={() => toggleEntry(entry.id)}
                       >
-                        {isOpen ? "라이선스 전문 접기" : "라이선스 전문 보기"}
+                        {isOpen ? t("licenses.textHide") : t("licenses.textShow")}
                       </button>
                       <div
                         id={`license-text-${entry.id}`}
                         className="licenses-text-panel"
                         hidden={!isOpen}
                       >
-                        <p className="licenses-text-caption">로컬 라이선스 원문 · 원문 무수정</p>
+                        <p className="licenses-text-caption">
+                          {t("licenses.textCaption")}
+                        </p>
                         <pre className="licenses-text">
                           {LICENSE_TEXTS[entry.licenseTextId] ?? ""}
                         </pre>
@@ -207,7 +219,7 @@ export function LicensesPage({ backHref }: LicensesPageProps) {
 
         {LICENSE_MANIFEST.excluded.length > 0 && (
           <details className="licenses-excluded">
-            <summary>제외 항목</summary>
+            <summary>{t("licenses.excluded")}</summary>
             <ul>
               {LICENSE_MANIFEST.excluded.map((item) => (
                 <li key={item.id}>

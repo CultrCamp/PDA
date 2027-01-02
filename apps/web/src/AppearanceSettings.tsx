@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { useAppearance } from "./useAppearance";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import {
   BUILTIN_THEME_LICENSE_NOTICES,
@@ -33,27 +35,23 @@ import type {
 } from "./appearance";
 import { Badge, Button } from "./ui/primitives";
 
-const LAYOUT_OPTIONS: Record<LayoutId, { label: string; description: string }> = {
+const LAYOUT_OPTIONS: Record<LayoutId, { label: string; descriptionKey: MessageKey }> = {
   affection: {
     label: "Affection",
-    description: "Personal Digital Affection 공식 레이아웃",
+    descriptionKey: "appearance.layout.affection.description",
   },
 };
 
 // Required semantic tokens grouped by role (docs/COLOR_SCHEME.md §8).
-const TOKEN_GROUPS: ReadonlyArray<{ legend: string; keys: readonly RequiredTokenKey[] }> = [
-  { legend: "배경 · 표면", keys: ["bg", "base", "surface", "surface-2"] },
-  { legend: "텍스트", keys: ["text", "text-muted"] },
-  { legend: "강조 · 포커스", keys: ["primary", "on-primary", "focus"] },
-  { legend: "상태", keys: ["danger", "warning", "success", "info"] },
-  { legend: "테두리", keys: ["border", "border-strong"] },
+const TOKEN_GROUPS: ReadonlyArray<{ legendKey: MessageKey; keys: readonly RequiredTokenKey[] }> = [
+  { legendKey: "appearance.tokenGroup.background", keys: ["bg", "base", "surface", "surface-2"] },
+  { legendKey: "appearance.tokenGroup.text", keys: ["text", "text-muted"] },
+  { legendKey: "appearance.tokenGroup.accent", keys: ["primary", "on-primary", "focus"] },
+  { legendKey: "appearance.tokenGroup.status", keys: ["danger", "warning", "success", "info"] },
+  { legendKey: "appearance.tokenGroup.border", keys: ["border", "border-strong"] },
 ];
 
 const EMPTY_FORM: ThemeEditorInput = emptyThemeEditorInput();
-
-function brightnessLabel(brightness: Brightness): string {
-  return brightness === "dark" ? "Dark" : "Light";
-}
 
 export function isThemeEditorDirty(form: ThemeEditorInput, baseline: ThemeEditorInput): boolean {
   if (
@@ -78,6 +76,7 @@ export function shouldCloseCustomSkinModal(dirty: boolean): boolean {
 }
 
 function SkinOptionContent({ skin }: { skin: ThemeSkin }) {
+  const { t } = useI18n();
   const swatch = skinSwatchColors(skin);
   return (
     <>
@@ -88,13 +87,20 @@ function SkinOptionContent({ skin }: { skin: ThemeSkin }) {
       </span>
       <span className="appearance-option-text">
         <strong>{skin.id}</strong>
-        <span>{brightnessLabel(skin.brightness)}</span>
+        <span>
+          {t(
+            skin.brightness === "dark"
+              ? "appearance.brightness.dark"
+              : "appearance.brightness.light",
+          )}
+        </span>
       </span>
     </>
   );
 }
 
 export function AppearanceSettings() {
+  const { t, locale } = useI18n();
   const {
     layout,
     skinId,
@@ -137,7 +143,9 @@ export function AppearanceSettings() {
   const previewTheme = previewResolution.ok ? previewResolution.theme : computedTheme;
   const previewWarnings = useMemo(
     () => (previewTheme ? themeContrastWarnings(previewTheme) : []),
-    [previewTheme],
+    // `themeContrastWarnings` formats messages with the active locale, so the
+    // memo must re-run when the UI language switches.
+    [previewTheme, locale],
   );
 
   const builtinGroups = useMemo(() => {
@@ -166,7 +174,8 @@ export function AppearanceSettings() {
       warnings.set(theme.id, themeContrastWarnings(resolveSkinTheme(theme)));
     }
     return warnings;
-  }, [customSkins]);
+    // Recompute when the active locale changes because warnings are localized.
+  }, [customSkins, locale]);
 
   function updateNameField(field: "scheme" | "palette", value: string) {
     setForm((previous) =>
@@ -307,8 +316,8 @@ export function AppearanceSettings() {
     }
     setFeedback(
       editingId
-        ? `커스텀 컬러 스킴을 수정했습니다: ${result.theme.id}`
-        : `커스텀 컬러 스킴을 추가하고 선택했습니다: ${result.theme.id}`,
+        ? t("appearance.feedback.edited", { id: result.theme.id })
+        : t("appearance.feedback.added", { id: result.theme.id }),
     );
     closeForm();
   }
@@ -316,7 +325,7 @@ export function AppearanceSettings() {
   function removeCustomSkin(theme: ThemeDefinition) {
     deleteCustomTheme(theme.id);
     if (editingId === theme.id) closeForm();
-    setFeedback(`커스텀 컬러 스킴을 삭제했습니다: ${theme.id}`);
+    setFeedback(t("appearance.feedback.deleted", { id: theme.id }));
   }
 
   const hasAnyOverride = DERIVED_COLOR_TOKEN_KEYS.some(
@@ -326,10 +335,13 @@ export function AppearanceSettings() {
   return (
     <div className="appearance-settings">
       <div className="settings-grid appearance-grid">
-      <section className="ui-card settings-card appearance-section appearance-layout-section" aria-label="레이아웃">
-        <h2>레이아웃</h2>
+      <section
+        className="ui-card settings-card appearance-section appearance-layout-section"
+        aria-label={t("appearance.layout.title")}
+      >
+        <h2>{t("appearance.layout.title")}</h2>
         <fieldset className="appearance-layout-options">
-          <legend className="sr-only">레이아웃 팩</legend>
+          <legend className="sr-only">{t("appearance.layout.packLegend")}</legend>
           {LAYOUT_IDS.map((id) => (
             <label key={id} className="appearance-layout-option">
               <input
@@ -341,28 +353,33 @@ export function AppearanceSettings() {
               />
               <span className="appearance-option-text">
                 <strong>{LAYOUT_OPTIONS[id].label}</strong>
-                <span>{LAYOUT_OPTIONS[id].description}</span>
+                <span>{t(LAYOUT_OPTIONS[id].descriptionKey)}</span>
               </span>
-              {current === id && <Badge tone="success">적용 중</Badge>}
+              {current === id && (
+                <Badge tone="success">{t("appearance.status.applied")}</Badge>
+              )}
             </label>
           ))}
         </fieldset>
         <p className="provider-meta" role="status">
-          현재 레이아웃: <strong>{current}</strong>
+          {t("appearance.layout.current")} <strong>{current}</strong>
         </p>
       </section>
 
-      <section className="ui-card settings-card appearance-section appearance-skin-section" aria-label="컬러 스킴">
+      <section
+        className="ui-card settings-card appearance-section appearance-skin-section"
+        aria-label={t("appearance.skin.title")}
+      >
         <div className="settings-card-head">
-          <h2>컬러 스킴</h2>
+          <h2>{t("appearance.skin.title")}</h2>
           <Button
             type="button"
             variant="primary"
             size="sm"
             className="provider-add-button"
             onClick={openCreate}
-            aria-label="새 커스텀 컬러 스킴 추가"
-            title="새 커스텀 컬러 스킴 추가"
+            aria-label={t("appearance.skin.addAria")}
+            title={t("appearance.skin.addAria")}
           >
             +
           </Button>
@@ -375,7 +392,7 @@ export function AppearanceSettings() {
                 {scheme} ({skins.length})
                 {notice && (
                   <span className="appearance-scheme-tag">
-                    출처·라이선스: {notice.scheme} · {notice.license}
+                    {t("appearance.skin.licenseSource")} {notice.scheme} · {notice.license}
                   </span>
                 )}
               </legend>
@@ -389,7 +406,9 @@ export function AppearanceSettings() {
                     onChange={() => setSkin(skin.id)}
                   />
                   <SkinOptionContent skin={skin} />
-                  {skinId === skin.id && <Badge tone="success">✓ 적용 중</Badge>}
+                  {skinId === skin.id && (
+                    <Badge tone="success">{t("appearance.status.appliedCheck")}</Badge>
+                  )}
                 </label>
               ))}
             </fieldset>
@@ -397,7 +416,7 @@ export function AppearanceSettings() {
         })}
         {customGroups.map(([scheme, themes]) => (
           <fieldset key={scheme} className="appearance-skin-options">
-            <legend>{scheme} (커스텀)</legend>
+            <legend>{t("appearance.skin.customLegend", { scheme })}</legend>
             {themes.map((theme) => {
               const warnings = customWarnings.get(theme.id) ?? [];
               return (
@@ -411,20 +430,31 @@ export function AppearanceSettings() {
                       onChange={() => setSkin(theme.id)}
                     />
                     <SkinOptionContent skin={theme} />
-                    {skinId === theme.id && <Badge tone="success">✓ 적용 중</Badge>}
+                    {skinId === theme.id && (
+                      <Badge tone="success">{t("appearance.status.appliedCheck")}</Badge>
+                    )}
                   </label>
                   <div className="appearance-custom-skin-actions">
                     <Button size="sm" variant="ghost" onClick={() => startEdit(theme)}>
-                      {theme.id} 수정
+                      {t("appearance.skin.edit", { id: theme.id })}
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => removeCustomSkin(theme)}>
-                      {theme.id} 삭제
+                      {t("appearance.skin.delete", { id: theme.id })}
                     </Button>
                   </div>
                   {warnings.length > 0 && (
                     <p className="appearance-contrast-warning" role="note">
                       <span aria-hidden="true">⚠</span> {warnings[0]}
-                      {warnings.length > 1 ? ` (외 ${warnings.length - 1}건)` : ""}
+                      {warnings.length > 1 ? (
+                        <>
+                          {" "}
+                          {t("appearance.contrast.moreWarnings", {
+                            count: warnings.length - 1,
+                          })}
+                        </>
+                      ) : (
+                        ""
+                      )}
                     </p>
                   )}
                 </div>
@@ -434,9 +464,13 @@ export function AppearanceSettings() {
         ))}
         {feedback && <p role="status">{feedback}</p>}
         <p className="provider-meta" role="status">
-          현재 컬러 스킴: <strong>{skinId}</strong>
+          {t("appearance.skin.current")} <strong>{skinId}</strong>
         </p>
-        <div className="appearance-attribution" aria-label="컬러 스킴 출처 및 라이선스">
+        {/* Default ko: aria-label="컬러 스킴 출처 및 라이선스" */}
+        <div
+          className="appearance-attribution"
+          aria-label={t("appearance.license.aria")}
+        >
           {BUILTIN_THEME_LICENSE_NOTICES.map((notice) => (
             <div key={notice.scheme} className="appearance-license-notice">
               <p>
@@ -447,7 +481,10 @@ export function AppearanceSettings() {
               </p>
               {notice.licenseText && (
                 <details className="appearance-license-text">
-                  <summary>{notice.scheme} Apache-2.0 라이선스 전문</summary>
+                  {/* Default ko: {notice.scheme} Apache-2.0 라이선스 전문 */}
+                  <summary>
+                    {t("appearance.license.apacheSummary", { scheme: notice.scheme })}
+                  </summary>
                   <pre>{notice.licenseText}</pre>
                 </details>
               )}
@@ -459,7 +496,7 @@ export function AppearanceSettings() {
       </div>
       <div className="appearance-actions">
         <Button type="button" variant="ghost" size="sm" onClick={resetAppearance}>
-          기본값으로 되돌리기
+          {t("appearance.reset.defaults")}
         </Button>
       </div>
 
@@ -480,7 +517,9 @@ export function AppearanceSettings() {
           >
             <div className="provider-modal-header">
               <h2 id="custom-skin-title">
-                {editingId ? "커스텀 컬러 스킴 수정" : "커스텀 컬러 스킴 추가"}
+                {editingId
+                  ? t("appearance.dialog.editTitle")
+                  : t("appearance.dialog.addTitle")}
               </h2>
               <Button
                 ref={closeButtonRef}
@@ -488,15 +527,15 @@ export function AppearanceSettings() {
                 size="sm"
                 className="chip"
                 onClick={closeForm}
-                aria-label="커스텀 컬러 스킴 닫기"
+                aria-label={t("appearance.dialog.closeAria")}
               >
-                닫기
+                {t("appearance.dialog.close")}
               </Button>
             </div>
             <form className="appearance-custom-form" onSubmit={submitCustomSkin} noValidate>
               <div className="appearance-form-grid">
                 <div className="appearance-form-field">
-                  <label htmlFor="custom-skin-scheme">스킴 이름</label>
+                  <label htmlFor="custom-skin-scheme">{t("appearance.dialog.schemeLabel")}</label>
                   <input
                     id="custom-skin-scheme"
                     value={form.scheme}
@@ -511,7 +550,7 @@ export function AppearanceSettings() {
                   )}
                 </div>
                 <div className="appearance-form-field">
-                  <label htmlFor="custom-skin-palette">팔레트 이름</label>
+                  <label htmlFor="custom-skin-palette">{t("appearance.dialog.paletteLabel")}</label>
                   <input
                     id="custom-skin-palette"
                     value={form.palette}
@@ -526,7 +565,9 @@ export function AppearanceSettings() {
                   )}
                 </div>
                 <div className="appearance-form-field">
-                  <label htmlFor="custom-skin-brightness">밝기 구분</label>
+                  <label htmlFor="custom-skin-brightness">
+                    {t("appearance.dialog.brightnessLabel")}
+                  </label>
                   <select
                     id="custom-skin-brightness"
                     value={form.brightness}
@@ -536,8 +577,8 @@ export function AppearanceSettings() {
                       updateBrightness(event.target.value === "dark" ? "dark" : "light")
                     }
                   >
-                    <option value="light">light (밝은 팔레트)</option>
-                    <option value="dark">dark (어두운 팔레트)</option>
+                    <option value="light">{t("appearance.dialog.brightnessLight")}</option>
+                    <option value="dark">{t("appearance.dialog.brightnessDark")}</option>
                   </select>
                   {errors.brightness && (
                     <p
@@ -550,13 +591,13 @@ export function AppearanceSettings() {
                   )}
                 </div>
                 <div className="appearance-form-field">
-                  <label htmlFor="theme-editor-preset">내장 컬러 스킴에서 채우기</label>
+                  <label htmlFor="theme-editor-preset">{t("appearance.dialog.presetLabel")}</label>
                   <select
                     id="theme-editor-preset"
                     value={presetId}
                     onChange={(event) => applyBuiltinPreset(event.target.value)}
                   >
-                    <option value="">선택 안 함</option>
+                    <option value="">{t("appearance.dialog.presetNone")}</option>
                     {builtinSkins.map((skin) => (
                       <option key={skin.id} value={skin.id}>
                         {skin.id}
@@ -568,8 +609,8 @@ export function AppearanceSettings() {
 
               <div className="appearance-token-groups">
                 {TOKEN_GROUPS.map((group) => (
-                  <fieldset key={group.legend} className="appearance-token-group">
-                    <legend>{group.legend}</legend>
+                  <fieldset key={group.legendKey} className="appearance-token-group">
+                    <legend>{t(group.legendKey)}</legend>
                     <div className="appearance-token-grid">
                       {group.keys.map((key) => {
                         const error = errors.tokens?.[key];
@@ -579,7 +620,7 @@ export function AppearanceSettings() {
                             <input
                               type="color"
                               className="appearance-token-picker"
-                              aria-label={`${key} 색상 선택기`}
+                              aria-label={t("appearance.token.pickerAria", { key })}
                               value={colorPickerValue(form.tokens[key])}
                               onChange={(event) => updateToken(key, event.target.value)}
                             />
@@ -612,9 +653,9 @@ export function AppearanceSettings() {
               </div>
 
               <details className="appearance-advanced">
-                <summary>고급 설정</summary>
+                <summary>{t("appearance.advanced.title")}</summary>
                 <fieldset>
-                  <legend>파생 토큰</legend>
+                  <legend>{t("appearance.advanced.derivedLegend")}</legend>
                   <div className="appearance-derived-list">
                     {DERIVED_COLOR_TOKEN_KEYS.map((key) => {
                       const overrideValue = form.overrides[key] ?? "";
@@ -638,7 +679,7 @@ export function AppearanceSettings() {
                             id={`theme-override-${key}`}
                             className="appearance-token-hex"
                             value={overrideValue}
-                            placeholder="#rrggbb 또는 #rrggbbaa"
+                            placeholder={t("appearance.token.overridePlaceholder")}
                             spellCheck={false}
                             autoComplete="off"
                             aria-invalid={overrideError ? true : undefined}
@@ -648,17 +689,19 @@ export function AppearanceSettings() {
                             onChange={(event) => updateOverride(key, event.target.value)}
                           />
                           {overrideApplied && (
-                            <span className="appearance-override-marker">오버라이드 적용됨</span>
+                            <span className="appearance-override-marker">
+                              {t("appearance.advanced.overrideApplied")}
+                            </span>
                           )}
                           <Button
                             type="button"
                             size="sm"
                             variant="ghost"
-                            aria-label={`${key} 오버라이드 초기화`}
+                            aria-label={t("appearance.advanced.overrideResetAria", { key })}
                             disabled={!hasOverride}
                             onClick={() => resetOverride(key)}
                           >
-                            초기화
+                            {t("appearance.advanced.overrideReset")}
                           </Button>
                           {overrideError && (
                             <p
@@ -681,14 +724,17 @@ export function AppearanceSettings() {
                       disabled={!hasAnyOverride}
                       onClick={resetAllOverrides}
                     >
-                      전체 오버라이드 초기화
+                      {t("appearance.advanced.resetAllOverrides")}
                     </Button>
                   </div>
                 </fieldset>
               </details>
 
-              <section className="appearance-preview" aria-label="미리보기">
-                <h3>미리보기</h3>
+              <section
+                className="appearance-preview"
+                aria-label={t("appearance.preview.title")}
+              >
+                <h3>{t("appearance.preview.title")}</h3>
                 {previewTheme ? (
                   <div
                     className="theme-preview"
@@ -696,47 +742,67 @@ export function AppearanceSettings() {
                   >
                     <div className="theme-preview-card">
                       <p>
-                        <strong>카드 제목</strong>
+                        <strong>{t("appearance.preview.cardTitle")}</strong>
                       </p>
-                      <p>본문 텍스트</p>
-                      <p className="theme-preview-muted">보조 텍스트</p>
+                      <p>{t("appearance.preview.bodyText")}</p>
+                      <p className="theme-preview-muted">{t("appearance.preview.mutedText")}</p>
                     </div>
                     <div className="theme-preview-row">
-                      <span className="theme-preview-button primary">주요</span>
-                      <span className="theme-preview-button secondary">보조</span>
-                      <span className="theme-preview-button ghost">고스트</span>
+                      <span className="theme-preview-button primary">
+                        {t("appearance.preview.primary")}
+                      </span>
+                      <span className="theme-preview-button secondary">
+                        {t("appearance.preview.secondary")}
+                      </span>
+                      <span className="theme-preview-button ghost">
+                        {t("appearance.preview.ghost")}
+                      </span>
                     </div>
                     <div className="theme-preview-row">
-                      <span className="theme-preview-badge danger">오류</span>
-                      <span className="theme-preview-badge warning">경고</span>
-                      <span className="theme-preview-badge success">성공</span>
-                      <span className="theme-preview-badge info">정보</span>
+                      <span className="theme-preview-badge danger">
+                        {t("appearance.preview.danger")}
+                      </span>
+                      <span className="theme-preview-badge warning">
+                        {t("appearance.preview.warning")}
+                      </span>
+                      <span className="theme-preview-badge success">
+                        {t("appearance.preview.success")}
+                      </span>
+                      <span className="theme-preview-badge info">
+                        {t("appearance.preview.info")}
+                      </span>
                     </div>
-                    <p className="theme-preview-input">입력 예시</p>
+                    <p className="theme-preview-input">{t("appearance.preview.input")}</p>
                     <div className="theme-preview-row">
                       <span className="theme-preview-button secondary theme-preview-focus">
-                        포커스
+                        {t("appearance.preview.focus")}
                       </span>
                     </div>
                   </div>
                 ) : (
-                  <p role="status">
-                    필수 토큰 15개를 올바른 색상 형식으로 입력하면 미리보기가 표시됩니다.
-                  </p>
+                  <p role="status">{t("appearance.preview.placeholder")}</p>
                 )}
               </section>
 
               {previewWarnings.length > 0 && (
-                <div
-                  className="appearance-contrast-warning"
-                  role="note"
-                  aria-label="대비 경고"
-                >
-                  <p className="appearance-contrast-warning-head"><span aria-hidden="true">⚠</span> 대비 기준 미달 {previewWarnings.length}건</p>
-                  {previewWarnings.map((warning) => (
-                    <p key={warning}>{warning}</p>
-                  ))}
-                </div>
+                <>
+                  {/* Default ko: aria-label="대비 경고", 대비 기준 미달 {previewWarnings.length}건 */}
+                  <div
+                    className="appearance-contrast-warning"
+                    role="note"
+                    aria-label={t("appearance.contrast.warningAria")}
+                  >
+                    <p className="appearance-contrast-warning-head">
+                      <span aria-hidden="true">⚠</span>{" "}
+                      {t("appearance.contrast.warningCount", {
+                        count: previewWarnings.length,
+                      })}
+                    </p>
+                    {previewWarnings.map((warning) => (
+                      <p key={warning}>{warning}</p>
+                    ))}
+                  </div>
+                </>
               )}
               {errors.form && (
                 <p className="appearance-field-error" role="alert">
@@ -745,11 +811,13 @@ export function AppearanceSettings() {
               )}
               <div className="appearance-actions">
                 <Button type="submit" variant="primary" size="sm">
-                  {editingId ? "변경 저장" : "커스텀 컬러 스킴 추가"}
+                  {editingId
+                    ? t("appearance.dialog.saveEdit")
+                    : t("appearance.dialog.addTitle")}
                 </Button>
                 {editingId && (
                   <Button type="button" variant="ghost" size="sm" onClick={closeForm}>
-                    수정 취소
+                    {t("appearance.dialog.cancelEdit")}
                   </Button>
                 )}
               </div>

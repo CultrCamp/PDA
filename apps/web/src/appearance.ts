@@ -1,4 +1,6 @@
 import { APACHE_2_0_LICENSE_TEXT } from "./themeLicenses.ts";
+import { t } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
 // Re-exported so theme consumers can reach the verbatim license text through
 // the appearance module alongside the preset provenance constants.
@@ -362,21 +364,65 @@ export function deriveColorTokens(colors: PaletteColors): Record<string, string>
 }
 
 export function contrastWarnings(colors: PaletteColors): string[] {
-  const checks: Array<{ label: string; foreground: string; background: string; minimum: number }> = [
-    { label: "본문/배경", foreground: colors.text, background: colors.base, minimum: 4.5 },
-    { label: "보조 텍스트/배경", foreground: colors.subtext1, background: colors.base, minimum: 4.5 },
-    { label: "본문/표면", foreground: colors.text, background: colors.mantle, minimum: 4.5 },
-    { label: "본문/입력 표면", foreground: colors.text, background: colors.surface0, minimum: 4.5 },
-    { label: "주요 강조/배경", foreground: colors.mauve, background: colors.base, minimum: 4.5 },
-    { label: "주요 버튼 텍스트/강조", foreground: colors.base, background: colors.mauve, minimum: 4.5 },
-    { label: "포커스/배경", foreground: colors.blue, background: colors.base, minimum: 3 },
+  const checks: Array<{
+    labelKey: MessageKey;
+    foreground: string;
+    background: string;
+    minimum: number;
+  }> = [
+    {
+      labelKey: "appearance.contrast.check.textBase",
+      foreground: colors.text,
+      background: colors.base,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.textMutedBase",
+      foreground: colors.subtext1,
+      background: colors.base,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.textSurface",
+      foreground: colors.text,
+      background: colors.mantle,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.textSurface2",
+      foreground: colors.text,
+      background: colors.surface0,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.primaryBase",
+      foreground: colors.mauve,
+      background: colors.base,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.onPrimaryPrimary",
+      foreground: colors.base,
+      background: colors.mauve,
+      minimum: 4.5,
+    },
+    {
+      labelKey: "appearance.contrast.check.focusBase",
+      foreground: colors.blue,
+      background: colors.base,
+      minimum: 3,
+    },
   ];
   const warnings: string[] = [];
   for (const check of checks) {
     const ratio = contrastRatio(check.foreground, check.background);
     if (ratio < check.minimum) {
       warnings.push(
-        `${check.label} 대비가 낮습니다 (${ratio.toFixed(2)}:1, 최소 ${check.minimum}:1). 저장과 선택은 가능합니다.`,
+        t("appearance.contrast.v1Warning", {
+          label: t(check.labelKey),
+          ratio: ratio.toFixed(2),
+          minimum: check.minimum,
+        }),
       );
     }
   }
@@ -450,10 +496,10 @@ export type CustomSkinValidation =
   | { ok: false; errors: SkinValidationErrors };
 
 function skinNameError(label: string, value: string): string | null {
-  if (!value) return `${label} 이름을 입력해 주세요.`;
-  if (value.includes("/")) return `${label} 이름에 '/'를 사용할 수 없습니다.`;
+  if (!value) return t("appearance.validation.nameRequired", { label });
+  if (value.includes("/")) return t("appearance.validation.nameSlash", { label });
   if (value.length > MAX_SKIN_NAME_LENGTH) {
-    return `${label} 이름은 ${MAX_SKIN_NAME_LENGTH}자 이하여야 합니다.`;
+    return t("appearance.validation.nameTooLong", { label, max: MAX_SKIN_NAME_LENGTH });
   }
   return null;
 }
@@ -471,23 +517,23 @@ export function validateCustomSkin(
   const scheme = typeof source.scheme === "string" ? source.scheme.trim() : "";
   const palette = typeof source.palette === "string" ? source.palette.trim() : "";
 
-  const schemeError = skinNameError("스킴", scheme);
+  const schemeError = skinNameError(t("appearance.validation.schemeLabel"), scheme);
   const reservedScheme = RESERVED_SCHEME_NAMES.find(
     (name) => name.toLowerCase() === scheme.toLowerCase(),
   );
   if (schemeError) {
     errors.scheme = schemeError;
   } else if (reservedScheme) {
-    errors.scheme = `${reservedScheme}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`;
+    errors.scheme = t("appearance.validation.reservedScheme", { scheme: reservedScheme });
   }
 
-  const paletteError = skinNameError("팔레트", palette);
+  const paletteError = skinNameError(t("appearance.validation.paletteLabel"), palette);
   if (paletteError) errors.palette = paletteError;
 
   const brightness =
     source.brightness === "light" || source.brightness === "dark" ? source.brightness : null;
   if (!brightness) {
-    errors.brightness = "밝기 구분은 light 또는 dark여야 합니다.";
+    errors.brightness = t("appearance.validation.brightness");
   }
 
   const rawColors =
@@ -499,7 +545,7 @@ export function validateCustomSkin(
   for (const key of PALETTE_COLOR_KEYS) {
     const normalized = normalizeHexColor(rawColors[key]);
     if (!normalized) {
-      colorErrors[key] = "6자리 16진수 색 값이어야 합니다 (예: #1e1e2e).";
+      colorErrors[key] = t("appearance.validation.colorHex6");
     } else {
       colors[key] = normalized;
     }
@@ -510,7 +556,7 @@ export function validateCustomSkin(
   if (!errors.scheme && !errors.palette && id) {
     const duplicate = existingSkins.some((skin) => skin.id === id && skin.id !== excludeId);
     if (duplicate) {
-      errors.palette = `이미 존재하는 스킨입니다: ${id}`;
+      errors.palette = t("appearance.validation.duplicateSkin", { id });
     }
   }
 
@@ -598,10 +644,10 @@ export function withCustomSkin(
   let customSkins: ColorSkin[];
   if (editingId) {
     if (isBuiltinSkinId(editingId)) {
-      return { ok: false, errors: { form: "내장 팔레트는 수정할 수 없습니다." } };
+      return { ok: false, errors: { form: t("appearance.validation.builtinSkinEdit") } };
     }
     if (!state.customSkins.some((item) => item.id === editingId)) {
-      return { ok: false, errors: { form: "수정할 커스텀 컬러 스킴을 찾을 수 없습니다." } };
+      return { ok: false, errors: { form: t("appearance.validation.customSkinNotFound") } };
     }
     customSkins = state.customSkins.map((item) => (item.id === editingId ? skin : item));
   } else {
@@ -945,7 +991,7 @@ function prototypeKeyErrors(
   for (const key of PROTOTYPE_POLLUTION_KEYS) {
     if (Object.hasOwn(record, key)) {
       const field = prefix ? `${prefix}.${key}` : key;
-      errors.push(themeError(field, "prototype_key", `허용할 수 없는 키입니다: ${key}`));
+      errors.push(themeError(field, "prototype_key", t("appearance.validation.prototypeKey", { key })));
     }
   }
   return errors;
@@ -976,7 +1022,7 @@ export function parseThemeDefinition(
   if (!isPlainObject(input)) {
     return {
       ok: false,
-      errors: [themeError("form", "invalid_input", "테마 정의는 JSON 객체여야 합니다.")],
+      errors: [themeError("form", "invalid_input", t("appearance.validation.themeObject"))],
     };
   }
 
@@ -987,7 +1033,7 @@ export function parseThemeDefinition(
         themeError(
           "form",
           "input_too_large",
-          `테마 정의는 최대 ${MAX_THEME_DEFINITION_KEYS}개 필드만 가질 수 있습니다.`,
+          t("appearance.validation.themeTooManyFields", { max: MAX_THEME_DEFINITION_KEYS }),
         ),
       ],
     };
@@ -1004,7 +1050,7 @@ export function parseThemeDefinition(
         themeError(
           "schemaVersion",
           "legacy_schema_version",
-          "레거시 스키마 버전입니다. v2 테마 정의로 변환해야 합니다.",
+          t("appearance.validation.legacySchema"),
         ),
       ],
     };
@@ -1016,7 +1062,9 @@ export function parseThemeDefinition(
         themeError(
           "schemaVersion",
           "unsupported_schema_version",
-          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+          t("appearance.validation.unsupportedSchema", {
+            versions: SUPPORTED_THEME_SCHEMA_VERSIONS.join(", "),
+          }),
         ),
       ],
     };
@@ -1029,14 +1077,14 @@ export function parseThemeDefinition(
   // check applies to the scheme name only, as in validateCustomSkin.
   const scheme = typeof input.scheme === "string" ? input.scheme.trim() : "";
   let schemeOk = true;
-  const schemeError = skinNameError("스킴", scheme);
+  const schemeError = skinNameError(t("appearance.validation.schemeLabel"), scheme);
   if (schemeError) {
     schemeOk = false;
     errors.push(themeError("scheme", "invalid_scheme", schemeError));
   } else if (isUnsafeThemeText(scheme)) {
     schemeOk = false;
     errors.push(
-      themeError("scheme", "unsafe_text", "스킴 이름에 사용할 수 없는 문자가 포함되어 있습니다."),
+      themeError("scheme", "unsafe_text", t("appearance.validation.schemeUnsafe")),
     );
   } else if (!allowReservedScheme) {
     const reservedScheme = RESERVED_SCHEME_NAMES.find(
@@ -1048,7 +1096,7 @@ export function parseThemeDefinition(
         themeError(
           "scheme",
           "reserved_scheme",
-          `${reservedScheme}은(는) 내장 스킴 이름이라 사용할 수 없습니다.`,
+          t("appearance.validation.reservedScheme", { scheme: reservedScheme }),
         ),
       );
     }
@@ -1056,14 +1104,14 @@ export function parseThemeDefinition(
 
   const palette = typeof input.palette === "string" ? input.palette.trim() : "";
   let paletteOk = true;
-  const paletteError = skinNameError("팔레트", palette);
+  const paletteError = skinNameError(t("appearance.validation.paletteLabel"), palette);
   if (paletteError) {
     paletteOk = false;
     errors.push(themeError("palette", "invalid_palette", paletteError));
   } else if (isUnsafeThemeText(palette)) {
     paletteOk = false;
     errors.push(
-      themeError("palette", "unsafe_text", "팔레트 이름에 사용할 수 없는 문자가 포함되어 있습니다."),
+      themeError("palette", "unsafe_text", t("appearance.validation.paletteUnsafe")),
     );
   }
 
@@ -1076,7 +1124,7 @@ export function parseThemeDefinition(
     if (providedId !== canonicalId) {
       idOk = false;
       errors.push(
-        themeError("id", "invalid_id", "스킴 ID는 {스킴}/{팔레트} 형식과 일치해야 합니다."),
+        themeError("id", "invalid_id", t("appearance.validation.schemeIdFormat")),
       );
     }
   }
@@ -1087,7 +1135,7 @@ export function parseThemeDefinition(
     const duplicate = existingIds.some((existing) => existing === id && existing !== excludeId);
     if (duplicate) {
       idOk = false;
-      errors.push(themeError("id", "duplicate_id", `이미 존재하는 스킴입니다: ${id}`));
+      errors.push(themeError("id", "duplicate_id", t("appearance.validation.duplicateScheme", { id })));
     }
   }
 
@@ -1096,7 +1144,7 @@ export function parseThemeDefinition(
   if (input.displayName !== undefined) {
     if (typeof input.displayName !== "string") {
       errors.push(
-        themeError("displayName", "invalid_display_name", "표시 이름은 문자열이어야 합니다."),
+        themeError("displayName", "invalid_display_name", t("appearance.validation.displayNameString")),
       );
     } else {
       const trimmedName = input.displayName.trim();
@@ -1105,7 +1153,9 @@ export function parseThemeDefinition(
           themeError(
             "displayName",
             "invalid_display_name",
-            `표시 이름은 ${MAX_THEME_DISPLAY_NAME_LENGTH}자 이하여야 합니다.`,
+            t("appearance.validation.displayNameTooLong", {
+              max: MAX_THEME_DISPLAY_NAME_LENGTH,
+            }),
           ),
         );
       } else if (trimmedName.length > 0) {
@@ -1114,7 +1164,7 @@ export function parseThemeDefinition(
             themeError(
               "displayName",
               "unsafe_text",
-              "표시 이름에 사용할 수 없는 문자가 포함되어 있습니다.",
+              t("appearance.validation.displayNameUnsafe"),
             ),
           );
         } else {
@@ -1128,7 +1178,7 @@ export function parseThemeDefinition(
     input.brightness === "light" || input.brightness === "dark" ? input.brightness : null;
   if (brightness === null) {
     errors.push(
-      themeError("brightness", "invalid_brightness", "밝기 구분은 light 또는 dark여야 합니다."),
+      themeError("brightness", "invalid_brightness", t("appearance.validation.brightness")),
     );
   }
 
@@ -1136,7 +1186,7 @@ export function parseThemeDefinition(
   let tokens: RequiredThemeTokens | undefined;
   const rawTokens = input.tokens;
   if (!isPlainObject(rawTokens)) {
-    errors.push(themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다."));
+    errors.push(themeError("tokens", "invalid_input", t("appearance.validation.tokensObject")));
   } else {
     const tokenPrototypeErrors = prototypeKeyErrors(rawTokens, "tokens");
     if (tokenPrototypeErrors.length > 0) {
@@ -1150,7 +1200,7 @@ export function parseThemeDefinition(
     for (const key of unknownTokenKeys) {
       const label = truncateFieldKey(key);
       errors.push(
-        themeError(`tokens.${label}`, "unknown_token", `알 수 없는 토큰 키입니다: ${label}`),
+        themeError(`tokens.${label}`, "unknown_token", t("appearance.validation.unknownToken", { label })),
       );
     }
 
@@ -1158,7 +1208,7 @@ export function parseThemeDefinition(
     for (const key of REQUIRED_TOKEN_KEYS) {
       if (!Object.hasOwn(rawTokens, key)) {
         errors.push(
-          themeError(`tokens.${key}`, "missing_token", `필수 토큰이 누락되었습니다: ${key}`),
+          themeError(`tokens.${key}`, "missing_token", t("appearance.validation.missingToken", { key })),
         );
         continue;
       }
@@ -1171,7 +1221,7 @@ export function parseThemeDefinition(
             themeError(
               `tokens.${key}`,
               "opaque_token_alpha",
-              `${key} 토큰은 알파 채널을 사용할 수 없습니다 (#rrggbb만 허용).`,
+              t("appearance.validation.opaqueTokenAlpha", { key }),
             ),
           );
         } else {
@@ -1179,7 +1229,7 @@ export function parseThemeDefinition(
             themeError(
               `tokens.${key}`,
               "invalid_color",
-              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+              t("appearance.validation.colorHex8"),
             ),
           );
         }
@@ -1197,7 +1247,7 @@ export function parseThemeDefinition(
   const rawOverrides = input.overrides;
   if (rawOverrides !== undefined) {
     if (!isPlainObject(rawOverrides)) {
-      errors.push(themeError("overrides", "invalid_input", "오버라이드는 객체여야 합니다."));
+      errors.push(themeError("overrides", "invalid_input", t("appearance.validation.overridesObject")));
     } else {
       const overridePrototypeErrors = prototypeKeyErrors(rawOverrides, "overrides");
       if (overridePrototypeErrors.length > 0) {
@@ -1214,7 +1264,7 @@ export function parseThemeDefinition(
             themeError(
               `overrides.${label}`,
               "required_token_override",
-              `필수 토큰은 오버라이드할 수 없습니다: ${key}`,
+              t("appearance.validation.requiredTokenOverride", { key }),
             ),
           );
         } else if (COMPOSITE_TOKEN_KEY_SET.has(key)) {
@@ -1222,7 +1272,7 @@ export function parseThemeDefinition(
             themeError(
               `overrides.${label}`,
               "composite_token_override",
-              `합성 토큰은 오버라이드할 수 없습니다: ${key}`,
+              t("appearance.validation.compositeTokenOverride", { key }),
             ),
           );
         } else if (!SEMANTIC_TOKEN_KEY_SET.has(key)) {
@@ -1230,7 +1280,7 @@ export function parseThemeDefinition(
             themeError(
               `overrides.${label}`,
               "unknown_override_key",
-              `알 수 없는 오버라이드 토큰입니다: ${label}`,
+              t("appearance.validation.unknownOverrideToken", { label }),
             ),
           );
         }
@@ -1245,7 +1295,7 @@ export function parseThemeDefinition(
             themeError(
               `overrides.${key}`,
               "invalid_color",
-              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+              t("appearance.validation.colorHex8"),
             ),
           );
           continue;
@@ -1261,13 +1311,13 @@ export function parseThemeDefinition(
   const rawSource = input.source;
   if (rawSource !== undefined) {
     if (!isPlainObject(rawSource)) {
-      errors.push(themeError("source", "invalid_input", "출처 메타데이터는 객체여야 합니다."));
+      errors.push(themeError("source", "invalid_input", t("appearance.validation.sourceObject")));
     } else if (Object.keys(rawSource).length > MAX_THEME_SOURCE_KEYS) {
       errors.push(
         themeError(
           "source",
           "input_too_large",
-          `출처 메타데이터는 최대 ${MAX_THEME_SOURCE_KEYS}개 필드만 가질 수 있습니다.`,
+          t("appearance.validation.sourceTooManyFields", { max: MAX_THEME_SOURCE_KEYS }),
         ),
       );
       return { ok: false, errors };
@@ -1288,7 +1338,7 @@ export function parseThemeDefinition(
             themeError(
               `source.${key}`,
               "invalid_source_field",
-              "출처 메타데이터는 문자열이어야 합니다.",
+              t("appearance.validation.sourceString"),
             ),
           );
           continue;
@@ -1300,7 +1350,7 @@ export function parseThemeDefinition(
             themeError(
               `source.${key}`,
               "invalid_source_field",
-              `출처 메타데이터는 ${MAX_THEME_SOURCE_FIELD_LENGTH}자 이하여야 합니다.`,
+              t("appearance.validation.sourceTooLong", { max: MAX_THEME_SOURCE_FIELD_LENGTH }),
             ),
           );
           continue;
@@ -1310,7 +1360,7 @@ export function parseThemeDefinition(
             themeError(
               `source.${key}`,
               "unsafe_text",
-              "출처 메타데이터에 사용할 수 없는 문자가 포함되어 있습니다.",
+              t("appearance.validation.sourceUnsafe"),
             ),
           );
           continue;
@@ -1540,6 +1590,18 @@ export const DERIVED_TOKEN_DEPENDENCIES: Readonly<
   ) as Record<DerivedTokenKey, readonly SemanticTokenKey[]>,
 );
 
+type TokenGraphErrorCode = "unknown_dependency" | "circular_dependency";
+
+class TokenGraphError extends Error {
+  readonly code: TokenGraphErrorCode;
+
+  constructor(code: TokenGraphErrorCode, message: string) {
+    super(message);
+    this.name = "TokenGraphError";
+    this.code = code;
+  }
+}
+
 function orderTokenGraph(dependencies: Readonly<Record<string, readonly string[]>>): string[] {
   const keys = Object.keys(dependencies);
   const keySet = new Set(keys);
@@ -1553,7 +1615,10 @@ function orderTokenGraph(dependencies: Readonly<Record<string, readonly string[]
     if (current === "visiting") {
       const start = stack.indexOf(key);
       const cyclePath = [...stack.slice(start), key].join(" -> ");
-      throw new Error(`토큰 의존 그래프에 순환 참조가 있습니다: ${cyclePath}`);
+      throw new TokenGraphError(
+        "circular_dependency",
+        t("appearance.validation.circularDependency", { path: cyclePath }),
+      );
     }
     state.set(key, "visiting");
     stack.push(key);
@@ -1561,7 +1626,10 @@ function orderTokenGraph(dependencies: Readonly<Record<string, readonly string[]
       if (keySet.has(dependency)) {
         visit(dependency);
       } else if (!REQUIRED_TOKEN_KEY_SET.has(dependency)) {
-        throw new Error(`의존 그래프에 없는 토큰을 참조했습니다: ${dependency}`);
+        throw new TokenGraphError(
+          "unknown_dependency",
+          t("appearance.validation.unknownDependency", { dependency }),
+        );
       }
     }
     stack.pop();
@@ -1581,7 +1649,7 @@ export function resolveDerivedTokenOrder(
 
 export function pickContrast(background: string, candidates: readonly string[]): string {
   if (candidates.length === 0) {
-    throw new Error("대비 후보 색상이 비어 있습니다.");
+    throw new Error(t("appearance.validation.contrastCandidatesEmpty"));
   }
   let best = candidates[0];
   let bestRatio = contrastRatio(best, background);
@@ -1612,7 +1680,7 @@ function alphaColor(color: string, alpha: number): string {
   } else {
     const hexMatch = HEX_RGB_COLOR_PATTERN.exec(trimmed);
     if (!hexMatch) {
-      throw new Error(`알파 색상을 계산할 수 없는 색 값입니다: ${color}`);
+      throw new Error(t("appearance.validation.alphaColorInvalid", { color }));
     }
     const hex = hexMatch[1];
     r = Number.parseInt(hex.slice(0, 2), 16);
@@ -1620,7 +1688,7 @@ function alphaColor(color: string, alpha: number): string {
     b = Number.parseInt(hex.slice(4, 6), 16);
   }
   if (r > 255 || g > 255 || b > 255) {
-    throw new Error(`알파 색상의 RGB 채널이 범위를 벗어났습니다: ${color}`);
+    throw new Error(t("appearance.validation.alphaColorRange", { color }));
   }
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
 }
@@ -1703,7 +1771,7 @@ function computeDerivedToken(
         0.85,
       )} 0%, ${readToken("surface")} 100%)`;
     default:
-      throw new Error(`알 수 없는 파생 토큰입니다: ${String(token)}`);
+      throw new Error(t("appearance.validation.unknownDerivedToken", { token: String(token) }));
   }
 }
 
@@ -1711,7 +1779,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   if (!isPlainObject(input)) {
     return {
       ok: false,
-      errors: [themeError("form", "invalid_input", "테마 토큰 입력은 JSON 객체여야 합니다.")],
+      errors: [themeError("form", "invalid_input", t("appearance.validation.tokenInputObject"))],
     };
   }
   const record: Record<string, unknown> = input;
@@ -1728,7 +1796,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
         themeError(
           "schemaVersion",
           "legacy_schema_version",
-          "레거시 스키마 버전입니다. v2 테마 정의로 변환해야 합니다.",
+          t("appearance.validation.legacySchema"),
         ),
       );
     } else if (schemaKind === "unsupported") {
@@ -1736,7 +1804,9 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
         themeError(
           "schemaVersion",
           "unsupported_schema_version",
-          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+          t("appearance.validation.unsupportedSchema", {
+            versions: SUPPORTED_THEME_SCHEMA_VERSIONS.join(", "),
+          }),
         ),
       );
     }
@@ -1745,7 +1815,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   let requiredTokens: RequiredThemeTokens | undefined;
   const rawTokens = record.tokens;
   if (!isPlainObject(rawTokens)) {
-    errors.push(themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다."));
+    errors.push(themeError("tokens", "invalid_input", t("appearance.validation.tokensObject")));
   } else {
     const tokenPrototypeErrors = prototypeKeyErrors(rawTokens, "tokens");
     if (tokenPrototypeErrors.length > 0) {
@@ -1759,7 +1829,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
     for (const key of unknownTokenKeys) {
       const label = truncateFieldKey(key);
       errors.push(
-        themeError(`tokens.${label}`, "unknown_token", `알 수 없는 토큰 키입니다: ${label}`),
+        themeError(`tokens.${label}`, "unknown_token", t("appearance.validation.unknownToken", { label })),
       );
     }
 
@@ -1767,7 +1837,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
     for (const key of REQUIRED_TOKEN_KEYS) {
       if (!Object.hasOwn(rawTokens, key)) {
         errors.push(
-          themeError(`tokens.${key}`, "missing_token", `필수 토큰이 누락되었습니다: ${key}`),
+          themeError(`tokens.${key}`, "missing_token", t("appearance.validation.missingToken", { key })),
         );
         continue;
       }
@@ -1780,7 +1850,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `tokens.${key}`,
               "opaque_token_alpha",
-              `${key} 토큰은 알파 채널을 사용할 수 없습니다 (#rrggbb만 허용).`,
+              t("appearance.validation.opaqueTokenAlpha", { key }),
             ),
           );
         } else {
@@ -1788,7 +1858,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `tokens.${key}`,
               "invalid_color",
-              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+              t("appearance.validation.colorHex8"),
             ),
           );
         }
@@ -1805,7 +1875,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   const rawOverrides = record.overrides;
   if (rawOverrides !== undefined) {
     if (!isPlainObject(rawOverrides)) {
-      errors.push(themeError("overrides", "invalid_input", "오버라이드는 객체여야 합니다."));
+      errors.push(themeError("overrides", "invalid_input", t("appearance.validation.overridesObject")));
     } else {
       const overridePrototypeErrors = prototypeKeyErrors(rawOverrides, "overrides");
       if (overridePrototypeErrors.length > 0) {
@@ -1822,7 +1892,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `overrides.${label}`,
               "required_token_override",
-              `필수 토큰은 오버라이드할 수 없습니다: ${key}`,
+              t("appearance.validation.requiredTokenOverride", { key }),
             ),
           );
         } else if (COMPOSITE_TOKEN_KEY_SET.has(key)) {
@@ -1830,7 +1900,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `overrides.${label}`,
               "composite_token_override",
-              `합성 토큰은 오버라이드할 수 없습니다: ${key}`,
+              t("appearance.validation.compositeTokenOverride", { key }),
             ),
           );
         } else if (!SEMANTIC_TOKEN_KEY_SET.has(key)) {
@@ -1838,7 +1908,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `overrides.${label}`,
               "unknown_override_key",
-              `알 수 없는 오버라이드 토큰입니다: ${label}`,
+              t("appearance.validation.unknownOverrideToken", { label }),
             ),
           );
         }
@@ -1853,7 +1923,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
             themeError(
               `overrides.${key}`,
               "invalid_color",
-              "6자리 또는 8자리 16진수 색 값이어야 합니다 (예: #1e1e2e).",
+              t("appearance.validation.colorHex8"),
             ),
           );
           continue;
@@ -1868,7 +1938,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   if (!requiredTokens) {
     return {
       ok: false,
-      errors: [themeError("tokens", "invalid_input", "필수 토큰은 객체여야 합니다.")],
+      errors: [themeError("tokens", "invalid_input", t("appearance.validation.tokensObject"))],
     };
   }
 
@@ -1876,10 +1946,11 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
     orderTokenGraph(DERIVED_TOKEN_DEPENDENCIES);
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "토큰 의존 그래프를 검증할 수 없습니다.";
-    const code: ThemeValidationErrorCode = message.startsWith("의존 그래프에 없는 토큰")
-      ? "unknown_dependency"
-      : "circular_dependency";
+      error instanceof Error
+        ? error.message
+        : t("appearance.validation.dependencyGraphFailed");
+    const code: ThemeValidationErrorCode =
+      error instanceof TokenGraphError ? error.code : "circular_dependency";
     return { ok: false, errors: [themeError("tokens", code, message)] };
   }
 
@@ -1890,7 +1961,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   const readToken = (key: SemanticTokenKey): string => {
     const value = resolvedTokens[key];
     if (value === undefined) {
-      throw new Error(`토큰을 해석할 수 없습니다: ${key}`);
+      throw new Error(t("appearance.validation.tokenUnresolvable", { key }));
     }
     return value;
   };
@@ -1910,7 +1981,7 @@ export function resolveThemeTokens(input: ThemeTokenInput): ThemeTokenResolution
   for (const key of SEMANTIC_TOKEN_KEYS) {
     const value = resolvedTokens[key];
     if (value === undefined) {
-      throw new Error(`토큰을 해석할 수 없습니다: ${key}`);
+      throw new Error(t("appearance.validation.tokenUnresolvable", { key }));
     }
     themeRecord[key] = value;
   }
@@ -1923,7 +1994,7 @@ export function resolvedThemeCssVariables(theme: ResolvedTheme): Readonly<Record
   for (const token of SEMANTIC_TOKEN_KEYS) {
     const value = Object.hasOwn(theme, token) ? theme[token] : undefined;
     if (typeof value !== "string" || value.trim().length === 0) {
-      throw new Error(`해석된 테마에 토큰이 없습니다: ${token}`);
+      throw new Error(t("appearance.validation.resolvedTokenMissing", { token }));
     }
     variables[TOKEN_CSS_VAR_NAMES[token]] = value;
   }
@@ -1992,7 +2063,7 @@ export function adaptLegacyColorSkinToV2(
   if (!isPlainObject(input)) {
     return {
       ok: false,
-      errors: [themeError("form", "invalid_input", "레거시 컬러 스킴은 JSON 객체여야 합니다.")],
+      errors: [themeError("form", "invalid_input", t("appearance.validation.legacySkinObject"))],
     };
   }
 
@@ -2004,7 +2075,7 @@ export function adaptLegacyColorSkinToV2(
         themeError(
           "schemaVersion",
           "invalid_input",
-          "이미 v2 스키마 버전인 테마 정의입니다. 레거시 변환이 필요하지 않습니다.",
+          t("appearance.validation.alreadyV2"),
         ),
       ],
     };
@@ -2016,7 +2087,9 @@ export function adaptLegacyColorSkinToV2(
         themeError(
           "schemaVersion",
           "unsupported_schema_version",
-          `지원하지 않는 스키마 버전입니다. 지원 버전: ${SUPPORTED_THEME_SCHEMA_VERSIONS.join(", ")}`,
+          t("appearance.validation.unsupportedSchema", {
+            versions: SUPPORTED_THEME_SCHEMA_VERSIONS.join(", "),
+          }),
         ),
       ],
     };
@@ -2026,7 +2099,7 @@ export function adaptLegacyColorSkinToV2(
   if (!colors) {
     return {
       ok: false,
-      errors: [themeError("tokens", "invalid_color", "레거시 26색 팔레트 값이 올바르지 않습니다.")],
+      errors: [themeError("tokens", "invalid_color", t("appearance.validation.legacyPaletteInvalid"))],
     };
   }
 
@@ -2113,7 +2186,9 @@ export function migrateAppearanceRecordToV2(
         themeError(
           "version",
           "unsupported_schema_version",
-          `지원하지 않는 저장 레코드 버전입니다. 지원 버전: ${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+          t("appearance.validation.unsupportedRecordVersion", {
+            versions: `${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+          }),
         ),
       ],
     };
@@ -2139,7 +2214,9 @@ export function migrateAppearanceRecordToV2(
           themeError(
             `customSkins[${index}].schemaVersion`,
             "unsupported_schema_version",
-            `지원하지 않는 스키마 버전입니다. 지원 버전: ${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+            t("appearance.validation.unsupportedSchema", {
+              versions: `${APPEARANCE_STORAGE_VERSION}, ${APPEARANCE_STORAGE_VERSION_V2}`,
+            }),
           ),
         ],
       };
@@ -2259,7 +2336,7 @@ export function migrateStoredAppearanceToV2(
   } catch (error) {
     return failedAppearanceMigration({
       kind: "storage",
-      message: storageFailureMessage("저장된 외관 정보를 읽지 못했습니다", error),
+      message: storageFailureMessage(t("appearance.storage.readFailed"), error),
     });
   }
   if (typeof raw !== "string" || raw.length === 0) {
@@ -2283,7 +2360,7 @@ export function migrateStoredAppearanceToV2(
   } catch (error) {
     return failedAppearanceMigration({
       kind: "storage",
-      message: storageFailureMessage("기존 v1 백업을 확인하지 못했습니다", error),
+      message: storageFailureMessage(t("appearance.storage.backupReadFailed"), error),
     });
   }
   if (typeof existingBackup !== "string" || existingBackup.length === 0) {
@@ -2292,7 +2369,7 @@ export function migrateStoredAppearanceToV2(
     } catch (error) {
       return failedAppearanceMigration({
         kind: "storage",
-        message: storageFailureMessage("v1 백업을 저장하지 못했습니다", error),
+        message: storageFailureMessage(t("appearance.storage.backupWriteFailed"), error),
       });
     }
   }
@@ -2311,7 +2388,7 @@ export function migrateStoredAppearanceToV2(
     rollback();
     return failedAppearanceMigration({
       kind: "storage",
-      message: storageFailureMessage("v2 외관 레코드를 저장하지 못했습니다", error),
+      message: storageFailureMessage(t("appearance.storage.v2WriteFailed"), error),
     });
   }
 
@@ -2322,14 +2399,14 @@ export function migrateStoredAppearanceToV2(
     rollback();
     return failedAppearanceMigration({
       kind: "storage",
-      message: storageFailureMessage("v2 외관 레코드 저장을 확인하지 못했습니다", error),
+      message: storageFailureMessage(t("appearance.storage.v2VerifyFailed"), error),
     });
   }
   if (readBack !== recordV2) {
     rollback();
     return failedAppearanceMigration({
       kind: "storage",
-      message: "v2 외관 레코드 저장 결과가 일치하지 않습니다.",
+      message: t("appearance.storage.v2Mismatch"),
     });
   }
 
@@ -2360,7 +2437,7 @@ function resolveDefaultTheme(): ResolvedTheme {
     const resolution = resolveThemeTokens(adaptation.theme);
     if (resolution.ok) return resolution.theme;
   }
-  throw new Error("기본 테마를 해석할 수 없습니다.");
+  throw new Error(t("appearance.validation.defaultThemeUnresolvable"));
 }
 
 // Resolves any skin (legacy v1 26-color palette or v2 Theme Definition) into a
@@ -2696,15 +2773,15 @@ export function withCustomTheme(
   const isEdit = typeof editingId === "string" && editingId.length > 0;
   if (isEdit) {
     if (isBuiltinSkinId(editingId)) {
-      return { ok: false, errors: { form: "내장 컬러 스킴은 수정할 수 없습니다." } };
+      return { ok: false, errors: { form: t("appearance.validation.builtinThemeEdit") } };
     }
     if (!state.customSkins.some((theme) => theme.id === editingId)) {
-      return { ok: false, errors: { form: "수정할 커스텀 컬러 스킴을 찾을 수 없습니다." } };
+      return { ok: false, errors: { form: t("appearance.validation.customSkinNotFound") } };
     }
   } else if (state.customSkins.length >= MAX_CUSTOM_THEMES) {
     return {
       ok: false,
-      errors: { form: "커스텀 컬러 스킴은 최대 64개까지 저장할 수 있습니다." },
+      errors: { form: t("appearance.validation.customThemeLimit", { max: MAX_CUSTOM_THEMES }) },
     };
   }
 
@@ -2778,7 +2855,7 @@ interface ParsedColorChannels {
 
 function parseColorChannels(color: string): ParsedColorChannels {
   if (typeof color !== "string") {
-    throw new Error(`색 값을 해석할 수 없습니다: ${String(color)}`);
+    throw new Error(t("appearance.validation.colorUnparsable", { color: String(color) }));
   }
   const trimmed = color.trim();
   const hexMatch = COMPOSITE_HEX_PATTERN.exec(trimmed);
@@ -2798,12 +2875,12 @@ function parseColorChannels(color: string): ParsedColorChannels {
     const g = Number.parseInt(rgbaMatch[2], 10);
     const b = Number.parseInt(rgbaMatch[3], 10);
     if (r > 255 || g > 255 || b > 255) {
-      throw new Error(`색 값의 RGB 채널이 범위를 벗어났습니다: ${color}`);
+      throw new Error(t("appearance.validation.colorChannelRange", { color }));
     }
     const alpha = Number.parseFloat(rgbaMatch[4]);
     return { r, g, b, a: Math.max(0, Math.min(1, alpha)) };
   }
-  throw new Error(`색 값을 해석할 수 없습니다: ${color}`);
+  throw new Error(t("appearance.validation.colorUnparsable", { color }));
 }
 
 // sRGB alpha composite of `color` over an opaque `background`, returned as a
@@ -2813,7 +2890,7 @@ export function compositeColorOver(color: string, background: string): string {
   const foreground = parseColorChannels(color);
   const base = parseColorChannels(background);
   if (base.a !== 1) {
-    throw new Error(`배경 색은 불투명해야 합니다: ${background}`);
+    throw new Error(t("appearance.validation.backgroundOpaque", { color: background }));
   }
   const r = Math.round(foreground.r * foreground.a + base.r * (1 - foreground.a));
   const g = Math.round(foreground.g * foreground.a + base.g * (1 - foreground.a));
@@ -2823,7 +2900,7 @@ export function compositeColorOver(color: string, background: string): string {
 
 function contrastCheck(
   id: string,
-  label: string,
+  labelKey: MessageKey,
   foregroundToken: SemanticTokenKey,
   backgroundToken: SemanticTokenKey,
   effectiveBaseToken: SemanticTokenKey,
@@ -2832,7 +2909,9 @@ function contrastCheck(
 ): ContrastCheckDefinition {
   return Object.freeze({
     id,
-    label,
+    get label(): string {
+      return t(labelKey);
+    },
     foregroundToken,
     backgroundToken,
     effectiveBaseToken,
@@ -2847,12 +2926,12 @@ function contrastCheck(
 // pair composites translucent foreground and background tokens over an opaque
 // base surface first.
 export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Object.freeze([
-  contrastCheck("text/base", "본문/배경", "text", "base", "base", 4.5),
-  contrastCheck("text/surface", "본문/표면", "text", "surface", "base", 4.5),
-  contrastCheck("text/surface-2", "본문/입력 표면", "text", "surface-2", "base", 4.5),
+  contrastCheck("text/base", "appearance.contrast.check.textBase", "text", "base", "base", 4.5),
+  contrastCheck("text/surface", "appearance.contrast.check.textSurface", "text", "surface", "base", 4.5),
+  contrastCheck("text/surface-2", "appearance.contrast.check.textSurface2", "text", "surface-2", "base", 4.5),
   contrastCheck(
     "text/overlay-bg@base",
-    "본문/오버레이(배경)",
+    "appearance.contrast.check.textOverlayBgBase",
     "text",
     "overlay-bg",
     "base",
@@ -2860,7 +2939,7 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "text/overlay-bg@surface",
-    "본문/오버레이(표면)",
+    "appearance.contrast.check.textOverlayBgSurface",
     "text",
     "overlay-bg",
     "surface",
@@ -2868,17 +2947,17 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "text/scrim@surface-2",
-    "본문/스크림(입력 표면)",
+    "appearance.contrast.check.textScrimSurface2",
     "text",
     "scrim",
     "surface-2",
     4.5,
   ),
-  contrastCheck("text/scrim@base", "본문/스크림(배경)", "text", "scrim", "base", 4.5),
-  contrastCheck("text-muted/base", "보조 텍스트/배경", "text-muted", "base", "base", 4.5),
+  contrastCheck("text/scrim@base", "appearance.contrast.check.textScrimBase", "text", "scrim", "base", 4.5),
+  contrastCheck("text-muted/base", "appearance.contrast.check.textMutedBase", "text-muted", "base", "base", 4.5),
   contrastCheck(
     "text-muted/surface",
-    "보조 텍스트/표면",
+    "appearance.contrast.check.textMutedSurface",
     "text-muted",
     "surface",
     "base",
@@ -2886,25 +2965,25 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "text-muted/surface-2",
-    "보조 텍스트/입력 표면",
+    "appearance.contrast.check.textMutedSurface2",
     "text-muted",
     "surface-2",
     "base",
     4.5,
   ),
-  contrastCheck("text-subtle/base", "약한 텍스트/배경", "text-subtle", "base", "base", 4.5),
+  contrastCheck("text-subtle/base", "appearance.contrast.check.textSubtleBase", "text-subtle", "base", "base", 4.5),
   contrastCheck(
     "text-subtle/surface",
-    "약한 텍스트/표면",
+    "appearance.contrast.check.textSubtleSurface",
     "text-subtle",
     "surface",
     "base",
     4.5,
   ),
-  contrastCheck("primary/base", "주요 강조/배경", "primary", "base", "base", 4.5),
+  contrastCheck("primary/base", "appearance.contrast.check.primaryBase", "primary", "base", "base", 4.5),
   contrastCheck(
     "on-primary/primary",
-    "주요 버튼 텍스트/강조",
+    "appearance.contrast.check.onPrimaryPrimary",
     "on-primary",
     "primary",
     "base",
@@ -2912,7 +2991,7 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "on-primary/primary-hover",
-    "주요 버튼 텍스트/강조 호버",
+    "appearance.contrast.check.onPrimaryPrimaryHover",
     "on-primary",
     "primary-hover",
     "base",
@@ -2920,20 +2999,20 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "on-primary/primary-active",
-    "주요 버튼 텍스트/강조 활성",
+    "appearance.contrast.check.onPrimaryPrimaryActive",
     "on-primary",
     "primary-active",
     "base",
     4.5,
   ),
-  contrastCheck("danger/danger-bg", "오류/오류 배경", "danger", "danger-bg", "base", 4.5),
-  contrastCheck("warning/warning-bg", "경고/경고 배경", "warning", "warning-bg", "base", 4.5),
-  contrastCheck("success/success-bg", "성공/성공 배경", "success", "success-bg", "base", 4.5),
-  contrastCheck("info/info-bg", "정보/정보 배경", "info", "info-bg", "base", 4.5),
-  contrastCheck("on-danger/danger", "오류 배경 위 텍스트/오류", "on-danger", "danger", "base", 4.5),
+  contrastCheck("danger/danger-bg", "appearance.contrast.check.dangerDangerBg", "danger", "danger-bg", "base", 4.5),
+  contrastCheck("warning/warning-bg", "appearance.contrast.check.warningWarningBg", "warning", "warning-bg", "base", 4.5),
+  contrastCheck("success/success-bg", "appearance.contrast.check.successSuccessBg", "success", "success-bg", "base", 4.5),
+  contrastCheck("info/info-bg", "appearance.contrast.check.infoInfoBg", "info", "info-bg", "base", 4.5),
+  contrastCheck("on-danger/danger", "appearance.contrast.check.onDangerDanger", "on-danger", "danger", "base", 4.5),
   contrastCheck(
     "on-warning/warning",
-    "경고 배경 위 텍스트/경고",
+    "appearance.contrast.check.onWarningWarning",
     "on-warning",
     "warning",
     "base",
@@ -2941,60 +3020,60 @@ export const CONTRAST_CHECK_DEFINITIONS: readonly ContrastCheckDefinition[] = Ob
   ),
   contrastCheck(
     "on-success/success",
-    "성공 배경 위 텍스트/성공",
+    "appearance.contrast.check.onSuccessSuccess",
     "on-success",
     "success",
     "base",
     4.5,
   ),
-  contrastCheck("on-info/info", "정보 배경 위 텍스트/정보", "on-info", "info", "base", 4.5),
-  contrastCheck("focus/base", "포커스/배경", "focus", "base", "base", 3),
-  contrastCheck("focus/surface", "포커스/표면", "focus", "surface", "base", 3),
-  contrastCheck("focus/surface-2", "포커스/입력 표면", "focus", "surface-2", "base", 3),
-  contrastCheck("focus/primary-soft", "포커스/강조 연한 배경", "focus", "primary-soft", "base", 3),
-  contrastCheck("border/base", "테두리/배경", "border", "base", "base", 3),
-  contrastCheck("border/surface", "테두리/표면", "border", "surface", "base", 3),
-  contrastCheck("border-strong/base", "강한 테두리/배경", "border-strong", "base", "base", 3),
+  contrastCheck("on-info/info", "appearance.contrast.check.onInfoInfo", "on-info", "info", "base", 4.5),
+  contrastCheck("focus/base", "appearance.contrast.check.focusBase", "focus", "base", "base", 3),
+  contrastCheck("focus/surface", "appearance.contrast.check.focusSurface", "focus", "surface", "base", 3),
+  contrastCheck("focus/surface-2", "appearance.contrast.check.focusSurface2", "focus", "surface-2", "base", 3),
+  contrastCheck("focus/primary-soft", "appearance.contrast.check.focusPrimarySoft", "focus", "primary-soft", "base", 3),
+  contrastCheck("border/base", "appearance.contrast.check.borderBase", "border", "base", "base", 3),
+  contrastCheck("border/surface", "appearance.contrast.check.borderSurface", "border", "surface", "base", 3),
+  contrastCheck("border-strong/base", "appearance.contrast.check.borderStrongBase", "border-strong", "base", "base", 3),
   contrastCheck(
     "input-border/input-bg@base",
-    "입력 테두리/입력 배경",
+    "appearance.contrast.check.inputBorderInputBgBase",
     "input-border",
     "input-bg",
     "base",
     3,
   ),
-  contrastCheck("danger-border/base", "오류 테두리/배경", "danger-border", "base", "base", 3),
+  contrastCheck("danger-border/base", "appearance.contrast.check.dangerBorderBase", "danger-border", "base", "base", 3),
   contrastCheck(
     "danger-border/danger-bg",
-    "오류 테두리/오류 배경",
+    "appearance.contrast.check.dangerBorderDangerBg",
     "danger-border",
     "danger-bg",
     "base",
     3,
   ),
-  contrastCheck("warning-border/base", "경고 테두리/배경", "warning-border", "base", "base", 3),
+  contrastCheck("warning-border/base", "appearance.contrast.check.warningBorderBase", "warning-border", "base", "base", 3),
   contrastCheck(
     "warning-border/warning-bg",
-    "경고 테두리/경고 배경",
+    "appearance.contrast.check.warningBorderWarningBg",
     "warning-border",
     "warning-bg",
     "base",
     3,
   ),
-  contrastCheck("success-border/base", "성공 테두리/배경", "success-border", "base", "base", 3),
+  contrastCheck("success-border/base", "appearance.contrast.check.successBorderBase", "success-border", "base", "base", 3),
   contrastCheck(
     "success-border/success-bg",
-    "성공 테두리/성공 배경",
+    "appearance.contrast.check.successBorderSuccessBg",
     "success-border",
     "success-bg",
     "base",
     3,
   ),
-  contrastCheck("info-border/base", "정보 테두리/배경", "info-border", "base", "base", 3),
-  contrastCheck("info-border/info-bg", "정보 테두리/정보 배경", "info-border", "info-bg", "base", 3),
+  contrastCheck("info-border/base", "appearance.contrast.check.infoBorderBase", "info-border", "base", "base", 3),
+  contrastCheck("info-border/info-bg", "appearance.contrast.check.infoBorderInfoBg", "info-border", "info-bg", "base", 3),
   contrastCheck(
     "text-disabled/base",
-    "비활성 텍스트/기본 표면(참고)",
+    "appearance.contrast.check.textDisabledBase",
     "text-disabled",
     "base",
     "base",
@@ -3014,9 +3093,10 @@ export function themeContrastChecks(theme: ResolvedTheme): readonly ContrastChec
     const effectiveForeground = compositeColorOver(foreground, effectiveBackground);
     const ratio = contrastRatio(effectiveForeground, effectiveBackground);
     const passed = ratio >= definition.minimum;
+    const label = definition.label;
     return {
       id: definition.id,
-      label: definition.label,
+      label,
       foregroundToken: definition.foregroundToken,
       backgroundToken: definition.backgroundToken,
       effectiveBaseToken: definition.effectiveBaseToken,
@@ -3029,7 +3109,11 @@ export function themeContrastChecks(theme: ResolvedTheme): readonly ContrastChec
       passed,
       message: passed
         ? ""
-        : `${definition.label} 대비가 낮습니다 (${ratio.toFixed(2)}:1, 최소 ${definition.minimum}:1).`,
+        : t("appearance.contrast.checkWarning", {
+            label,
+            ratio: ratio.toFixed(2),
+            minimum: definition.minimum,
+          }),
     };
   });
 }

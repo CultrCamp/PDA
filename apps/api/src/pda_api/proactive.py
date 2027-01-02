@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pda_api.server_locale import current_locale
 from pda_notifications.proactive import (
     BriefingPolicy,
     ProactiveCategoryPolicy,
@@ -26,6 +27,7 @@ from pda_notifications.proactive_store import (
     InMemoryRecentActivityReader,
     ProactivePolicyConflict,
 )
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.proactive import ProactiveConflict, ProactiveUnavailable
 from pda_worker.proactive import cancel_pending_proactive_jobs
 
@@ -163,7 +165,9 @@ def install_proactive(
             request,
             409,
             "proactive_policy_conflict",
-            "능동 알림 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "proactive.policy_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ProactiveConflict)
@@ -172,7 +176,9 @@ def install_proactive(
             request,
             409,
             "proactive_policy_conflict",
-            "능동 알림 설정 버전을 확인해 주세요.",
+            translate_server_message(
+                "proactive.policy_conflict", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ProactiveUnavailable)
@@ -181,7 +187,9 @@ def install_proactive(
             request,
             503,
             "proactive_unavailable",
-            "능동 알림 설정 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "proactive.unavailable", current_locale(request.app)
+            ),
         )
 
     Owner = Annotated[UUID, Depends(authorize)]

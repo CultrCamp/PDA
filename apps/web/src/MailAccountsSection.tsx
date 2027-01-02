@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { t, useI18n } from "./i18n/store.ts";
 import {
   MAIL_MODE_LABELS,
   classifyMailLoadFailure,
@@ -51,15 +52,23 @@ export type MailAccountsSectionProps = {
 
 function credentialLabel(endpoint: MailEndpointView): string {
   return endpoint.username_set && endpoint.password_set
-    ? "자격 증명 저장됨"
-    : "자격 증명 미설정";
+    ? t("integrations.mail.account.credentialsSet")
+    : t("integrations.mail.account.credentialsUnset");
 }
 
 function endpointLine(label: string, endpoint: MailEndpointView): string {
   const host = endpoint.host ?? "-";
   const port = endpoint.port === null ? "-" : String(endpoint.port);
-  const tls = endpoint.tls ? "켜짐" : "꺼짐";
-  return `${label}: ${host} · 포트 ${port} · TLS ${tls} · ${credentialLabel(endpoint)}`;
+  const tls = endpoint.tls
+    ? t("integrations.mail.account.tlsOn")
+    : t("integrations.mail.account.tlsOff");
+  return t("integrations.mail.account.endpointLine", {
+    label,
+    host,
+    port,
+    tls,
+    credentials: credentialLabel(endpoint),
+  });
 }
 
 type MailAccountCardProps = {
@@ -97,12 +106,20 @@ function MailAccountCard({
         </div>
         <div className="provider-badges">
           <span className="badge">{MAIL_MODE_LABELS[account.mode]}</span>
-          <span className="badge">{account.enabled ? "활성" : "비활성"}</span>
           <span className="badge">
-            {`읽기 ${account.access.read ? "허용" : "차단"}`}
+            {account.enabled
+              ? t("integrations.create.enabled")
+              : t("integrations.card.badgeDisabled")}
           </span>
           <span className="badge">
-            {`쓰기 ${account.access.write ? "허용" : "차단"}`}
+            {account.access.read
+              ? t("integrations.mail.account.readAllowed")
+              : t("integrations.mail.account.readBlocked")}
+          </span>
+          <span className="badge">
+            {account.access.write
+              ? t("integrations.mail.account.writeAllowed")
+              : t("integrations.mail.account.writeBlocked")}
           </span>
         </div>
       </div>
@@ -120,10 +137,10 @@ function MailAccountCard({
             disabled={busy}
             onChange={(event) => void toggleEnabled(event.target.checked)}
           />
-          활성
+          {t("integrations.create.enabled")}
         </label>
         <Button type="button" size="sm" disabled={busy} onClick={() => onEdit(account)}>
-          수정
+          {t("integrations.mail.account.edit")}
         </Button>
         <Button
           type="button"
@@ -132,7 +149,7 @@ function MailAccountCard({
           disabled={busy}
           onClick={() => void onDelete(account)}
         >
-          삭제
+          {t("integrations.card.delete")}
         </Button>
       </div>
     </li>
@@ -143,6 +160,7 @@ export function MailAccountsSection({
   initialState,
   onAccountsChange,
 }: MailAccountsSectionProps = {}) {
+  useI18n();
   const initial = initialState;
   const [accounts, setAccounts] = useState<MailAccountItem[] | null>(
     () => initial?.accounts ?? null,
@@ -248,7 +266,7 @@ export function MailAccountsSection({
     setNotice("");
     try {
       const created = await createMailAccount(payload);
-      setNotice(`${created.label} 메일 계정을 추가했습니다.`);
+      setNotice(t("integrations.mail.account.added", { label: created.label }));
       setCreateOpen(false);
       await refresh();
     } catch (failure) {
@@ -264,7 +282,7 @@ export function MailAccountsSection({
     setNotice("");
     try {
       const updated = await updateMailAccount(id, patch);
-      setNotice(`${updated.label} 메일 계정을 수정했습니다.`);
+      setNotice(t("integrations.mail.account.updated", { label: updated.label }));
       setEditingAccount(null);
       await refresh();
     } catch (failure) {
@@ -282,8 +300,10 @@ export function MailAccountsSection({
       const updated = await updateMailAccount(account.id, { enabled });
       setNotice(
         updated.enabled
-          ? `${updated.label} 메일 계정을 활성화했습니다.`
-          : `${updated.label} 메일 계정을 비활성화했습니다.`,
+          ? t("integrations.mail.account.enabledNotice", { label: updated.label })
+          : t("integrations.mail.account.disabledNotice", {
+              label: updated.label,
+            }),
       );
       await refresh();
     } catch (failure) {
@@ -299,7 +319,7 @@ export function MailAccountsSection({
     setNotice("");
     try {
       await deleteMailAccount(account.id);
-      setNotice(`${account.label} 메일 계정을 삭제했습니다.`);
+      setNotice(t("integrations.mail.account.deleted", { label: account.label }));
       await refresh();
     } catch (failure) {
       setError(mailErrorMessage(failure));
@@ -312,7 +332,9 @@ export function MailAccountsSection({
     event.preventDefault();
     const address = normalizeAllowlistAddress(allowlistInput);
     if (address === "") {
-      setAllowlistError("이메일 주소를 입력해 주세요.");
+      setAllowlistError(
+        t("integrations.mail.account.allowlistAddressRequired"),
+      );
       return;
     }
     setAllowlistError("");
@@ -323,7 +345,7 @@ export function MailAccountsSection({
       const result = await addMailAllowlist(address);
       setAllowlist(result.addresses ?? []);
       setAllowlistInput("");
-      setNotice("화이트리스트에 주소를 추가했습니다.");
+      setNotice(t("integrations.mail.account.allowlistAdded"));
     } catch (failure) {
       setAllowlistError(mailErrorMessage(failure));
     } finally {
@@ -339,7 +361,7 @@ export function MailAccountsSection({
     try {
       const result = await removeMailAllowlist(address);
       setAllowlist(result.addresses ?? []);
-      setNotice("화이트리스트에서 주소를 삭제했습니다.");
+      setNotice(t("integrations.mail.account.allowlistRemoved"));
     } catch (failure) {
       setAllowlistError(mailErrorMessage(failure));
     } finally {
@@ -367,7 +389,9 @@ export function MailAccountsSection({
         <div className="notice" role="alert">
           <span>
             {loadFailure.kind === "denied"
-              ? `인증이 필요합니다. ${loadFailure.message}`
+              ? t("integrations.mail.account.authRequired", {
+                  message: loadFailure.message,
+                })
               : loadFailure.message}
           </span>
           {loadFailure.kind !== "denied" && (
@@ -377,14 +401,14 @@ export function MailAccountsSection({
               className="chip chip-sm"
               onClick={() => void refresh()}
             >
-              다시 시도
+              {t("integrations.settings.retry")}
             </Button>
           )}
         </div>
       )}
       {!online && (
         <p className="notice" role="status">
-          오프라인 상태입니다. 마지막으로 불러온 목록을 표시합니다.
+          {t("integrations.mail.account.offline")}
         </p>
       )}
       {error && (
@@ -416,26 +440,29 @@ export function MailAccountsSection({
         />
       )}
 
-      <section aria-label="메일 계정" className="provider-section">
+      <section
+        aria-label={t("integrations.mail.account.title")}
+        className="provider-section"
+      >
         <div className="provider-section-header">
-          <h2>메일 계정</h2>
+          <h2>{t("integrations.mail.account.title")}</h2>
           <Button
             type="button"
             variant="primary"
             size="sm"
             className="provider-add-button"
             onClick={openCreate}
-            aria-label="새 메일 계정 추가"
-            title="새 메일 계정 추가"
+            aria-label={t("integrations.mail.account.addAria")}
+            title={t("integrations.mail.account.addAria")}
           >
             +
           </Button>
         </div>
         {loading ? (
-          <p role="status">메일 계정을 불러오는 중입니다.</p>
+          <p role="status">{t("integrations.mail.account.loading")}</p>
         ) : accounts === null ? null : accounts.length === 0 ? (
           <p className="provider-meta">
-            등록된 메일 계정이 없습니다. + 버튼으로 메일 계정을 추가해 주세요.
+            {t("integrations.mail.account.empty")}
           </p>
         ) : (
           <ul className="provider-list">
@@ -454,13 +481,16 @@ export function MailAccountsSection({
       </section>
 
       {!loading && accounts !== null && (
-        <section aria-label="수신자 화이트리스트" className="provider-section">
+        <section
+          aria-label={t("notifications.allowlistTitle")}
+          className="provider-section"
+        >
           <div className="provider-section-header">
-            <h2>수신자 화이트리스트</h2>
+            <h2>{t("notifications.allowlistTitle")}</h2>
           </div>
           {allowlistEmpty(allowlist) && (
             <p className="notification-settings-warning" role="alert">
-              화이트리스트가 비어 있어 메일을 보낼 수 없습니다.
+              {t("integrations.mail.account.allowlistEmpty")}
             </p>
           )}
           {allowlist.length > 0 && (
@@ -473,10 +503,12 @@ export function MailAccountsSection({
                     size="sm"
                     variant="ghost"
                     disabled={busy}
-                    aria-label={`${address} 삭제`}
+                    aria-label={t("integrations.mail.account.allowlistRemoveAria", {
+                      address,
+                    })}
                     onClick={() => void handleRemoveAllowlist(address)}
                   >
-                    삭제
+                    {t("integrations.card.delete")}
                   </Button>
                 </li>
               ))}
@@ -487,7 +519,9 @@ export function MailAccountsSection({
             onSubmit={(event) => void handleAddAllowlist(event)}
           >
             <div className="notification-settings-field">
-              <label htmlFor="mail-allowlist-address">이메일 주소</label>
+              <label htmlFor="mail-allowlist-address">
+                {t("notifications.allowlistEmailLabel")}
+              </label>
               <input
                 id="mail-allowlist-address"
                 type="email"
@@ -505,7 +539,7 @@ export function MailAccountsSection({
               />
             </div>
             <Button type="submit" size="sm" variant="primary" disabled={busy}>
-              추가
+              {t("integrations.mail.account.add")}
             </Button>
           </form>
           {allowlistError && (

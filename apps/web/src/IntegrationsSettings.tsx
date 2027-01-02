@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { IntegrationCard } from "./IntegrationCard";
 import { IntegrationCreateDialog } from "./IntegrationCreateDialog";
 import { MailAccountsSection } from "./MailAccountsSection";
@@ -11,6 +12,7 @@ import {
   IntegrationRequestError,
   classifyLoadFailure,
   failureMessage,
+  resolveIntegrationLabel,
 } from "./integrations";
 import type {
   IntegrationCreatePayload,
@@ -33,6 +35,7 @@ export function IntegrationsSettings({
   initialIntegrations,
   initialMailAccounts,
 }: IntegrationsSettingsProps = {}) {
+  const { t } = useI18n();
   const [list, setList] = useState<IntegrationList | null>(
     () => initialIntegrations ?? null,
   );
@@ -62,7 +65,7 @@ export function IntegrationsSettings({
     } catch (failure) {
       setLoadFailure({
         kind: classifyLoadFailure(failure, loadedRef.current),
-        message: failureMessage(failure, "MCP 통합 목록을 불러올 수 없습니다."),
+        message: failureMessage(failure, t("integrations.settings.loadFallback")),
       });
     } finally {
       setLoading(false);
@@ -78,11 +81,11 @@ export function IntegrationsSettings({
     const oauth = params.get("oauth");
     if (!oauth) return;
     if (oauth === "success") {
-      setNotice("인증을 완료했습니다. 도구 목록을 새로 불러옵니다.");
+      setNotice(t("integrations.settings.oauthSuccess"));
     } else {
       const reason = params.get("reason") ?? "";
       setError(
-        INTEGRATION_ERROR_LABELS[reason] ?? "인증을 완료하지 못했습니다.",
+        INTEGRATION_ERROR_LABELS[reason] ?? t("integrations.settings.oauthFailed"),
       );
     }
     window.history.replaceState(null, "", window.location.pathname);
@@ -130,7 +133,11 @@ export function IntegrationsSettings({
   const handleMailMCPSaved = useCallback(
     async (saved: IntegrationItem) => {
       setError("");
-      setNotice(`${saved.label} MCP 설정을 저장했습니다.`);
+      setNotice(
+        t("integrations.settings.savedNotice", {
+          label: resolveIntegrationLabel(saved),
+        }),
+      );
       setMailMCPOpen(false);
       setEditingMailMCP(null);
       await refresh();
@@ -156,18 +163,23 @@ export function IntegrationsSettings({
         body: JSON.stringify(payload),
       });
       setNotice(
-        `${created.label} MCP를 등록했습니다. 지금 바로 사용할 수 있습니다.`,
+        t("integrations.settings.createNotice", {
+          label: resolveIntegrationLabel(created),
+        }),
       );
       setCreateOpen(false);
       await refresh();
     } catch (failure) {
-      const message = failureMessage(failure, "MCP 통합 등록에 실패했습니다.");
+      const message = failureMessage(
+        failure,
+        t("integrations.settings.createFallback"),
+      );
       if (
         failure instanceof IntegrationRequestError &&
         POST_CREATE_FAILURE_CODES.has(failure.code)
       ) {
         setError(
-          `${message} 통합은 저장되었지만 설정을 확인하지 못했습니다. 설정을 확인한 뒤 다시 활성화해 주세요.`,
+          t("integrations.settings.savedUnverified", { message }),
         );
         setCreateOpen(false);
         await refresh();
@@ -192,19 +204,20 @@ export function IntegrationsSettings({
         body: JSON.stringify(patch),
       });
       const keys = Object.keys(patch);
+      const label = resolveIntegrationLabel(updated);
       if (keys.length === 1 && keys[0] === "enabled") {
         setNotice(
           updated.enabled
-            ? `${updated.label} MCP를 활성화했습니다. 지금 바로 사용할 수 있습니다.`
-            : `${updated.label} MCP를 비활성화했습니다. 도구와 위젯은 호출되지 않습니다.`,
+            ? t("integrations.settings.enabledNotice", { label })
+            : t("integrations.settings.disabledNotice", { label }),
         );
       } else {
-        setNotice(`${updated.label} MCP 설정을 저장했습니다.`);
+        setNotice(t("integrations.settings.savedNotice", { label }));
       }
       await refresh();
       return updated;
     } catch (failure) {
-      setError(failureMessage(failure, "MCP 설정 저장에 실패했습니다."));
+      setError(failureMessage(failure, t("integrations.settings.saveFallback")));
       throw failure;
     } finally {
       setBusyId(null);
@@ -217,10 +230,14 @@ export function IntegrationsSettings({
     setNotice("");
     try {
       await integrationApiFetch<{ deleted: boolean }>(`/${item.id}`, { method: "DELETE" });
-      setNotice(`${item.label} MCP를 삭제했습니다.`);
+      setNotice(
+        t("integrations.settings.deleteNotice", {
+          label: resolveIntegrationLabel(item),
+        }),
+      );
       await refresh();
     } catch (failure) {
-      setError(failureMessage(failure, "MCP 삭제에 실패했습니다."));
+      setError(failureMessage(failure, t("integrations.settings.deleteFallback")));
     } finally {
       setBusyId(null);
     }
@@ -232,10 +249,16 @@ export function IntegrationsSettings({
     setNotice("");
     try {
       await integrationApiFetch<IntegrationItem>(`/${item.id}/refresh`, { method: "POST" });
-      setNotice(`${item.label} MCP의 매니페스트를 다시 읽었습니다.`);
+      setNotice(
+        t("integrations.settings.manifestRefreshNotice", {
+          label: resolveIntegrationLabel(item),
+        }),
+      );
       await refresh();
     } catch (failure) {
-      setError(failureMessage(failure, "MCP 매니페스트를 다시 읽지 못했습니다."));
+      setError(
+        failureMessage(failure, t("integrations.settings.manifestRefreshFallback")),
+      );
       throw failure;
     } finally {
       setBusyId(null);
@@ -261,19 +284,21 @@ export function IntegrationsSettings({
         <div className="notice" role="alert">
           <span>
             {loadFailure.kind === "denied"
-              ? `인증이 필요합니다. ${loadFailure.message}`
+              ? t("integrations.settings.authRequired", {
+                  message: loadFailure.message,
+                })
               : loadFailure.message}
           </span>
           {loadFailure.kind !== "denied" && (
             <Button type="button" size="sm" className="chip chip-sm" onClick={() => void refresh()}>
-              다시 시도
+              {t("integrations.settings.retry")}
             </Button>
           )}
         </div>
       )}
       {!online && (
         <p className="notice" role="status">
-          오프라인 상태입니다. 마지막으로 불러온 목록을 표시합니다.
+          {t("integrations.settings.offline")}
         </p>
       )}
       {error && !createOpen && <p className="notice" role="alert">{error}</p>}
@@ -313,31 +338,34 @@ export function IntegrationsSettings({
         onAccountsChange={handleMailAccountsChange}
       />
 
-      <section aria-label="메일 MCP" className="provider-section">
+      <section
+        aria-label={t("integrations.mailMcp.label")}
+        className="provider-section"
+      >
         <div className="provider-section-header">
-          <h2>메일 MCP</h2>
+          <h2>{t("integrations.mailMcp.label")}</h2>
           <Button
             type="button"
             variant="primary"
             size="sm"
             className="provider-add-button"
             onClick={openCreateMailMCP}
-            aria-label="메일 MCP 추가"
-            title="메일 MCP 추가"
+            aria-label={t("integrations.mailMcp.addTitle")}
+            title={t("integrations.mailMcp.addTitle")}
           >
-            메일 MCP 추가
+            {t("integrations.mailMcp.addTitle")}
           </Button>
         </div>
         {loading ? (
-          <p role="status">메일 MCP 통합을 불러오는 중입니다.</p>
+          <p role="status">{t("integrations.mailMcp.loading")}</p>
         ) : list === null ? null : (
           <p className="provider-meta">{summarizeMailMCPs(list.items).text}</p>
         )}
       </section>
 
-      <section aria-label="등록된 MCP 통합 목록" className="provider-section">
+      <section aria-label={t("integrations.settings.listAria")} className="provider-section">
         <div className="provider-section-header">
-          <h2>등록된 MCP 통합</h2>
+          <h2>{t("integrations.settings.listTitle")}</h2>
           <Button
             type="button"
             variant="primary"
@@ -348,17 +376,17 @@ export function IntegrationsSettings({
               setNotice("");
               setCreateOpen(true);
             }}
-            aria-label="새 MCP 등록"
-            title="새 MCP 등록"
+            aria-label={t("integrations.settings.addAria")}
+            title={t("integrations.settings.addAria")}
           >
             +
           </Button>
         </div>
         {loading ? (
-          <p role="status">MCP 통합 목록을 불러오는 중입니다.</p>
+          <p role="status">{t("integrations.settings.loading")}</p>
         ) : !list ? null : list.items.length === 0 ? (
           <p className="provider-meta">
-            등록된 MCP 통합이 없습니다. + 버튼으로 데이터소스 MCP를 등록해 주세요.
+            {t("integrations.settings.empty")}
           </p>
         ) : (
           <ul className="provider-list">

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import { JobRequestError, jobStateLabel, readJob, readJobs } from "./jobs.ts";
 import type { JobView } from "./jobs.ts";
 import { linkClickHandler, navigateTo } from "./navigation.ts";
@@ -35,22 +37,25 @@ function stateTone(state: string): BadgeTone {
   }
 }
 
-const JOB_PRIORITY_LABELS: Record<string, string> = {
-  P0: "긴급",
-  P1: "높음",
-  P2: "보통",
-  P3: "낮음",
-  P4: "낮음",
-  P5: "낮음",
-  P6: "낮음",
-  urgent: "긴급",
-  high: "높음",
-  normal: "보통",
-  low: "낮음",
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
+
+const JOB_PRIORITY_KEYS: Record<string, MessageKey> = {
+  P0: "tasks.priority.urgent",
+  P1: "tasks.priority.high",
+  P2: "tasks.priority.normal",
+  P3: "tasks.priority.low",
+  P4: "tasks.priority.low",
+  P5: "tasks.priority.low",
+  P6: "tasks.priority.low",
+  urgent: "tasks.priority.urgent",
+  high: "tasks.priority.high",
+  normal: "tasks.priority.normal",
+  low: "tasks.priority.low",
 };
 
-function jobPriorityLabel(priority: string): string {
-  return JOB_PRIORITY_LABELS[priority] ?? priority;
+function jobPriorityLabel(priority: string, t: Translate): string {
+  const key = JOB_PRIORITY_KEYS[priority];
+  return key ? t(key) : priority;
 }
 
 function formatCostUsd(micros: number): string {
@@ -59,26 +64,32 @@ function formatCostUsd(micros: number): string {
   return `$${whole}.${trimmed}`;
 }
 
-function budgetText(job: JobView): string | null {
+function budgetText(job: JobView, t: Translate): string | null {
   if (!job.budget) return null;
   const parts: string[] = [];
-  if (job.budget.max_tokens !== null) parts.push(`토큰 ${job.budget.max_tokens}`);
-  if (job.budget.max_time_ms !== null) parts.push(`시간 ${job.budget.max_time_ms}ms`);
-  if (job.budget.max_cost_micros !== null) {
-    parts.push(`비용 ${formatCostUsd(job.budget.max_cost_micros)}`);
+  if (job.budget.max_tokens !== null) {
+    parts.push(t("tasks.budget.tokens", { count: job.budget.max_tokens }));
   }
-  if (job.budget.max_calls !== null) parts.push(`호출 ${job.budget.max_calls}`);
+  if (job.budget.max_time_ms !== null) {
+    parts.push(t("tasks.budget.time", { ms: job.budget.max_time_ms }));
+  }
+  if (job.budget.max_cost_micros !== null) {
+    parts.push(t("tasks.budget.cost", { cost: formatCostUsd(job.budget.max_cost_micros) }));
+  }
+  if (job.budget.max_calls !== null) {
+    parts.push(t("tasks.budget.calls", { count: job.budget.max_calls }));
+  }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-function usageText(job: JobView): string {
+function usageText(job: JobView, t: Translate): string {
   const parts = [
-    `토큰 ${job.usage.tokens}`,
-    `실행 시간 ${job.usage.time_ms}ms`,
-    `호출 ${job.usage.calls}`,
+    t("tasks.usage.tokens", { count: job.usage.tokens }),
+    t("tasks.usage.time", { ms: job.usage.time_ms }),
+    t("tasks.usage.calls", { count: job.usage.calls }),
   ];
   if (job.usage.cost_micros > 0) {
-    parts.push(`비용 ${formatCostUsd(job.usage.cost_micros)}`);
+    parts.push(t("tasks.usage.cost", { cost: formatCostUsd(job.usage.cost_micros) }));
   }
   return parts.join(" · ");
 }
@@ -89,6 +100,7 @@ export function AgenticTasksView({
   backendMode = "unknown",
 }: AgenticTasksViewProps) {
   const timeZone = useDisplayTimezone();
+  const { t } = useI18n();
   const [items, setItems] = useState<JobView[]>([]);
   const [job, setJob] = useState<JobView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,7 +141,7 @@ export function AgenticTasksView({
           } else if (reason instanceof JobRequestError && reason.status === 404) {
             setNotFound(true);
           } else {
-            setError("작업을 불러오지 못했습니다.");
+            setError(t("tasks.loadError"));
           }
           setLoading(false);
         },
@@ -150,14 +162,14 @@ export function AgenticTasksView({
           ) {
             setDenied(true);
           } else {
-            setError("작업을 불러오지 못했습니다.");
+            setError(t("tasks.loadError"));
           }
           setLoading(false);
         },
       );
     }
     return () => controller.abort();
-  }, [blocked, reloadNonce, taskId]);
+  }, [blocked, reloadNonce, taskId, t]);
 
   const asyncState: AsyncState = denied
     ? "denied"
@@ -177,9 +189,9 @@ export function AgenticTasksView({
                 ? "empty"
                 : "ready";
 
-  const heading = taskId ? "작업 상세" : "작업";
+  const heading = taskId ? t("tasks.detailTitle") : t("tasks.title");
   const hasData = taskId ? job !== null : items.length > 0;
-  const budget = job ? budgetText(job) : null;
+  const budget = job ? budgetText(job, t) : null;
 
   return (
     <section
@@ -191,27 +203,27 @@ export function AgenticTasksView({
       <MobileTopBar
         title={heading}
         backHref={taskId ? "/app/agentic-tasks" : undefined}
-        backLabel="작업"
+        backLabel={t("tasks.back")}
         onNavigate={navigateTo}
       />
       <header className="jobs-toolbar">
         <h2 id="jobs-heading">{heading}</h2>
         <Button size="sm" variant="ghost" onClick={reload}>
-          새로고침
+          {t("tasks.refresh")}
         </Button>
       </header>
 
       {!online && (
         <div className="state-banner state-banner-stale" role="alert">
-          <span>서버에 연결할 수 없습니다.</span>
+          <span>{t("tasks.offline")}</span>
           <Button size="sm" onClick={reload}>
-            다시 연결
+            {t("tasks.reconnect")}
           </Button>
         </div>
       )}
       {degraded && (
         <div className="state-banner state-banner-degraded" role="alert">
-          <span>비상·저하 모드에서는 작업을 불러올 수 없습니다.</span>
+          <span>{t("tasks.degraded")}</span>
         </div>
       )}
 
@@ -219,26 +231,26 @@ export function AgenticTasksView({
         {!blocked || hasData ? (
           denied ? (
             <div className="state-box state-box-denied" role="alert">
-              <p>로그인이 필요합니다.</p>
+              <p>{t("tasks.authRequired")}</p>
               <Button size="sm" onClick={() => navigateTo("/login")}>
-                로그인
+                {t("tasks.login")}
               </Button>
             </div>
           ) : error ? (
             <div className="state-box state-box-error" role="alert">
-              <p>작업을 불러오지 못했습니다.</p>
+              <p>{t("tasks.loadError")}</p>
               <Button size="sm" onClick={reload}>
-                다시 시도
+                {t("tasks.retry")}
               </Button>
             </div>
           ) : loading ? (
             <div className="state-box" role="status">
-              <p>작업을 불러오는 중입니다.</p>
+              <p>{t("tasks.loading")}</p>
             </div>
           ) : taskId ? (
             notFound || !job ? (
               <div className="state-box" role="status">
-                <p>작업을 찾을 수 없습니다.</p>
+                <p>{t("tasks.notFound")}</p>
               </div>
             ) : (
               <div className="ui-card job-detail">
@@ -247,21 +259,21 @@ export function AgenticTasksView({
                   <span className="job-kind">{job.kind}</span>
                 </div>
                 <dl className="job-detail-grid">
-                  <dt>종류</dt>
+                  <dt>{t("tasks.field.kind")}</dt>
                   <dd>{job.kind}</dd>
-                  <dt>상태</dt>
+                  <dt>{t("tasks.field.state")}</dt>
                   <dd>{jobStateLabel(job.state)}</dd>
-                  <dt>우선순위</dt>
-                  <dd>{jobPriorityLabel(job.priority)}</dd>
-                  <dt>시도</dt>
+                  <dt>{t("tasks.field.priority")}</dt>
+                  <dd>{jobPriorityLabel(job.priority, t)}</dd>
+                  <dt>{t("tasks.field.attempts")}</dt>
                   <dd>{job.attempts}</dd>
-                  <dt>생성</dt>
+                  <dt>{t("tasks.field.created")}</dt>
                   <dd>
                     <time dateTime={job.created_at}>
                       {formatDateTimeInZone(job.created_at, timeZone)}
                     </time>
                   </dd>
-                  <dt>갱신</dt>
+                  <dt>{t("tasks.field.updated")}</dt>
                   <dd>
                     <time dateTime={job.updated_at}>
                       {formatDateTimeInZone(job.updated_at, timeZone)}
@@ -269,7 +281,7 @@ export function AgenticTasksView({
                   </dd>
                   {job.next_attempt_at && (
                     <>
-                      <dt>다음 시도</dt>
+                      <dt>{t("tasks.field.nextAttempt")}</dt>
                       <dd>
                         <time dateTime={job.next_attempt_at}>
                           {formatDateTimeInZone(job.next_attempt_at, timeZone)}
@@ -279,27 +291,27 @@ export function AgenticTasksView({
                   )}
                   {job.paused_reason && (
                     <>
-                      <dt>일시정지 사유</dt>
+                      <dt>{t("tasks.field.pausedReason")}</dt>
                       <dd>{job.paused_reason}</dd>
                     </>
                   )}
                   {job.cancel_reason && (
                     <>
-                      <dt>취소 사유</dt>
+                      <dt>{t("tasks.field.cancelReason")}</dt>
                       <dd>{job.cancel_reason}</dd>
                     </>
                   )}
                   {job.last_error_code && (
                     <>
-                      <dt>마지막 오류</dt>
-                      <dd>실행 중 오류가 발생했습니다.</dd>
+                      <dt>{t("tasks.field.lastError")}</dt>
+                      <dd>{t("tasks.field.lastErrorDetail")}</dd>
                     </>
                   )}
-                  <dt>사용량</dt>
-                  <dd>{usageText(job)}</dd>
+                  <dt>{t("tasks.field.usage")}</dt>
+                  <dd>{usageText(job, t)}</dd>
                   {budget && (
                     <>
-                      <dt>예산</dt>
+                      <dt>{t("tasks.field.budget")}</dt>
                       <dd>{budget}</dd>
                     </>
                   )}
@@ -308,7 +320,7 @@ export function AgenticTasksView({
             )
           ) : items.length === 0 ? (
             <div className="state-box" role="status">
-              <p>작업이 없습니다.</p>
+              <p>{t("tasks.empty")}</p>
             </div>
           ) : (
             <ul className="jobs-list">
@@ -326,8 +338,12 @@ export function AgenticTasksView({
                         <span className="job-kind">{item.kind}</span>
                       </span>
                       <span className="job-meta">
-                        <span>우선순위 {jobPriorityLabel(item.priority)}</span>
-                        <span>시도 {item.attempts}</span>
+                        <span>
+                          {t("tasks.list.priority", {
+                            priority: jobPriorityLabel(item.priority, t),
+                          })}
+                        </span>
+                        <span>{t("tasks.list.attempts", { attempts: item.attempts })}</span>
                         <time dateTime={item.updated_at}>
                           {formatDateTimeInZone(item.updated_at, timeZone)}
                         </time>

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { DecisionOptionsFields } from "./DecisionOptionsFields";
 import { ProviderCard } from "./ProviderCard";
+import { useI18n } from "./i18n/store.ts";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import { integrationApiFetch } from "./integrationsApi";
+import { resolveIntegrationLabel } from "./integrations";
 import type { IntegrationItem } from "./integrations";
 import { Badge, Button } from "./ui/primitives";
 import {
@@ -41,6 +43,7 @@ export function ProviderSettings({
 }: {
   onListChange?: (list: ProviderList) => void;
 }) {
+  const { t } = useI18n();
   const [list, setList] = useState<ProviderList | null>(null);
   const onListChangeRef = useRef(onListChange);
   onListChangeRef.current = onListChange;
@@ -102,12 +105,12 @@ export function ProviderSettings({
       onListChangeRef.current?.(providersData);
     } catch (failure) {
       setError(
-        failure instanceof Error ? failure.message : "Provider 목록을 불러올 수 없습니다.",
+        failure instanceof Error ? failure.message : t("providers.settings.loadFallback"),
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void refresh();
@@ -240,11 +243,13 @@ export function ProviderSettings({
       if (isDecision) {
         setDecisionOptions(defaultDecisionOptions(decisionProtocol));
       }
-      setNotice("Provider를 등록했습니다. API 키는 서버에만 암호화 저장되었습니다.");
+      setNotice(t("providers.settings.createNotice"));
       setCreateOpen(false);
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Provider 등록에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.createFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -265,25 +270,40 @@ export function ProviderSettings({
       if (result.status === "ok") {
         if (isDecisionAdapter(provider.adapter_type)) {
           setNotice(
-            `${provider.provider_key}: Decision Provider 설정 검증 완료 (${result.latency_ms}ms)`,
+            t("providers.settings.decisionTestOk", {
+              key: provider.provider_key,
+              latency: result.latency_ms,
+            }),
           );
         } else {
           const countLabel =
             provider.adapter_type === "typecast"
-              ? `${result.voices?.length ?? 0}개 보이스`
-              : `${result.models.length}개 활성 모델`;
+              ? t("providers.settings.voiceCount", { count: result.voices?.length ?? 0 })
+              : t("providers.settings.modelCount", { count: result.models.length });
           setNotice(
-            `${provider.provider_key}: 연결 확인 완료 (${countLabel}, ${result.latency_ms}ms)`,
+            t("providers.settings.connectionTestOk", {
+              key: provider.provider_key,
+              count: countLabel,
+              latency: result.latency_ms,
+            }),
           );
         }
       } else {
         setError(
-          `${provider.provider_key}: ${ERROR_LABELS[result.error_code ?? ""] ?? result.error_code ?? "연결 검사 실패"}`,
+          t("providers.settings.testError", {
+            key: provider.provider_key,
+            detail:
+              ERROR_LABELS[result.error_code ?? ""] ??
+              result.error_code ??
+              t("providers.error.testFailed"),
+          }),
         );
       }
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "연결 검사에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.testFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -310,12 +330,21 @@ export function ProviderSettings({
       });
       setNotice(
         model.trim()
-          ? `${provider.provider_key}의 ${capability.toUpperCase()} 모델을 ${model}로 저장했습니다.`
-          : `${provider.provider_key}의 ${capability.toUpperCase()} 모델 선택을 해제했습니다.`,
+          ? t("providers.settings.modelSaved", {
+              key: provider.provider_key,
+              capability: capability.toUpperCase(),
+              model,
+            })
+          : t("providers.settings.modelCleared", {
+              key: provider.provider_key,
+              capability: capability.toUpperCase(),
+            }),
       );
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "모델 저장에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.modelSaveFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -330,10 +359,12 @@ export function ProviderSettings({
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      setNotice(`${provider.provider_key} 설정을 업데이트했습니다.`);
+      setNotice(t("providers.settings.updated", { key: provider.provider_key }));
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Provider 수정에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.updateFallback"),
+      );
       throw failure;
     } finally {
       setBusyId(null);
@@ -347,7 +378,9 @@ export function ProviderSettings({
       const slot = await providerApiFetch<SlotStatus>(`/${provider.id}/slot`);
       setSlots((prev) => ({ ...prev, [provider.id]: slot }));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "슬롯 상태를 확인할 수 없습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.slotFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -357,7 +390,7 @@ export function ProviderSettings({
     if (!slot.request_id) return;
     const cleanReason = reason.trim();
     if (cleanReason.length < 3) {
-      setError("운영자 해제 사유를 3자 이상 입력해 주세요.");
+      setError(t("providers.settings.releaseReasonRequired"));
       return;
     }
     setBusyId(provider.id);
@@ -374,10 +407,15 @@ export function ProviderSettings({
       });
       setSlots((prev) => ({ ...prev, [provider.id]: updated }));
       setNotice(
-        `${provider.provider_key} 슬롯을 안전하게 해제했습니다 (epoch ${updated.owner_epoch}).`,
+        t("providers.settings.releaseNotice", {
+          key: provider.provider_key,
+          epoch: updated.owner_epoch,
+        }),
       );
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "슬롯 해제에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.releaseFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -389,10 +427,12 @@ export function ProviderSettings({
     setNotice("");
     try {
       await providerApiFetch<void>(`/${provider.id}`, { method: "DELETE" });
-      setNotice(`${provider.provider_key} 소스를 삭제했습니다.`);
+      setNotice(t("providers.settings.deleteNotice", { key: provider.provider_key }));
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Provider 삭제에 실패했습니다.");
+      setError(
+        failure instanceof Error ? failure.message : t("providers.settings.deleteFallback"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -419,35 +459,35 @@ export function ProviderSettings({
             aria-labelledby="provider-create-title"
           >
             <div className="provider-modal-header">
-              <h2 id="provider-create-title">새 Provider 등록</h2>
+              <h2 id="provider-create-title">{t("providers.create.title")}</h2>
               <Button
                 ref={createCloseButtonRef}
                 type="button"
                 size="sm"
                 className="chip"
                 onClick={closeCreate}
-                aria-label="새 Provider 등록 닫기"
+                aria-label={t("providers.create.closeAria")}
               >
-                닫기
+                {t("providers.create.close")}
               </Button>
             </div>
             {error && <p className="notice" role="alert">{error}</p>}
             <form onSubmit={(event) => void handleCreate(event)} className="provider-form">
           <div className="provider-form-row">
-            <label htmlFor="provider-type">Provider Type</label>
+            <label htmlFor="provider-type">{t("providers.create.typeLabel")}</label>
             <select
               id="provider-type"
               value={adapterType}
               onChange={(event) => changeAdapterType(event.target.value as ProviderTypeSelection)}
             >
-              <option value="openai_compatible">OpenAI(호환)</option>
-              <option value="typecast">TypeCast TTS</option>
-              <option value="decision">Decision Provider</option>
+              <option value="openai_compatible">{t("providers.create.typeOpenai")}</option>
+              <option value="typecast">{t("providers.create.typeTypecast")}</option>
+              <option value="decision">{t("providers.create.typeDecision")}</option>
             </select>
           </div>
           {isDecision && (
             <div className="provider-form-row">
-              <label htmlFor="decision-protocol">Decision 프로토콜</label>
+              <label htmlFor="decision-protocol">{t("providers.create.protocolLabel")}</label>
               <select
                 id="decision-protocol"
                 value={decisionProtocol}
@@ -455,13 +495,15 @@ export function ProviderSettings({
                   changeDecisionProtocol(event.target.value as DecisionAdapterType)
                 }
               >
-                <option value="rest_decisions_v1">REST (/v1/decisions)</option>
-                <option value="typesafe_systemone_v1">SystemOne (/typesafe/v1/systemone)</option>
+                <option value="rest_decisions_v1">{t("providers.create.protocolRest")}</option>
+                <option value="typesafe_systemone_v1">
+                  {t("providers.create.protocolSystemone")}
+                </option>
               </select>
             </div>
           )}
           <div className="provider-form-row">
-            <label htmlFor="provider-key">식별자 (Provider Key)</label>
+            <label htmlFor="provider-key">{t("providers.create.keyLabel")}</label>
             <input
               id="provider-key"
               value={providerKey}
@@ -473,7 +515,7 @@ export function ProviderSettings({
             />
           </div>
           <div className="provider-form-row">
-            <label htmlFor="provider-endpoint">Base URL (서버에서 호출)</label>
+            <label htmlFor="provider-endpoint">{t("providers.create.endpointLabel")}</label>
             <input
               id="provider-endpoint"
               type="url"
@@ -490,25 +532,21 @@ export function ProviderSettings({
               maxLength={512}
             />
             {isTypecast && (
-              <p className="provider-meta">
-                TypeCast는 경로를 포함하지 않은 호스트 URL만 입력하세요 (예: https://api.typecast.ai).
-              </p>
+              <p className="provider-meta">{t("providers.create.typecastEndpointNote")}</p>
             )}
             {isDecision && (
-              <p className="provider-meta">
-                Decision Provider의 Base URL은 서버에서 호출하며 사설·로컬 주소는 보안 정책으로 차단됩니다.
-              </p>
+              <p className="provider-meta">{t("providers.create.decisionEndpointNote")}</p>
             )}
           </div>
           <div className="provider-form-row">
-            <label htmlFor="provider-api-key">API Key (Write-only)</label>
+            <label htmlFor="provider-api-key">{t("providers.create.apiKeyLabel")}</label>
             <input
               id="provider-api-key"
               type="password"
               autoComplete="off"
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
-              placeholder="서버 암호화 저장 (저장 후 표시되지 않음)"
+              placeholder={t("providers.create.apiKeyPlaceholder")}
               maxLength={1024}
             />
           </div>
@@ -523,7 +561,7 @@ export function ProviderSettings({
           {!isDecision && (
             <>
               <fieldset className="provider-cap-fieldset">
-                <legend>이 소스에서 사용할 AI 기능</legend>
+                <legend>{t("providers.create.capabilitiesLegend")}</legend>
                 <div className="provider-checkboxes">
                   {ALL_AI_CAPABILITIES.map((cap) => (
                     <label key={cap}>
@@ -539,11 +577,13 @@ export function ProviderSettings({
                 </div>
               </fieldset>
               <fieldset className="provider-cap-fieldset">
-                <legend>기능별 모델 ID (비워두고 등록 후 연결·모델 검사에서 선택 가능)</legend>
+                <legend>{t("providers.create.modelsLegend")}</legend>
                 <div className="provider-form-grid">
                   {effectiveCapabilities.map((cap) => (
                     <div key={cap} className="provider-form-row">
-                      <label htmlFor={`create-model-${cap}`}>{CAPABILITY_LABELS[cap]} 모델</label>
+                      <label htmlFor={`create-model-${cap}`}>
+                        {t("providers.modelLabel", { capability: CAPABILITY_LABELS[cap] })}
+                      </label>
                       {isTypecast && cap === "tts" ? (
                         <select
                           id={`create-model-${cap}`}
@@ -563,7 +603,7 @@ export function ProviderSettings({
                           onChange={(event) =>
                             setCapabilityModels((prev) => ({ ...prev, [cap]: event.target.value }))
                           }
-                          placeholder="등록 후 연결 검사로 조회 또는 직접 입력"
+                          placeholder={t("providers.create.modelPlaceholder")}
                           maxLength={128}
                         />
                       )}
@@ -575,7 +615,7 @@ export function ProviderSettings({
           )}
           <div className="provider-form-grid">
             <div className="provider-form-row">
-              <label htmlFor="provider-timeout">타임아웃 (초)</label>
+              <label htmlFor="provider-timeout">{t("providers.create.timeoutLabel")}</label>
               <input
                 id="provider-timeout"
                 type="number"
@@ -586,7 +626,9 @@ export function ProviderSettings({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor="provider-queue-concurrency">동시 요청 상한</label>
+              <label htmlFor="provider-queue-concurrency">
+                {t("providers.create.queueConcurrencyLabel")}
+              </label>
               <input
                 id="provider-queue-concurrency"
                 type="number"
@@ -598,7 +640,7 @@ export function ProviderSettings({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor="provider-queue-buffer">대기 큐 크기</label>
+              <label htmlFor="provider-queue-buffer">{t("providers.create.queueBufferLabel")}</label>
               <input
                 id="provider-queue-buffer"
                 type="number"
@@ -611,7 +653,9 @@ export function ProviderSettings({
             </div>
             {!isDecision && (
               <div className="provider-form-row">
-                <label htmlFor="provider-fallback-order">Fallback 순서</label>
+                <label htmlFor="provider-fallback-order">
+                  {t("providers.create.fallbackOrderLabel")}
+                </label>
                 <input
                   id="provider-fallback-order"
                   type="number"
@@ -623,51 +667,49 @@ export function ProviderSettings({
               </div>
             )}
           </div>
-          <p className="provider-meta">
-            요청 큐 기본값은 동시 1요청·대기 20건입니다. 동시 요청 상한은 동시에 실행할 외부 호출 수이고,
-            대기 큐 크기는 실행을 기다리는 요청의 상한입니다. 저장 후 다음 요청부터 적용되며 대기 중인
-            요청은 유지됩니다.
-          </p>
+          <p className="provider-meta">{t("providers.create.queueNote")}</p>
           {!isDecision && (
             <div className="provider-form-grid">
               <div className="provider-form-row">
-                <label htmlFor="provider-limit-mode">사용량 정책</label>
+                <label htmlFor="provider-limit-mode">{t("providers.limit.modeLabel")}</label>
                 <select
                   id="provider-limit-mode"
                   value={limitMode}
                   onChange={(event) => setLimitMode(event.target.value as LimitMode)}
                 >
-                  <option value="unlimited">Unlimited (무제한)</option>
-                  <option value="soft">Soft (초과 경고)</option>
-                  <option value="hard">Hard (초과 차단)</option>
+                  <option value="unlimited">{t("providers.limit.modeUnlimited")}</option>
+                  <option value="soft">{t("providers.limit.modeSoft")}</option>
+                  <option value="hard">{t("providers.limit.modeHard")}</option>
                 </select>
               </div>
               <div className="provider-form-row">
-                <label htmlFor="provider-limit-metric">단위</label>
+                <label htmlFor="provider-limit-metric">{t("providers.limit.metricLabel")}</label>
                 <select
                   id="provider-limit-metric"
                   value={limitMetric}
                   onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
                 >
-                  <option value="requests">요청 수 (requests)</option>
-                  <option value="tokens">토큰 (tokens)</option>
-                  <option value="cost">비용 (cost)</option>
+                  <option value="requests">{t("providers.limit.metricRequests")}</option>
+                  <option value="tokens">{t("providers.limit.metricTokens")}</option>
+                  <option value="cost">{t("providers.limit.metricCost")}</option>
                 </select>
               </div>
               <div className="provider-form-row">
-                <label htmlFor="provider-limit-window">기간</label>
+                <label htmlFor="provider-limit-window">{t("providers.limit.windowLabel")}</label>
                 <select
                   id="provider-limit-window"
                   value={limitWindow}
                   onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
                 >
-                  <option value="day">일간 (day)</option>
-                  <option value="month">월간 (month)</option>
+                  <option value="day">{t("providers.limit.windowDay")}</option>
+                  <option value="month">{t("providers.limit.windowMonth")}</option>
                 </select>
               </div>
               {limitMode !== "unlimited" && (
                 <div className="provider-form-row">
-                  <label htmlFor="provider-limit-threshold">임계치</label>
+                  <label htmlFor="provider-limit-threshold">
+                    {t("providers.limit.thresholdLabel")}
+                  </label>
                   <input
                     id="provider-limit-threshold"
                     type="number"
@@ -689,7 +731,7 @@ export function ProviderSettings({
                   checked={isDefault}
                   onChange={(event) => setIsDefault(event.target.checked)}
                 />
-                기본 LLM 소스로 지정
+                {t("providers.create.defaultLlm")}
               </label>
               <label>
                 <input
@@ -697,21 +739,23 @@ export function ProviderSettings({
                   checked={allowFallback}
                   onChange={(event) => setAllowFallback(event.target.checked)}
                 />
-                계약·정책 충족 시 Fallback 허용
+                {t("providers.create.allowFallback")}
               </label>
             </div>
           )}
           <Button type="submit" variant="primary" size="sm" hug disabled={busyId !== null}>
-            {busyId === "create" ? "저장 중" : "Provider 저장"}
+            {busyId === "create"
+              ? t("providers.create.saving")
+              : t("providers.create.save")}
           </Button>
         </form>
           </section>
         </div>
       )}
 
-      <section aria-label="등록된 AI 소스 목록" className="provider-section">
+      <section aria-label={t("providers.list.aria")} className="provider-section">
         <div className="provider-section-header">
-          <h2>등록된 AI 소스</h2>
+          <h2>{t("providers.list.title")}</h2>
           <Button
             type="button"
             variant="primary"
@@ -722,18 +766,16 @@ export function ProviderSettings({
               setNotice("");
               setCreateOpen(true);
             }}
-            aria-label="새 Provider 등록"
-            title="새 Provider 등록"
+            aria-label={t("providers.create.title")}
+            title={t("providers.create.title")}
           >
             +
           </Button>
         </div>
         {loading ? (
-          <p role="status">Provider 목록을 불러오는 중</p>
+          <p role="status">{t("providers.list.loading")}</p>
         ) : !list || list.items.length === 0 ? (
-          <p className="provider-meta">
-            등록된 소스가 없습니다. OpenAI-compatible 소스를 추가해 주세요.
-          </p>
+          <p className="provider-meta">{t("providers.list.empty")}</p>
         ) : (
           <ul className="provider-list">
             {list.items.map((item) => (
@@ -756,18 +798,23 @@ export function ProviderSettings({
       </section>
 
       {showBundles && (
-        <section aria-label="번들 MCP 상태" className="provider-section">
-          <h2>번들 MCP</h2>
+        <section aria-label={t("providers.bundles.aria")} className="provider-section">
+          <h2>{t("providers.bundles.title")}</h2>
           {bundles === null ? (
-            <p role="status">번들 MCP 상태를 불러오는 중입니다.</p>
+            <p role="status">{t("providers.bundles.loading")}</p>
           ) : bundles.length === 0 ? (
-            <p className="provider-meta">표시할 번들 MCP가 없습니다.</p>
+            <p className="provider-meta">{t("providers.bundles.empty")}</p>
           ) : (
             <ul className="bundle-mcp-list">
               {bundles.map((item) => (
                 <li key={item.id}>
                   <Badge tone={item.enabled ? "success" : "neutral"}>
-                    {item.label} · {item.enabled ? "활성" : "비활성"}
+                    {t("providers.bundles.badge", {
+                      label: resolveIntegrationLabel(item),
+                      state: item.enabled
+                        ? t("providers.bundles.active")
+                        : t("providers.bundles.inactive"),
+                    })}
                   </Badge>
                 </li>
               ))}
@@ -776,22 +823,31 @@ export function ProviderSettings({
         </section>
       )}
 
-      <section aria-label="사용량 및 오류 요약" className="provider-section">
-        <h2>사용량 · 오류 추적</h2>
+      <section aria-label={t("providers.usage.aria")} className="provider-section">
+        <h2>{t("providers.usage.title")}</h2>
         {usage ? (
           <>
             <p className="provider-meta">
-              총 요청 {usage.total_requests} · 성공 {usage.succeeded_count} ·
-              오류 {usage.failed_count} · 속도제한 {usage.rate_limited_count} ·
-              타임아웃 {usage.timeout_count} · 한도차단 {usage.quota_blocked_count}
+              {t("providers.usage.requests", {
+                total: usage.total_requests,
+                succeeded: usage.succeeded_count,
+                failed: usage.failed_count,
+                rateLimited: usage.rate_limited_count,
+                timeout: usage.timeout_count,
+                quotaBlocked: usage.quota_blocked_count,
+              })}
             </p>
             <p className="provider-meta">
-              측정 토큰 {usage.measured_tokens} · 추정 토큰 {usage.estimated_tokens} ·
-              추정 비용 {usage.estimated_cost} {usage.currency}
+              {t("providers.usage.tokens", {
+                measured: usage.measured_tokens,
+                estimated: usage.estimated_tokens,
+                cost: usage.estimated_cost,
+                currency: usage.currency,
+              })}
             </p>
           </>
         ) : (
-          <p className="provider-meta">사용량 기록이 없습니다.</p>
+          <p className="provider-meta">{t("providers.usage.empty")}</p>
         )}
       </section>
     </div>

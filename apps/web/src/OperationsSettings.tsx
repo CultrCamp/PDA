@@ -31,19 +31,24 @@ import type {
 import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Badge, Button } from "./ui/primitives";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
+
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 export type OperationsTab = "overview" | "logs";
 
 export function OperationsTabs({ active }: { readonly active: OperationsTab }) {
+  const { t } = useI18n();
   return (
-    <nav className="operations-tabs" aria-label="운영 보기">
+    <nav className="operations-tabs" aria-label={t("operations.tabs.aria")}>
       <a
         href="/settings/operations"
         className="operations-tab"
         aria-current={active === "overview" ? "page" : undefined}
         onClick={linkClickHandler("/settings/operations", navigateTo)}
       >
-        개요
+        {t("operations.tabs.overview")}
       </a>
       <a
         href="/settings/operations/logs"
@@ -51,7 +56,7 @@ export function OperationsTabs({ active }: { readonly active: OperationsTab }) {
         aria-current={active === "logs" ? "page" : undefined}
         onClick={linkClickHandler("/settings/operations/logs", navigateTo)}
       >
-        로그
+        {t("operations.tabs.logs")}
       </a>
     </nav>
   );
@@ -79,51 +84,57 @@ export function OperationsFailureNotice({ failure }: { readonly failure: Operati
   );
 }
 
-const UNKNOWN_LABEL = "알 수 없음";
-
-const UNKNOWN_SLOT_REASON_LABELS: Record<string, string> = {
-  timeout: "시간 초과",
-  stream_aborted: "스트림 중단",
-  partial_failure: "부분 실패",
-  incomplete_stream: "스트림 미완료",
-  consumer_cancelled: "처리 취소",
-  provider_error: "Provider 오류",
-  mismatched_event: "이벤트 불일치",
-  unconfirmed_after_restart: "재시작 후 미확인",
-  owner_process_dead: "소유 프로세스 종료",
-  unknown: UNKNOWN_LABEL,
+const UNKNOWN_SLOT_REASON_KEYS: Record<string, MessageKey> = {
+  timeout: "operations.unknownSlotReason.timeout",
+  stream_aborted: "operations.unknownSlotReason.streamAborted",
+  partial_failure: "operations.unknownSlotReason.partialFailure",
+  incomplete_stream: "operations.unknownSlotReason.incompleteStream",
+  consumer_cancelled: "operations.unknownSlotReason.consumerCancelled",
+  provider_error: "operations.unknownSlotReason.providerError",
+  mismatched_event: "operations.unknownSlotReason.mismatchedEvent",
+  unconfirmed_after_restart: "operations.unknownSlotReason.unconfirmedAfterRestart",
+  owner_process_dead: "operations.unknownSlotReason.ownerProcessDead",
+  unknown: "operations.common.unknown",
 };
 
-function unknownSlotReasonLabel(reason: string | null | undefined): string {
+function unknownSlotReasonLabel(
+  reason: string | null | undefined,
+  translate: Translate,
+): string {
   const key = typeof reason === "string" ? reason.trim().toLowerCase() : "";
-  return UNKNOWN_SLOT_REASON_LABELS[key] ?? UNKNOWN_LABEL;
+  const messageKey = UNKNOWN_SLOT_REASON_KEYS[key];
+  return messageKey ? translate(messageKey) : translate("operations.common.unknown");
 }
 
-function databaseStateLabel(state: string | null | undefined): string {
+function databaseStateLabel(
+  state: string | null | undefined,
+  translate: Translate,
+): string {
   switch ((state ?? "").trim().toLowerCase()) {
     case "ok":
-      return "정상";
+      return translate("operations.database.ok");
     case "unavailable":
-      return "사용 불가";
+      return translate("operations.database.unavailable");
     default:
-      return UNKNOWN_LABEL;
+      return translate("operations.common.unknown");
   }
 }
 
-function redisStateLabel(state: string): string {
+function redisStateLabel(state: string, translate: Translate): string {
   switch ((state ?? "").trim().toLowerCase()) {
     case "ok":
-      return "정상";
+      return translate("operations.redis.ok");
     case "unavailable":
-      return "사용 불가";
+      return translate("operations.redis.unavailable");
     case "unconfigured":
-      return "미설정";
+      return translate("operations.redis.unconfigured");
     default:
-      return UNKNOWN_LABEL;
+      return translate("operations.common.unknown");
   }
 }
 
 function AuditMetadata({ audit }: { readonly audit: OperationsAuditItem }) {
+  const { t } = useI18n();
   const metadata = audit.metadata ?? null;
   if (!metadata) return null;
   const changedFields = formatChangedFields(metadata.changed_fields);
@@ -135,13 +146,13 @@ function AuditMetadata({ audit }: { readonly audit: OperationsAuditItem }) {
     <dl className="operations-definition operations-audit-meta">
       {changedFields && (
         <div>
-          <dt>변경 항목</dt>
+          <dt>{t("operations.audit.changedFields")}</dt>
           <dd>{changedFields}</dd>
         </div>
       )}
       {previousText && (
         <div>
-          <dt>이전 버전</dt>
+          <dt>{t("operations.audit.previousVersion")}</dt>
           <dd>{previousText}</dd>
         </div>
       )}
@@ -150,6 +161,7 @@ function AuditMetadata({ audit }: { readonly audit: OperationsAuditItem }) {
 }
 
 export function OperationsSettings() {
+  const { t } = useI18n();
   const timeZone = useDisplayTimezone();
   const [reloadKey, setReloadKey] = useState(0);
   const [diagnostics, setDiagnostics] = useState<OperationsDiagnostics | null | undefined>(
@@ -190,7 +202,9 @@ export function OperationsSettings() {
       (failure: unknown) => {
         if (signal.aborted) return;
         setDiagnostics(null);
-        setDiagnosticsFailure(classifyOperationsFailure(failure, "상태를 불러올 수 없습니다."));
+        setDiagnosticsFailure(
+          classifyOperationsFailure(failure, t("operations.error.loadStatus")),
+        );
       },
     );
     void readOperationsProviders(signal).then(
@@ -202,7 +216,9 @@ export function OperationsSettings() {
       (failure: unknown) => {
         if (signal.aborted) return;
         setProviders(null);
-        setProvidersFailure(classifyOperationsFailure(failure, "큐 상태를 불러올 수 없습니다."));
+        setProvidersFailure(
+          classifyOperationsFailure(failure, t("operations.error.loadQueue")),
+        );
         setProvidersLoading(false);
       },
     );
@@ -215,7 +231,9 @@ export function OperationsSettings() {
       (failure: unknown) => {
         if (signal.aborted) return;
         setUsage(null);
-        setUsageFailure(classifyOperationsFailure(failure, "사용량을 불러올 수 없습니다."));
+        setUsageFailure(
+          classifyOperationsFailure(failure, t("operations.error.loadUsage")),
+        );
         setUsageLoading(false);
       },
     );
@@ -240,7 +258,9 @@ export function OperationsSettings() {
       (failure: unknown) => {
         if (signal.aborted) return;
         setAudits(null);
-        setAuditFailure(classifyOperationsFailure(failure, "감사 로그를 불러올 수 없습니다."));
+        setAuditFailure(
+          classifyOperationsFailure(failure, t("operations.error.loadAudit")),
+        );
         setAuditLoading(false);
       },
     );
@@ -274,55 +294,55 @@ export function OperationsSettings() {
       <div className="settings-grid operations-settings">
         <section className="ui-card settings-card operations-status-card">
           <div className="settings-card-head">
-            <h2>상태</h2>
+            <h2>{t("operations.status.title")}</h2>
             <Button size="sm" variant="ghost" onClick={refresh}>
-              새로고침
+              {t("operations.common.refresh")}
             </Button>
           </div>
           {diagnosticsFailure && <OperationsFailureNotice failure={diagnosticsFailure} />}
           {diagnostics === undefined && !diagnosticsFailure && (
             <p role="status" data-state="loading">
-              상태 불러오는 중
+              {t("operations.status.loading")}
             </p>
           )}
           {diagnostics === null && !diagnosticsFailure && (
             <p role="status" data-state="unavailable">
-              상태 정보를 사용할 수 없습니다.
+              {t("operations.status.unavailable")}
             </p>
           )}
           {diagnostics && (
             <dl className="operations-definition">
               <div>
-                <dt>작업 상태</dt>
+                <dt>{t("operations.status.workerState")}</dt>
                 <dd>{workerStateLabel(diagnostics.worker.readiness_state)}</dd>
               </div>
               <div>
-                <dt>하트비트</dt>
+                <dt>{t("operations.status.heartbeat")}</dt>
                 <dd>{formatHeartbeatAge(diagnostics.worker.heartbeat_age_seconds)}</dd>
               </div>
               <div>
-                <dt>데이터베이스</dt>
-                <dd>{databaseStateLabel(diagnostics.database)}</dd>
+                <dt>{t("operations.status.database")}</dt>
+                <dd>{databaseStateLabel(diagnostics.database, t)}</dd>
               </div>
               <div>
                 <dt>Redis</dt>
-                <dd>{redisStateLabel(diagnostics.redis_wakeup)}</dd>
+                <dd>{redisStateLabel(diagnostics.redis_wakeup, t)}</dd>
               </div>
               <div>
-                <dt>활성 슬롯</dt>
+                <dt>{t("operations.status.activeSlots")}</dt>
                 <dd>{activeSlots}</dd>
               </div>
               <div>
-                <dt>불명 슬롯</dt>
+                <dt>{t("operations.status.unknownSlots")}</dt>
                 <dd>{unknownSlots}</dd>
               </div>
             </dl>
           )}
           {diagnostics && unknownReasons.length > 0 && (
-            <div className="operations-badges" aria-label="불명 슬롯 사유">
+            <div className="operations-badges" aria-label={t("operations.status.unknownReasonsAria")}>
               {unknownReasons.map(([reason, count]) => (
                 <Badge key={reason} tone="warning">
-                  {unknownSlotReasonLabel(reason)} · {count}
+                  {unknownSlotReasonLabel(reason, t)} · {count}
                 </Badge>
               ))}
             </div>
@@ -331,17 +351,17 @@ export function OperationsSettings() {
 
         <section className="ui-card settings-card operations-providers-card">
           <div className="settings-card-head">
-            <h2>큐 · Provider</h2>
+            <h2>{t("operations.queue.title")}</h2>
           </div>
           {providersFailure && <OperationsFailureNotice failure={providersFailure} />}
           {providersLoading && providers === null && !providersFailure && (
             <p role="status" data-state="loading">
-              큐 상태 불러오는 중
+              {t("operations.queue.loading")}
             </p>
           )}
           {!providersLoading && providers !== null && providers.length === 0 && (
             <p role="status" data-state="empty">
-              Provider가 없습니다.
+              {t("operations.queue.empty")}
             </p>
           )}
           {providers !== null && providers.length > 0 && (
@@ -359,7 +379,9 @@ export function OperationsSettings() {
                     <div className="operations-provider-head">
                       <strong>{provider.provider_key}</strong>
                       <Badge tone={provider.enabled ? "success" : "neutral"}>
-                        {provider.enabled ? "활성" : "비활성"}
+                        {provider.enabled
+                          ? t("operations.queue.enabled")
+                          : t("operations.queue.disabled")}
                       </Badge>
                       <Badge tone={quotaStateTone(quota?.state)}>
                         {operationsQuotaStateLabel(quota?.state)}
@@ -367,23 +389,23 @@ export function OperationsSettings() {
                     </div>
                     <dl className="operations-definition operations-provider-metrics">
                       <div>
-                        <dt>대기</dt>
+                        <dt>{t("operations.queue.depth")}</dt>
                         <dd>{provider.queue?.depth ?? 0}</dd>
                       </div>
                       <div>
-                        <dt>사용 중</dt>
+                        <dt>{t("operations.queue.inflight")}</dt>
                         <dd>{provider.queue?.inflight ?? 0}</dd>
                       </div>
                       <div>
-                        <dt>거부</dt>
+                        <dt>{t("operations.queue.rejected")}</dt>
                         <dd>{provider.queue?.rejected ?? 0}</dd>
                       </div>
                       <div>
-                        <dt>슬롯</dt>
+                        <dt>{t("operations.queue.slot")}</dt>
                         <dd>
                           {slotText}
                           {provider.slot?.unknown_reason
-                            ? ` · ${unknownSlotReasonLabel(provider.slot.unknown_reason)}`
+                            ? ` · ${unknownSlotReasonLabel(provider.slot.unknown_reason, t)}`
                             : ""}
                         </dd>
                       </div>
@@ -397,55 +419,55 @@ export function OperationsSettings() {
 
         <section className="ui-card settings-card operations-usage-card">
           <div className="settings-card-head">
-            <h2>사용량 · 비용</h2>
+            <h2>{t("operations.usage.title")}</h2>
           </div>
           {usageFailure && <OperationsFailureNotice failure={usageFailure} />}
           {usageLoading && usage === null && !usageFailure && (
             <p role="status" data-state="loading">
-              사용량 불러오는 중
+              {t("operations.usage.loading")}
             </p>
           )}
           {!usageLoading && usage === null && !usageFailure && (
             <p role="status" data-state="empty">
-              사용량 기록이 없습니다.
+              {t("operations.usage.empty")}
             </p>
           )}
           {usage?.summary && (
             <dl className="operations-definition">
               <div>
-                <dt>총 요청</dt>
+                <dt>{t("operations.usage.totalRequests")}</dt>
                 <dd>{usage.summary.total_requests}</dd>
               </div>
               <div>
-                <dt>성공</dt>
+                <dt>{t("operations.usage.succeeded")}</dt>
                 <dd>{usage.summary.succeeded_count}</dd>
               </div>
               <div>
-                <dt>오류</dt>
+                <dt>{t("operations.usage.failed")}</dt>
                 <dd>{usage.summary.failed_count}</dd>
               </div>
               <div>
-                <dt>속도 제한</dt>
+                <dt>{t("operations.usage.rateLimited")}</dt>
                 <dd>{usage.summary.rate_limited_count}</dd>
               </div>
               <div>
-                <dt>타임아웃</dt>
+                <dt>{t("operations.usage.timeout")}</dt>
                 <dd>{usage.summary.timeout_count}</dd>
               </div>
               <div>
-                <dt>한도 차단</dt>
+                <dt>{t("operations.usage.quotaBlocked")}</dt>
                 <dd>{usage.summary.quota_blocked_count}</dd>
               </div>
               <div>
-                <dt>실측 토큰</dt>
+                <dt>{t("operations.usage.measuredTokens")}</dt>
                 <dd>{usage.summary.measured_tokens}</dd>
               </div>
               <div>
-                <dt>추정 토큰</dt>
+                <dt>{t("operations.usage.estimatedTokens")}</dt>
                 <dd>{usage.summary.estimated_tokens}</dd>
               </div>
               <div>
-                <dt>추정 비용</dt>
+                <dt>{t("operations.usage.estimatedCost")}</dt>
                 <dd>{formatEstimatedCost(usage.summary.estimated_cost, usage.summary.currency)}</dd>
               </div>
             </dl>
@@ -470,11 +492,13 @@ export function OperationsSettings() {
                     <div className="operations-meta">
                       {metric && window ? (
                         <span>
-                          과금 단위 {metric}/{window}
+                          {t("operations.usage.metricUnit", { metric, window })}
                         </span>
                       ) : null}
                       {typeof version === "number" ? (
-                        <span>가격표 버전 {version}</span>
+                        <span>
+                          {t("operations.usage.pricingVersion", { version })}
+                        </span>
                       ) : null}
                     </div>
                   </li>
@@ -486,10 +510,10 @@ export function OperationsSettings() {
 
         <section className="ui-card settings-card settings-grid-span operations-audit-card">
           <div className="settings-card-head">
-            <h2>감사 로그</h2>
+            <h2>{t("operations.audit.title")}</h2>
             <form className="operations-audit-filter" onSubmit={submitTraceFilter}>
               <label className="operations-filter-field">
-                <span>구분</span>
+                <span>{t("operations.audit.domain")}</span>
                 <select value={domain} onChange={(event) => setDomain(event.target.value)}>
                   {OPERATIONS_AUDIT_DOMAINS.map((item) => (
                     <option key={item.value || "all"} value={item.value}>
@@ -499,7 +523,7 @@ export function OperationsSettings() {
                 </select>
               </label>
               <label className="operations-filter-field">
-                <span>추적 ID</span>
+                <span>{t("operations.common.traceId")}</span>
                 <input
                   type="search"
                   value={traceInput}
@@ -507,24 +531,24 @@ export function OperationsSettings() {
                 />
               </label>
               <Button type="submit" size="sm" variant="secondary">
-                조회
+                {t("operations.common.search")}
               </Button>
             </form>
           </div>
           {auditFailure && <OperationsFailureNotice failure={auditFailure} />}
           {auditLoading && audits === null && !auditFailure && (
             <p role="status" data-state="loading">
-              감사 로그 불러오는 중
+              {t("operations.audit.loading")}
             </p>
           )}
           {audits?.operational_log_unavailable && (
             <p role="status" className="operations-unavailable" data-state="unavailable">
-              운영 로그를 사용할 수 없습니다.
+              {t("operations.logs.unavailable")}
             </p>
           )}
           {audits !== null && audits.audits.length === 0 && (
             <p role="status" data-state="empty">
-              감사 기록이 없습니다.
+              {t("operations.audit.empty")}
             </p>
           )}
           {audits !== null && audits.audits.length > 0 && (
@@ -548,7 +572,7 @@ export function OperationsSettings() {
                   </div>
                   {audit.trace_id && (
                     <p className="operations-meta">
-                      추적 ID <code>{audit.trace_id}</code>
+                      {t("operations.common.traceId")} <code>{audit.trace_id}</code>
                     </p>
                   )}
                   <AuditMetadata audit={audit} />

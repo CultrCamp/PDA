@@ -3,6 +3,7 @@ import { navigateTo } from "./navigation";
 import { PdaShell, SettingsSubNav } from "./ui/shell";
 import type { ConnectionInfo } from "./ui/shell";
 import { ChevronRightIcon } from "./ui/icons";
+import { useI18n } from "./i18n/store.ts";
 
 export interface SettingsFrameProps {
   readonly page: string;
@@ -26,6 +27,7 @@ export function SettingsFrame({
   mobileTopBar,
   children,
 }: SettingsFrameProps) {
+  const { t } = useI18n();
   return (
     <PdaShell
       className="pda-settings-layout"
@@ -43,7 +45,7 @@ export function SettingsFrame({
         {mobileTopBar}
         <header className="settings-top-bar">
           <div className="settings-title-group">
-            <span className="settings-title-parent">설정</span>
+            <span className="settings-title-parent">{t("settings.title")}</span>
             <ChevronRightIcon />
             <h1>{title}</h1>
           </div>

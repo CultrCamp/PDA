@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 from starlette.types import Scope
+
+from pda_persistence.env_config import DEFAULT_LOCALE, SUPPORTED_LOCALES
 
 _BOOTSTRAP_META = '    <meta name="pda-bootstrap" content="true" />\n  </head>'
 _IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
@@ -87,17 +91,31 @@ def install_pwa_static_routes(
         if not candidate.is_file() and public_fallback_dir is not None:
             candidate = public_fallback_dir / filename
         if not candidate.is_file():
-            from starlette.exceptions import HTTPException
-
             raise HTTPException(404)
         return candidate
 
+    def active_locale() -> str:
+        helper = getattr(app.state, "current_locale", None)
+        if callable(helper):
+            value = helper()
+            if isinstance(value, str) and value in SUPPORTED_LOCALES:
+                return value
+        return DEFAULT_LOCALE
+
     @app.get("/manifest.webmanifest")
     async def webmanifest():
-        return FileResponse(
-            resolve_static("manifest.webmanifest"),
-            media_type="application/manifest+json; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
+        manifest_path = resolve_static("manifest.webmanifest")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            raise HTTPException(500) from None
+        if not isinstance(manifest, dict):
+            raise HTTPException(500)
+        manifest["lang"] = active_locale()
+        return Response(
+            content=json.dumps(manifest, ensure_ascii=False),
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/sw.js")
@@ -122,8 +140,6 @@ def install_pwa_static_routes(
         @app.get("/{path:path}")
         async def shell(path: str):
             if path.startswith(("api/", "health/")):
-                from starlette.exceptions import HTTPException
-
                 raise HTTPException(404)
             if bootstrap_html is not None:
                 return HTMLResponse(

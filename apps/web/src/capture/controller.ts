@@ -6,6 +6,7 @@ import {
   type FrameAnalysisResult,
   type FrameSource,
 } from "./api.ts";
+import { t } from "../i18n/store.ts";
 import type { FaceTrackingSnapshot, GazePoint } from "./faceTracker.ts";
 import {
   FrameSampler,
@@ -418,7 +419,7 @@ export class CaptureController {
           message:
             error instanceof Error && error.message
               ? error.message
-              : "프레임 분석 실패 · 텍스트만 전송",
+              : t("capture.vision.failure"),
         };
       } finally {
         if (this.abortController === abort) this.abortController = null;

@@ -1,3 +1,5 @@
+import { t } from "../i18n/store.ts";
+
 export const LICENSE_CATEGORY_ORDER = [
   "project",
   "web-runtime",
@@ -11,12 +13,24 @@ export type LicenseCategory = (typeof LICENSE_CATEGORY_ORDER)[number];
 
 export const LICENSE_CATEGORY_LABELS: Readonly<Record<LicenseCategory, string>> =
   Object.freeze({
-    project: "프로젝트",
-    "web-runtime": "웹 런타임 라이브러리",
-    "server-runtime": "서버 런타임 라이브러리",
-    "color-scheme": "내장 컬러 스킴",
-    "bundled-character": "번들 캐릭터 자산",
-    upstream: "업스트림 · 벤더 구성요소",
+    get project() {
+      return t("licenses.category.project");
+    },
+    get "web-runtime"() {
+      return t("licenses.category.webRuntime");
+    },
+    get "server-runtime"() {
+      return t("licenses.category.serverRuntime");
+    },
+    get "color-scheme"() {
+      return t("licenses.category.colorScheme");
+    },
+    get "bundled-character"() {
+      return t("licenses.category.bundledCharacter");
+    },
+    get upstream() {
+      return t("licenses.category.upstream");
+    },
   });
 
 export interface LicenseEntry {

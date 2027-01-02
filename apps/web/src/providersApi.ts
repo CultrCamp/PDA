@@ -1,4 +1,5 @@
 import { authenticatedFetch, csrfToken, passkey } from "./authApi.ts";
+import { t } from "./i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
 const STEP_UP_CODES: ReadonlySet<string> = new Set([
@@ -40,10 +41,18 @@ export const DECISION_ADAPTER_TYPES: readonly DecisionAdapterType[] = [
 ];
 
 export const ADAPTER_LABELS: Record<AdapterType, string> = {
-  openai_compatible: "OpenAI(호환)",
-  typecast: "TypeCast TTS",
-  rest_decisions_v1: "Decision Provider (REST)",
-  typesafe_systemone_v1: "Decision Provider (SystemOne)",
+  get openai_compatible() {
+    return t("providers.adapter.openaiCompatible");
+  },
+  get typecast() {
+    return t("providers.adapter.typecast");
+  },
+  get rest_decisions_v1() {
+    return t("providers.adapter.restDecisions");
+  },
+  get typesafe_systemone_v1() {
+    return t("providers.adapter.typesafeSystemone");
+  },
 };
 
 export function isDecisionAdapter(
@@ -53,12 +62,24 @@ export function isDecisionAdapter(
 }
 
 export const CAPABILITY_LABELS: Record<ProviderCapability, string> = {
-  llm: "LLM (텍스트 대화)",
-  stt: "STT (음성 인식)",
-  tts: "TTS (음성 합성)",
-  embedding: "Embedding (검색 벡터)",
-  vision: "Vision (이미지 분석)",
-  decision: "Decision (판정)",
+  get llm() {
+    return t("providers.capability.llm");
+  },
+  get stt() {
+    return t("providers.capability.stt");
+  },
+  get tts() {
+    return t("providers.capability.tts");
+  },
+  get embedding() {
+    return t("providers.capability.embedding");
+  },
+  get vision() {
+    return t("providers.capability.vision");
+  },
+  get decision() {
+    return t("providers.capability.decision");
+  },
 };
 
 export type DecisionEvaluateMode = "evaluate" | "record";
@@ -250,24 +271,45 @@ export type UsageSummary = {
 };
 
 export const STATUS_LABELS: Record<ProviderCapabilitySummary["last_test_status"], string> = {
-  untested: "미검사",
-  ok: "연결·모델 확인됨",
-  error: "연결 오류",
-  unsupported: "미지원",
+  get untested() {
+    return t("providers.status.untested");
+  },
+  get ok() {
+    return t("providers.status.ok");
+  },
+  get error() {
+    return t("providers.status.error");
+  },
+  get unsupported() {
+    return t("providers.status.unsupported");
+  },
 };
 
 export const ERROR_LABELS: Record<string, string> = {
-  auth_failed: "인증 키가 거부되었습니다.",
-  rate_limited: "속도 제한(429)에 도달했습니다.",
-  timeout: "엔드포인트 응답 시간이 초과되었습니다.",
-  endpoint_blocked: "보안 정책상 허용되지 않는 엔드포인트입니다.",
-  endpoint_unresolved: "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
-  provider_error: "엔드포인트에 연결할 수 없습니다.",
-  duplicate_key_scope: "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다.",
-  provider_disabled:
-    "비활성화된 Provider는 테스트할 수 없습니다. Provider를 활성화한 뒤 다시 테스트해 주세요.",
-  step_up_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
-  reauth_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
+  get auth_failed() {
+    return t("providers.error.authFailed");
+  },
+  get rate_limited() {
+    return t("providers.error.rateLimited");
+  },
+  get timeout() {
+    return t("providers.error.timeout");
+  },
+  get endpoint_blocked() {
+    return t("providers.error.endpointBlocked");
+  },
+  get endpoint_unresolved() {
+    return t("providers.error.endpointUnresolved");
+  },
+  get provider_error() {
+    return t("providers.error.providerError");
+  },
+  get duplicate_key_scope() {
+    return t("providers.error.duplicateKeyScope");
+  },
+  get provider_disabled() {
+    return t("providers.error.providerDisabled");
+  },
 };
 
 export class ProviderRequestError extends Error {
@@ -305,12 +347,23 @@ async function providerFailure(response: Response): Promise<{
   code: string;
   message: string;
 }> {
-  let message = "Provider 요청을 처리할 수 없습니다.";
+  let message = t("providers.error.requestFailed");
   let code = "provider_request_failed";
   try {
     const payload = (await response.json()) as { code?: string; message?: string };
     if (payload.code) code = payload.code;
-    message = (payload.code && ERROR_LABELS[payload.code]) || payload.message || message;
+    // The server localizes its own error messages; display a non-empty
+    // server message verbatim and only fall back to the localized client
+    // label when the server message is absent.
+    const serverMessage =
+      typeof payload.message === "string" && payload.message.trim() !== ""
+        ? payload.message
+        : "";
+    // Step-up challenges always point the user at Passkey re-verification so
+    // a persistent challenge never loops or shows a generic server string.
+    message = STEP_UP_CODES.has(code)
+      ? t("auth.device.stepUp")
+      : serverMessage || ERROR_LABELS[code] || message;
   } catch {
     // ignore non-JSON error body
   }

@@ -27,7 +27,9 @@ from pda_api.provider_service import (
     ProviderService,
     ProviderValidationError,
 )
+from pda_api.server_locale import current_locale
 from pda_logging.redaction import classify_exception, sanitize_traceback_text
+from pda_persistence.i18n import translate_server_message
 from pda_persistence.providers import (
     IMPLEMENTED_CAPABILITIES,
     AICapability,
@@ -251,16 +253,23 @@ def install_providers(
         request: Request, _exc: ProviderNotFound
     ) -> JSONResponse:
         return _error_response(
-            request, 404, "provider_not_found", "등록된 Provider를 찾을 수 없습니다."
+            request,
+            404,
+            "provider_not_found",
+            translate_server_message(
+                "providers.not_found", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(ProviderConflict)
     async def handle_conflict(request: Request, exc: ProviderConflict) -> JSONResponse:
-        message = str(exc)
+        locale = current_locale(request.app)
         if exc.code == "duplicate_key_scope":
-            message = "동일한 API 키와 엔드포인트 조합은 중복 등록할 수 없습니다."
-        elif exc.code != "provider_disabled":
-            message = "이미 등록된 Provider 식별자입니다."
+            message = translate_server_message("providers.duplicate_key_scope", locale)
+        elif exc.code == "provider_disabled":
+            message = translate_server_message("providers.provider_disabled", locale)
+        else:
+            message = translate_server_message("providers.duplicate_key", locale)
         return _error_response(request, 409, exc.code, message)
 
     @app.exception_handler(ProviderValidationError)
@@ -286,25 +295,28 @@ def install_providers(
             request,
             503,
             "provider_store_unavailable",
-            "Provider 저장소에 연결할 수 없습니다.",
+            translate_server_message(
+                "providers.storage_unavailable", current_locale(request.app)
+            ),
         )
 
     @app.exception_handler(LLMEndpointBlocked)
     async def handle_endpoint_blocked(
         request: Request, exc: LLMEndpointBlocked
     ) -> JSONResponse:
+        locale = current_locale(request.app)
         if exc.code == "endpoint_unresolved":
             return _error_response(
                 request,
                 422,
                 "endpoint_unresolved",
-                "Provider 호스트를 찾을 수 없습니다. 엔드포인트 주소를 확인해 주세요.",
+                translate_server_message("providers.endpoint_unresolved", locale),
             )
         return _error_response(
             request,
             422,
             "endpoint_blocked",
-            "보안 정책상 허용되지 않는 엔드포인트 주소입니다.",
+            translate_server_message("providers.endpoint_blocked", locale),
         )
 
     @app.exception_handler(LLMSlotUnavailable)
@@ -315,7 +327,9 @@ def install_providers(
             request,
             409,
             "slot_release_rejected",
-            "슬롯이 활성 프로세스에 의해 점유 중이거나 요청 ID·epoch가 일치하지 않습니다.",
+            translate_server_message(
+                "providers.slot_release_rejected", current_locale(request.app)
+            ),
         )
 
     @app.get("/api/v1/providers")
@@ -360,6 +374,7 @@ def install_providers(
             usage_policy=body.usage_policy,
             decision_options=body.decision_options,
             trace_id=request.state.trace_id,
+            locale=current_locale(request.app),
         )
         invalidate_speech_providers(request.app)
         return created
@@ -392,6 +407,7 @@ def install_providers(
             usage_policy=body.usage_policy,
             decision_options=body.decision_options,
             trace_id=request.state.trace_id,
+            locale=current_locale(request.app),
         )
         invalidate_speech_providers(request.app)
         return updated
@@ -415,7 +431,10 @@ def install_providers(
         from pda_api.voice_providers import invalidate_speech_providers
 
         result = await _service(request).test_provider(
-            owner_id, provider_id, trace_id=request.state.trace_id
+            owner_id,
+            provider_id,
+            trace_id=request.state.trace_id,
+            locale=current_locale(request.app),
         )
         invalidate_speech_providers(request.app)
         return ProviderTestResponse(

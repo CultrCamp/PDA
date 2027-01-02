@@ -35,22 +35,24 @@ import {
 } from "./dateGroups";
 import type { HistoryDatePreset } from "./dateGroups";
 import { historyLoadKey } from "./historyLoad";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
 export type AsyncUiState = "loading" | "ready" | "empty" | "error" | "denied" | "stale" | "degraded";
 
-const STATE_LABELS: Record<TurnState, string> = {
-  queued: "대기 중",
-  running: "진행 중(부분)",
-  succeeded: "최종",
-  failed: "실패",
-  cancelled: "취소됨",
+const STATE_LABEL_KEYS: Record<TurnState, MessageKey> = {
+  queued: "history.state.queued",
+  running: "history.state.running",
+  succeeded: "history.state.succeeded",
+  failed: "history.state.failed",
+  cancelled: "history.state.cancelled",
 };
 
-const DATE_PRESETS: ReadonlyArray<{ id: HistoryDatePreset; label: string }> = [
-  { id: "all", label: "전체" },
-  { id: "7d", label: "7일" },
-  { id: "30d", label: "30일" },
-  { id: "custom", label: "직접" },
+const DATE_PRESETS: ReadonlyArray<{ id: HistoryDatePreset; labelKey: MessageKey }> = [
+  { id: "all", labelKey: "history.preset.all" },
+  { id: "7d", labelKey: "history.preset.7d" },
+  { id: "30d", labelKey: "history.preset.30d" },
+  { id: "custom", labelKey: "history.preset.custom" },
 ];
 
 export interface HistoryViewProps {
@@ -67,11 +69,12 @@ export function HistoryView({
   onReturnToActive,
 }: HistoryViewProps) {
   const { state: timezoneState, refresh: refreshTimezone } = useServerTimezone();
+  const { t, locale } = useI18n();
   const timeZone = resolveDisplayTimezone(timezoneState);
   const timezoneUnconfirmed = isTimezoneUnconfirmed(timezoneState);
   const unconfirmedLabel = timezoneUnconfirmed
     ? unconfirmedDateGroupLabel(timezoneState.status)
-    : "날짜 없음";
+    : t("date.none");
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [characters, setCharacters] = useState<CharacterBundle[]>([]);
   const [characterFilter, setCharacterFilter] = useState("");
@@ -129,11 +132,11 @@ export function HistoryView({
     setErrorMessage("");
     try {
       await archiveConversation(selectedConversation.id);
-      setFeedback("대화를 아카이브했습니다. 원문은 보존 기간에 따라 정리됩니다.");
+      setFeedback(t("history.archiveSuccess"));
       setReloadNonce((n) => n + 1);
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof ChatRequestError ? error.message : "대화를 아카이브하지 못했습니다.",
+        error instanceof ChatRequestError ? error.message : t("history.archiveError"),
       );
     } finally {
       setBusy(false);
@@ -150,7 +153,7 @@ export function HistoryView({
       navigateTo("/app/history");
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof ChatRequestError ? error.message : "대화를 삭제하지 못했습니다.",
+        error instanceof ChatRequestError ? error.message : t("history.deleteError"),
       );
     } finally {
       setBusy(false);
@@ -166,11 +169,11 @@ export function HistoryView({
       await deleteConversation(pendingDelete.id);
       setPendingDelete(null);
       setSelectedId((current) => (current === pendingDelete.id ? null : current));
-      setFeedback("대화를 삭제했습니다. 원문·파생 자료가 함께 정리되었습니다.");
+      setFeedback(t("history.deleteSuccess"));
       setReloadNonce((n) => n + 1);
     } catch (error: unknown) {
       setErrorMessage(
-        error instanceof ChatRequestError ? error.message : "대화를 삭제하지 못했습니다.",
+        error instanceof ChatRequestError ? error.message : t("history.deleteError"),
       );
     } finally {
       setBusy(false);
@@ -252,20 +255,20 @@ export function HistoryView({
           setConversations([]);
           setSelectedConversation(null);
           setStatus("denied");
-          setErrorMessage("인증 세션이 만료되었거나 접근 권한이 없습니다. 다시 로그인해 주세요.");
+          setErrorMessage(t("history.authDenied"));
           notifyAuthDenied();
           return;
         }
         if (!online && messagesRef.current.length > 0) {
           setStatus("stale");
-          setErrorMessage("오프라인 상태입니다. 마지막으로 불러온 이력을 표시하고 있습니다.");
+          setErrorMessage(t("history.offlineStale"));
           return;
         }
         setStatus("error");
         setErrorMessage(
           error instanceof ChatRequestError
             ? error.message
-            : "대화 이력을 불러올 수 없습니다. 연결 상태를 확인해 주세요.",
+            : t("history.loadError"),
         );
       }
     },
@@ -281,7 +284,7 @@ export function HistoryView({
   function handleFilterSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (fromDate && toDate && fromDate > toDate) {
-      setDateError("시작 날짜는 종료 날짜보다 늦을 수 없습니다.");
+      setDateError(t("history.dateRangeError"));
       return;
     }
     setDateError("");
@@ -342,7 +345,7 @@ export function HistoryView({
         new Date(),
         unconfirmedLabel,
       ),
-    [visibleConversations, timeZone, unconfirmedLabel],
+    [visibleConversations, timeZone, unconfirmedLabel, locale],
   );
   const messageGroups = useMemo(
     () =>
@@ -353,7 +356,7 @@ export function HistoryView({
         new Date(),
         unconfirmedLabel,
       ),
-    [visibleMessages, timeZone, unconfirmedLabel],
+    [visibleMessages, timeZone, unconfirmedLabel, locale],
   );
   const sourcesByConversation = useMemo(() => {
     const map = new Map<string, { widgets: number; attachments: number }>();
@@ -370,8 +373,8 @@ export function HistoryView({
   const highlighted =
     conversations.find((item) => item.id === selectedId) ?? selectedConversation ?? null;
   const pageTitle = conversationId
-    ? `${selectedConversation?.persona_name ?? "Main"} 영속 대화`
-    : "대화 이력";
+    ? t("history.persistentTitle", { name: selectedConversation?.persona_name ?? "Main" })
+    : t("history.title");
   const highlightedAvatar = highlighted?.character
     ? resolveCharacterAvatarModel(highlighted.character).avatarUrl
     : undefined;
@@ -398,43 +401,45 @@ export function HistoryView({
   return (
     <section
       className="history-page"
-      aria-label={conversationId ? "영속 대화 상세" : "대화 이력"}
+      aria-label={conversationId ? t("history.detailTitle") : t("history.title")}
       data-async-state={effectiveState}
     >
       <MobileTopBar
         title={pageTitle}
-        badge={<Badge tone="neutral">원문 {retentionDays}일</Badge>}
+        badge={<Badge tone="neutral">{t("history.retentionBadge", { days: retentionDays })}</Badge>}
         backHref={conversationId ? "/app/history" : "/app"}
-        backLabel={conversationId ? "이력" : "대화"}
+        backLabel={conversationId ? t("history.backToHistory") : t("history.backToChat")}
         onNavigate={navigateTo}
       />
 
       <header className="history-top-bar">
         <div className="history-title-group">
           <h1>{pageTitle}</h1>
-          <Badge tone="neutral">원문 보관 {retentionDays}일</Badge>
+          <Badge tone="neutral">
+            {t("history.retentionRetainedBadge", { days: retentionDays })}
+          </Badge>
         </div>
         <div className="history-top-actions">
           {conversationId && (
             <Button size="sm" variant="ghost" onClick={() => navigateTo("/app/history")}>
-              전체 이력
+              {t("history.allHistory")}
             </Button>
           )}
           {conversationId && selectedConversation && (
             <>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void archiveSelected()}>
-                아카이브
+                {t("history.archive")}
               </Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void deleteSelected()}>
-                삭제
+                {t("history.delete")}
               </Button>
             </>
           )}
           <Button size="sm" variant="ghost" onClick={() => setReloadNonce((n) => n + 1)}>
-            새로고침
+            {t("history.refresh")}
           </Button>
           <Button size="sm" variant="primary" onClick={onReturnToActive}>
-            새 대화
+            {t("history.newChat")}
           </Button>
         </div>
       </header>
@@ -450,19 +455,19 @@ export function HistoryView({
       />
       {backendMode === "degraded" && (
         <p className="state-banner state-banner-degraded" role="alert">
-          응답이 지연될 수 있습니다. 이력 조회는 계속 사용할 수 있으며, 문제가 지속되면 새로고침해 주세요.
+          {t("history.degradedBanner")}
         </p>
       )}
       {effectiveState === "stale" && (
         <p className="state-banner state-banner-stale" role="alert">
-          오프라인 · 마지막 동기화 기준 데이터입니다. 연결이 복구되면 새로고침으로 최신 이력을 불러오세요.
+          {t("history.staleBanner")}
         </p>
       )}
       {effectiveState === "denied" && (
         <div className="state-box state-box-denied" role="alert">
           <p>{errorMessage}</p>
           <Button size="sm" onClick={() => navigateTo("/login")}>
-            로그인 화면으로 이동
+            {t("history.goToLogin")}
           </Button>
         </div>
       )}
@@ -470,36 +475,36 @@ export function HistoryView({
         <div className="state-box state-box-error" role="alert">
           <p>{errorMessage}</p>
           <Button size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
-            다시 시도
+            {t("history.retry")}
           </Button>
         </div>
       )}
 
       <div className="history-body">
-        <aside className="filter-rail" aria-label="이력 필터">
+        <aside className="filter-rail" aria-label={t("history.filterLabel")}>
           <form
             className="history-filters"
             onSubmit={handleFilterSubmit}
-            aria-label="이력 검색 및 기간 필터"
+            aria-label={t("history.searchFormLabel")}
           >
             <div className="ui-card history-filter-card">
-              <label htmlFor="history-query">검색어</label>
+              <label htmlFor="history-query">{t("history.searchQueryLabel")}</label>
               <input
                 id="history-query"
                 type="search"
                 maxLength={200}
-                placeholder="메시지 내용 검색"
+                placeholder={t("history.searchPlaceholder")}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
               <div className="history-filter-field">
-                <label htmlFor="history-character">원래 캐릭터</label>
+                <label htmlFor="history-character">{t("history.originalCharacter")}</label>
                 <select
                   id="history-character"
                   value={characterFilter}
                   onChange={(event) => setCharacterFilter(event.target.value)}
                 >
-                  <option value="">전체</option>
+                  <option value="">{t("history.allOption")}</option>
                   {characters.map((character) => (
                     <option key={character.id} value={character.id}>
                       {character.name}
@@ -509,20 +514,24 @@ export function HistoryView({
               </div>
               <div className="history-filter-actions">
                 <Button type="submit" size="sm" variant="primary">
-                  검색
+                  {t("history.search")}
                 </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={handleResetFilters}>
-                  초기화
+                  {t("history.reset")}
                 </Button>
                 {activeFilterCount > 0 && (
                   <span className="provider-meta" role="status">
-                    활성 필터 {activeFilterCount}개
+                    {t("history.activeFilters", { count: activeFilterCount })}
                   </span>
                 )}
               </div>
             </div>
             <div className="ui-card history-filter-card">
-              <div className="history-preset-row" role="group" aria-label="기간 프리셋">
+              <div
+                className="history-preset-row"
+                role="group"
+                aria-label={t("history.presetGroupLabel")}
+              >
                 {DATE_PRESETS.map((item) => (
                   <button
                     key={item.id}
@@ -534,12 +543,12 @@ export function HistoryView({
                     }
                     onClick={() => applyPreset(item.id)}
                   >
-                    {item.label}
+                    {t(item.labelKey)}
                   </button>
                 ))}
               </div>
               <div className="history-filter-field">
-                <label htmlFor="history-from">시작 날짜</label>
+                <label htmlFor="history-from">{t("history.fromDateLabel")}</label>
                 <input
                   id="history-from"
                   type="date"
@@ -554,7 +563,7 @@ export function HistoryView({
                 />
               </div>
               <div className="history-filter-field">
-                <label htmlFor="history-to">종료 날짜</label>
+                <label htmlFor="history-to">{t("history.toDateLabel")}</label>
                 <input
                   id="history-to"
                   type="date"
@@ -577,8 +586,8 @@ export function HistoryView({
             </div>
           </form>
           <div className="ui-card history-info-card">
-            <p>임시 대화는 저장되지 않습니다.</p>
-            <p>이력 열람은 활성 캐릭터와 자동 기억 조회를 바꾸지 않습니다.</p>
+            <p>{t("history.ephemeralNote")}</p>
+            <p>{t("history.viewNote")}</p>
           </div>
         </aside>
 
@@ -587,15 +596,20 @@ export function HistoryView({
             <div className="ui-card history-detail-summary">
               <p className="history-subtitle">
                 {selectedConversation.active
-                  ? "현재 활성 대화의 영속 기록입니다."
-                  : "보관된 영속 대화입니다. 활성 대화는 단일 인스턴스로 유지됩니다."}
+                  ? t("history.activeDetailNote")
+                  : t("history.archivedDetailNote")}
               </p>
             </div>
           )}
 
           {!conversationId && visibleConversations.length > 0 && (
-            <section className="history-section" aria-label="영속 대화 목록">
-              <h2>저장된 영속 대화 ({visibleConversations.length})</h2>
+            <section
+              className="history-section"
+              aria-label={t("history.conversationListLabel")}
+            >
+              <h2>
+                {t("history.savedConversations", { count: visibleConversations.length })}
+              </h2>
               {conversationGroups.map(([label, group]) => (
                 <div key={label} className="history-date-group">
                   <h3 className="history-date-heading">{label}</h3>
@@ -619,14 +633,18 @@ export function HistoryView({
                             <span className="conversation-card-meta">
                               <Badge tone={conv.active ? "success" : "neutral"}>
                                 {conv.active
-                                  ? "활성 대화"
+                                  ? t("history.badgeActive")
                                   : conv.status === "archived"
-                                    ? "아카이브됨"
-                                    : "보관된 영속 대화"}
+                                    ? t("history.badgeArchived")
+                                    : t("history.badgeRetained")}
                               </Badge>
-                              {conv.id === selectedId && <Badge tone="info">미리보기</Badge>}
+                              {conv.id === selectedId && (
+                                <Badge tone="info">{t("history.badgePreview")}</Badge>
+                              )}
                               <Badge tone="neutral">
-                                원래 캐릭터 · {conv.character?.name ?? conv.persona_name}
+                                {t("history.originalCharacterWithName", {
+                                  name: conv.character?.name ?? conv.persona_name,
+                                })}
                               </Badge>
                               {cardTtl && (
                                 <Badge
@@ -639,25 +657,33 @@ export function HistoryView({
                                   }
                                 >
                                   {cardTtl.remainingDays <= 0
-                                    ? "원문 만료"
-                                    : `원문 D-${cardTtl.remainingDays}`}
+                                    ? t("history.sourceExpired")
+                                    : t("history.retentionRemaining", {
+                                        days: cardTtl.remainingDays,
+                                      })}
                                 </Badge>
                               )}
                               {sources && sources.widgets > 0 && (
-                                <Badge tone="neutral">위젯 {sources.widgets}</Badge>
+                                <Badge tone="neutral">
+                                  {t("history.widgetCount", { count: sources.widgets })}
+                                </Badge>
                               )}
                               {sources && sources.attachments > 0 && (
-                                <Badge tone="neutral">첨부 {sources.attachments}</Badge>
+                                <Badge tone="neutral">
+                                  {t("history.attachmentCount", {
+                                    count: sources.attachments,
+                                  })}
+                                </Badge>
                               )}
                               <span className="conversation-time">
                                 {formatDateTimeInZone(conv.last_activity ?? conv.created_at, timeZone)}
                               </span>
                               <span className="conversation-count">
-                                메시지 {conv.message_count ?? 0}건
+                                {t("history.messageCount", { count: conv.message_count ?? 0 })}
                               </span>
                             </span>
                             <span className="conversation-preview">
-                              {conv.preview || "아직 기록된 메시지가 없습니다."}
+                              {conv.preview || t("history.noMessages")}
                             </span>
                           </button>
                           <div className="conversation-card-actions">
@@ -668,12 +694,14 @@ export function HistoryView({
                                 navigateTo(`/app/chat/${encodeURIComponent(conv.id)}`)
                               }
                             >
-                              대화 다시 열기
+                              {t("history.reopenConversation")}
                             </Button>
                             <Button
                               size="sm"
                               variant="ghost"
-                              aria-label={`${conv.preview || "대화"} 메뉴`}
+                              aria-label={t("history.conversationMenuAria", {
+                                label: conv.preview || t("history.conversationFallback"),
+                              })}
                               aria-haspopup="menu"
                               aria-expanded={menuOpen}
                               onClick={() => setMenuFor(menuOpen ? null : conv.id)}
@@ -681,7 +709,11 @@ export function HistoryView({
                               ⋯
                             </Button>
                             {menuOpen && (
-                              <div className="conversation-menu" role="menu" aria-label="대화 메뉴">
+                              <div
+                                className="conversation-menu"
+                                role="menu"
+                                aria-label={t("history.conversationMenu")}
+                              >
                                 <button
                                   type="button"
                                   role="menuitem"
@@ -690,7 +722,7 @@ export function HistoryView({
                                     navigateTo(`/app/chat/${encodeURIComponent(conv.id)}`);
                                   }}
                                 >
-                                  대화 다시 열기
+                                  {t("history.reopenConversation")}
                                 </button>
                                 <button
                                   type="button"
@@ -701,7 +733,7 @@ export function HistoryView({
                                     setPendingDelete(conv);
                                   }}
                                 >
-                                  대화 삭제
+                                  {t("history.deleteConversation")}
                                 </button>
                               </div>
                             )}
@@ -715,25 +747,25 @@ export function HistoryView({
             </section>
           )}
 
-          <section className="history-section" aria-label="메시지 기록">
+          <section className="history-section" aria-label={t("history.messageLogLabel")}>
             <h2>
               {conversationId
-                ? `대화 메시지 (${visibleMessages.length})`
-                : `검색 결과 (${visibleMessages.length})`}
+                ? t("history.conversationMessagesCount", { count: visibleMessages.length })
+                : t("history.searchResultsCount", { count: visibleMessages.length })}
             </h2>
 
             {effectiveState === "loading" && (
               <p className="history-state-message" aria-live="polite">
-                대화 이력을 불러오는 중…
+                {t("history.loadingMessages")}
               </p>
             )}
 
             {effectiveState === "empty" && (
               <div className="history-empty ui-card">
-                <p>조건에 맞는 대화 이력이 없습니다.</p>
+                <p>{t("history.empty")}</p>
                 {(appliedFilters.q || appliedFilters.from_date || appliedFilters.to_date || characterFilter) && (
                   <Button size="sm" variant="ghost" onClick={handleResetFilters}>
-                    필터 초기화
+                    {t("history.resetFilters")}
                   </Button>
                 )}
               </div>
@@ -753,7 +785,7 @@ export function HistoryView({
                         <div className="history-message-meta">
                           <span className="history-role">
                             {message.role === "user"
-                              ? "나"
+                              ? t("history.roleUser")
                               : selectedConversation?.persona_name ?? "Main"}
                           </span>
                           <Badge
@@ -767,12 +799,14 @@ export function HistoryView({
                                     : "info"
                             }
                           >
-                            {STATE_LABELS[message.state]}
+                            {t(STATE_LABEL_KEYS[message.state])}
                           </Badge>
                           <time dateTime={message.created_at}>
                             {formatDateTimeInZone(message.created_at, timeZone)}
                           </time>
-                          {message.expired && <Badge tone="warning">원문 만료</Badge>}
+                          {message.expired && (
+                            <Badge tone="warning">{t("history.sourceExpired")}</Badge>
+                          )}
                           {!conversationId && message.conversation_id && (
                             <Button
                               size="sm"
@@ -783,13 +817,13 @@ export function HistoryView({
                                 )
                               }
                             >
-                              대화 열기
+                              {t("history.openConversation")}
                             </Button>
                           )}
                         </div>
                         {message.expired ? (
                           <p className="history-message-text">
-                            보존 기간이 지나 원문이 삭제되었습니다.
+                            {t("history.expiredNotice")}
                           </p>
                         ) : (
                           <>
@@ -805,7 +839,10 @@ export function HistoryView({
                           </>
                         )}
                         {message.attachments && message.attachments.length > 0 && (
-                          <ul className="history-attachments" aria-label="첨부 파일">
+                          <ul
+                            className="history-attachments"
+                            aria-label={t("history.attachmentsLabel")}
+                          >
                             {message.attachments.map((item) => (
                               <AttachmentChip key={item.id} attachment={item} />
                             ))}
@@ -819,7 +856,7 @@ export function HistoryView({
           </section>
         </div>
 
-        <aside className="history-detail-panel" aria-label="대화 상세">
+        <aside className="history-detail-panel" aria-label={t("history.detailPanelLabel")}>
           {highlighted ? (
             <div className="ui-card history-detail-card">
               <div className="history-detail-character">
@@ -827,31 +864,45 @@ export function HistoryView({
                 <div>
                   <strong>{highlighted.persona_name}</strong>
                   <span className="history-detail-meta">
-                    원래 캐릭터 · {highlighted.character?.name ?? highlighted.persona_name} ·{" "}
-                    {highlighted.bundle_version
-                      ? `v${highlighted.bundle_version}`
-                      : "버전 정보 없음"}
+                    {t("history.originalCharacterMeta", {
+                      name: highlighted.character?.name ?? highlighted.persona_name,
+                      version: highlighted.bundle_version
+                        ? `v${highlighted.bundle_version}`
+                        : t("history.noVersion"),
+                    })}
                   </span>
                 </div>
               </div>
               <p className="history-detail-preview">
-                {highlighted.preview || "아직 기록된 메시지가 없습니다."}
+                {highlighted.preview || t("history.noMessages")}
               </p>
               <p className="history-detail-meta">
-                마지막 활동 {formatDateTimeInZone(highlighted.last_activity ?? highlighted.created_at, timeZone)} ·
-                메시지 {highlighted.message_count ?? 0}건
+                {t("history.lastActivityMeta", {
+                  date: formatDateTimeInZone(
+                    highlighted.last_activity ?? highlighted.created_at,
+                    timeZone,
+                  ),
+                  count: highlighted.message_count ?? 0,
+                })}
               </p>
               <p className="history-detail-meta">
-                현재 활성 캐릭터: {selectedConversation?.persona_name ?? highlighted.persona_name} ·
-                변경되지 않음
+                {t("history.activeCharacterUnchanged", {
+                  name: selectedConversation?.persona_name ?? highlighted.persona_name,
+                })}
               </p>
               {(highlightedWidgets > 0 || highlightedAttachments > 0) && (
                 <div className="history-detail-sources">
-                  <span className="history-detail-meta">출처·참조</span>
+                  <span className="history-detail-meta">{t("history.sourcesLabel")}</span>
                   <div className="history-detail-source-badges">
-                    {highlightedWidgets > 0 && <Badge tone="neutral">위젯 {highlightedWidgets}</Badge>}
+                    {highlightedWidgets > 0 && (
+                      <Badge tone="neutral">
+                        {t("history.widgetCount", { count: highlightedWidgets })}
+                      </Badge>
+                    )}
                     {highlightedAttachments > 0 && (
-                      <Badge tone="neutral">첨부 {highlightedAttachments}</Badge>
+                      <Badge tone="neutral">
+                        {t("history.attachmentCount", { count: highlightedAttachments })}
+                      </Badge>
                     )}
                   </div>
                 </div>
@@ -859,12 +910,15 @@ export function HistoryView({
               {ttl && (
                 <div className="history-ttl">
                   <p className="history-detail-meta">
-                    원문 만료 {ttl.expiry ?? SERVER_TIME_PLACEHOLDER} (D-{Math.max(0, ttl.remainingDays)})
+                    {t("history.expiryWithRemaining", {
+                      date: ttl.expiry ?? SERVER_TIME_PLACEHOLDER,
+                      days: Math.max(0, ttl.remainingDays),
+                    })}
                   </p>
                   <div
                     className="history-ttl-bar"
                     role="progressbar"
-                    aria-label="원문 보존 잔여"
+                    aria-label={t("history.retentionBarLabel")}
                     aria-valuemin={0}
                     aria-valuemax={retentionDays}
                     aria-valuenow={Math.max(0, ttl.remainingDays)}
@@ -872,7 +926,7 @@ export function HistoryView({
                     <span style={{ width: `${Math.round(ttl.progress * 100)}%` }} />
                   </div>
                   <p className="history-detail-meta">
-                    만료 후에는 최소한의 비식별 정보만 남습니다.
+                    {t("history.expiryNote")}
                   </p>
                 </div>
               )}
@@ -882,7 +936,7 @@ export function HistoryView({
                   variant="primary"
                   onClick={() => navigateTo(`/app/chat/${encodeURIComponent(highlighted.id)}`)}
                 >
-                  대화 다시 열기
+                  {t("history.reopenConversation")}
                 </Button>
                 <Button
                   size="sm"
@@ -890,16 +944,16 @@ export function HistoryView({
                   disabled={busy}
                   onClick={() => setPendingDelete(highlighted)}
                 >
-                  대화 삭제
+                  {t("history.deleteConversation")}
                 </Button>
               </div>
               <p className="history-detail-meta">
-                삭제 시 원문·파생 자료가 함께 정리되며 복구할 수 없습니다.
+                {t("history.deleteWarning")}
               </p>
             </div>
           ) : (
             <div className="ui-card history-detail-card history-detail-empty">
-              <p>대화를 선택하면 원래 캐릭터와 출처를 확인할 수 있습니다.</p>
+              <p>{t("history.selectConversationHint")}</p>
             </div>
           )}
         </aside>
@@ -911,16 +965,16 @@ export function HistoryView({
             className="ui-card modal-card"
             role="dialog"
             aria-modal="true"
-            aria-label="대화 삭제 확인"
+            aria-label={t("history.deleteConfirmLabel")}
           >
-            <h2>대화 삭제</h2>
-            <p>삭제 시 원문·파생 자료가 함께 정리되며 복구할 수 없습니다.</p>
+            <h2>{t("history.deleteConversation")}</h2>
+            <p>{t("history.deleteWarning")}</p>
             <div className="modal-actions">
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPendingDelete(null)}>
-                취소
+                {t("history.cancel")}
               </Button>
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void confirmDelete()}>
-                삭제
+                {t("history.delete")}
               </Button>
             </div>
           </div>

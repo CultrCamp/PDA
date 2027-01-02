@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { DecisionOptionsFields } from "./DecisionOptionsFields";
+import { useI18n } from "./i18n/store.ts";
 import type { FormEvent } from "react";
 import {
   ALL_AI_CAPABILITIES,
@@ -77,6 +78,7 @@ export function ProviderCard({
   onReleaseSlot,
   onDelete,
 }: ProviderCardProps) {
+  const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const [capabilitySettings, setCapabilitySettings] = useState(item.capability.settings);
   const [speech, setSpeech] = useState<SpeechOptions>(item.speech_options);
@@ -234,57 +236,88 @@ export function ProviderCard({
           {item.capabilities.map((cap) => (
             <span key={cap} className="badge">{cap.toUpperCase()}</span>
           ))}
-          {hasLlm && <span className="badge">LLM 슬롯 1</span>}
-          {item.is_default && <span className="badge badge-primary">기본</span>}
-          {!item.enabled && <span className="badge">비활성</span>}
+          {hasLlm && <span className="badge">{t("providers.card.llmSlot")}</span>}
+          {item.is_default && (
+            <span className="badge badge-primary">{t("providers.card.default")}</span>
+          )}
+          {!item.enabled && <span className="badge">{t("providers.card.inactive")}</span>}
           <span className="badge">{STATUS_LABELS[item.capability.last_test_status]}</span>
         </div>
       </div>
-      <p className="provider-meta">Provider Type: {ADAPTER_LABELS[item.adapter_type]}</p>
-      <p className="provider-meta">Endpoint: {item.endpoint}</p>
       <p className="provider-meta">
-        요청 큐: 동시 {item.queue.concurrency}요청 · 대기 버퍼 {item.queue.buffer_size}
+        {t("providers.card.type", { type: ADAPTER_LABELS[item.adapter_type] })}
       </p>
       <p className="provider-meta">
-        비밀 참조: {item.has_secret ? `${item.secret_ref} (write-only 저장됨)` : "미설정"} ·
-        정책: {item.usage_policy.mode}
+        {t("providers.card.endpoint", { endpoint: item.endpoint })}
+      </p>
+      <p className="provider-meta">
+        {t("providers.card.queue", {
+          concurrency: item.queue.concurrency,
+          buffer: item.queue.buffer_size,
+        })}
+      </p>
+      <p className="provider-meta">
+        {t("providers.card.secret", {
+          secret: item.has_secret
+            ? t("providers.card.secretSet", { secretRef: item.secret_ref ?? "" })
+            : t("providers.card.secretUnset"),
+        })}{" "}
+        ·{" "}
         {item.usage_policy.threshold !== null
-          ? ` (${item.usage_policy.threshold} ${item.usage_policy.metric}/${item.usage_policy.window})`
-          : ""}
+          ? t("providers.card.policyWithThreshold", {
+              mode: item.usage_policy.mode,
+              threshold: item.usage_policy.threshold,
+              metric: item.usage_policy.metric,
+              window: item.usage_policy.window,
+            })
+          : t("providers.card.policy", { mode: item.usage_policy.mode })}
       </p>
       {isDecision ? (
         <p className="provider-meta">
-          Decision 경로: {item.decision_options?.path ?? defaultDecisionPath(decisionProtocol)} ·
-          평가 모드: {item.decision_options?.evaluate_mode ?? "evaluate"} ·
-          인증: {item.decision_options?.auth_type ?? "bearer_token"} ·
-          Fallback: {item.decision_options?.fallback_strategy ?? "default_outcome"}
+          {t("providers.card.decisionMeta", {
+            path: item.decision_options?.path ?? defaultDecisionPath(decisionProtocol),
+            mode: item.decision_options?.evaluate_mode ?? "evaluate",
+            auth: item.decision_options?.auth_type ?? "bearer_token",
+            strategy: item.decision_options?.fallback_strategy ?? "default_outcome",
+          })}
         </p>
       ) : (
         <>
           <p className="provider-meta">
-            스트리밍 어댑터: {item.capability.supports_streaming ? "지원" : "미확인"} ·
-            원격 취소 확인: {item.capability.supports_remote_cancel ? "지원" : "미지원"}
+            {t("providers.card.streamingAdapter", {
+              streaming: item.capability.supports_streaming
+                ? t("providers.card.supported")
+                : t("providers.card.unknown"),
+              remoteCancel: item.capability.supports_remote_cancel
+                ? t("providers.card.supported")
+                : t("providers.card.unsupported"),
+            })}
           </p>
           <p className="provider-meta">
-            LLM 스트리밍 설정: {item.capability.settings.supports_streaming ? "사용" : "사용 안 함"} ·
-            사용량 보고 요청: {item.capability.settings.supports_usage_reporting ? "사용" : "사용 안 함"}
+            {t("providers.card.llmStreaming", {
+              streaming: item.capability.settings.supports_streaming
+                ? t("providers.card.on")
+                : t("providers.card.off"),
+              usageReporting: item.capability.settings.supports_usage_reporting
+                ? t("providers.card.on")
+                : t("providers.card.off"),
+            })}
           </p>
         </>
       )}
       {item.capability.last_test_error_code && (
         <p className="notice" role="alert">
-          최근 검사 오류:{" "}
-          {ERROR_LABELS[item.capability.last_test_error_code] ??
-            item.capability.last_test_error_code}
+          {t("providers.card.lastError", {
+            error:
+              ERROR_LABELS[item.capability.last_test_error_code] ??
+              item.capability.last_test_error_code,
+          })}
         </p>
       )}
 
       {isDecision ? (
         <div className="provider-meta">
-          <p>
-            Decision Provider는 서버 런타임의 DecisionClient에 등록되어 판정 요청을 처리합니다.
-            평가 경로·인증·Fallback 전략은 설정·키 편집에서 변경할 수 있습니다.
-          </p>
+          <p>{t("providers.card.decisionNote")}</p>
         </div>
       ) : (
       <div className="provider-models">
@@ -311,8 +344,11 @@ export function ProviderCard({
                 }
               >
                 <label htmlFor={`model-${item.id}-${cap}`}>
-                  {CAPABILITY_LABELS[cap]} 모델
-                  {!ready ? " (Phase 2+ 파이프라인 연결 예정)" : ""}
+                  {ready
+                    ? t("providers.modelLabel", { capability: CAPABILITY_LABELS[cap] })
+                    : t("providers.card.modelNotReady", {
+                        capability: CAPABILITY_LABELS[cap],
+                      })}
                 </label>
                 {isTypecastTts ? (
                   <>
@@ -333,7 +369,7 @@ export function ProviderCard({
                       disabled={busy}
                       onClick={() => void onSelectModel(item, cap, typecastTtsModel)}
                     >
-                      모델 저장
+                      {t("providers.card.saveModel")}
                     </Button>
                   </>
                 ) : !useManual ? (
@@ -351,11 +387,11 @@ export function ProviderCard({
                       void onSelectModel(item, cap, value);
                     }}
                   >
-                    <option value="">-- 활성 모델 선택 --</option>
+                    <option value="">{t("providers.card.selectModelOption")}</option>
                     {discovered.map((model) => (
                       <option key={model} value={model}>{model}</option>
                     ))}
-                    <option value="__custom__">-- 직접 입력 --</option>
+                    <option value="__custom__">{t("providers.card.customOption")}</option>
                   </select>
                 ) : (
                   <div className="slot-release-form">
@@ -366,7 +402,7 @@ export function ProviderCard({
                       onChange={(event) =>
                         setManualModels((prev) => ({ ...prev, [cap]: event.target.value }))
                       }
-                      placeholder="모델 ID 입력 또는 연결·모델 검사 실행"
+                      placeholder={t("providers.card.modelPlaceholder")}
                       maxLength={128}
                     />
                     <Button
@@ -378,7 +414,7 @@ export function ProviderCard({
                         void onSelectModel(item, cap, draftVal);
                       }}
                     >
-                      모델 저장
+                      {t("providers.card.saveModel")}
                     </Button>
                     {discovered.length > 0 && (
                       <Button
@@ -387,7 +423,7 @@ export function ProviderCard({
                         disabled={busy}
                         onClick={() => setCustomMode((prev) => ({ ...prev, [cap]: false }))}
                       >
-                        목록에서 선택
+                        {t("providers.card.selectFromList")}
                       </Button>
                     )}
                   </div>
@@ -395,15 +431,17 @@ export function ProviderCard({
               </div>
               {editing && cap === "stt" && (
                 <div className="provider-form-row">
-                  <label htmlFor={`speech-language-${item.id}`}>STT 인식 언어</label>
+                  <label htmlFor={`speech-language-${item.id}`}>
+                    {t("providers.card.sttLanguageLabel")}
+                  </label>
                   <select
                     id={`speech-language-${item.id}`}
                     value={sttOptions.language ?? ""}
                     onChange={(event) => updateSttLanguage(event.target.value || null)}
                   >
-                    <option value="">자동 감지</option>
-                    <option value="ko">한국어</option>
-                    <option value="en">영어</option>
+                    <option value="">{t("providers.card.sttLanguageAuto")}</option>
+                    <option value="ko">{t("providers.card.sttLanguageKo")}</option>
+                    <option value="en">{t("providers.card.sttLanguageEn")}</option>
                   </select>
                 </div>
               )}
@@ -415,7 +453,7 @@ export function ProviderCard({
 
       {!item.enabled && (
         <p className="provider-meta" role="note">
-          비활성화된 Provider는 테스트 및 실행되지 않습니다. 활성화 후 즉시 테스트·사용할 수 있습니다.
+          {t("providers.card.disabledNote")}
         </p>
       )}
 
@@ -427,7 +465,11 @@ export function ProviderCard({
           disabled={busy || !item.enabled}
           onClick={() => void onTest(item)}
         >
-          {busy ? "처리 중" : isDecision ? "설정 검사" : "연결·모델 검사"}
+          {busy
+            ? t("providers.card.busy")
+            : isDecision
+              ? t("providers.card.testDecision")
+              : t("providers.card.test")}
         </Button>
         <Button
           type="button"
@@ -435,22 +477,24 @@ export function ProviderCard({
           disabled={busy}
           onClick={() => (editing ? setEditing(false) : openEdit())}
         >
-          {editing ? "편집 닫기" : "설정·키 편집"}
+          {editing ? t("providers.card.editClose") : t("providers.card.editOpen")}
         </Button>
         {hasLlm && (
           <Button type="button" size="sm" disabled={busy} onClick={() => void onCheckSlot(item)}>
-            슬롯 상태 확인
+            {t("providers.card.checkSlot")}
           </Button>
         )}
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void onDelete(item)}>
-          삭제
+          {t("providers.card.delete")}
         </Button>
       </div>
 
       {editing && (
         <form onSubmit={(event) => void handleSaveEdit(event)} className="provider-edit-form">
           <div className="provider-form-row">
-            <label htmlFor={`edit-endpoint-${item.id}`}>Endpoint URL</label>
+            <label htmlFor={`edit-endpoint-${item.id}`}>
+              {t("providers.card.endpointUrlLabel")}
+            </label>
             <input
               id={`edit-endpoint-${item.id}`}
               type="url"
@@ -471,7 +515,7 @@ export function ProviderCard({
           {!isDecision && (
             <>
               <fieldset className="provider-cap-fieldset">
-                <legend>이 소스에서 사용할 AI 기능</legend>
+                <legend>{t("providers.create.capabilitiesLegend")}</legend>
                 <div className="provider-checkboxes">
                   {ALL_AI_CAPABILITIES.map((cap) => (
                     <label key={cap}>
@@ -487,75 +531,81 @@ export function ProviderCard({
                 </div>
               </fieldset>
               <fieldset className="provider-cap-fieldset" disabled={busy}>
-                <legend>세부 capability 설정</legend>
+                <legend>{t("providers.card.capabilitySettingsLegend")}</legend>
                 <div className="provider-checkboxes">
                   <label>
                     <input type="checkbox" checked={capabilitySettings.supports_streaming}
                       onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_streaming: event.target.checked }))} />
-                    LLM 스트리밍 사용
+                    {t("providers.card.streamingEnabled")}
                   </label>
                   <label>
                     <input type="checkbox" checked={capabilitySettings.supports_usage_reporting}
                       onChange={(event) => setCapabilitySettings((prev) => ({ ...prev, supports_usage_reporting: event.target.checked }))} />
-                    LLM 스트리밍 사용량 보고 요청
+                    {t("providers.card.usageReportingEnabled")}
                   </label>
                 </div>
-                <p className="provider-meta">저장 후 다음 요청부터 적용합니다. 스트리밍을 끄면 이 소스의 텍스트 대화를 사용할 수 없습니다. 원격 취소 확인은 현재 어댑터에서 지원하지 않습니다.</p>
-                <Button type="button" variant="ghost" size="sm" hug onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>capability 기본값 복원</Button>
+                <p className="provider-meta">{t("providers.card.capabilityNote")}</p>
+                <Button type="button" variant="ghost" size="sm" hug onClick={() => setCapabilitySettings({ supports_streaming: true, supports_usage_reporting: true, supports_remote_cancel: false })}>{t("providers.card.restoreDefaults")}</Button>
               </fieldset>
             </>
           )}
           <div className="provider-form-row">
-            <label htmlFor={`edit-key-${item.id}`}>새 API Key (비워두면 기존 키 유지)</label>
+            <label htmlFor={`edit-key-${item.id}`}>{t("providers.card.newKeyLabel")}</label>
             <input
               id={`edit-key-${item.id}`}
               type="password"
               autoComplete="off"
               value={newApiKey}
               onChange={(event) => setNewApiKey(event.target.value)}
-              placeholder="키 회전 시에만 입력"
+              placeholder={t("providers.card.newKeyPlaceholder")}
             />
           </div>
           {!isDecision && (
             <div className="provider-form-grid">
               <div className="provider-form-row">
-                <label htmlFor={`edit-mode-${item.id}`}>사용량 정책</label>
+                <label htmlFor={`edit-mode-${item.id}`}>{t("providers.limit.modeLabel")}</label>
                 <select
                   id={`edit-mode-${item.id}`}
                   value={limitMode}
                   onChange={(event) => setLimitMode(event.target.value as LimitMode)}
                 >
-                  <option value="unlimited">Unlimited (무제한)</option>
-                  <option value="soft">Soft (초과 경고)</option>
-                  <option value="hard">Hard (초과 차단)</option>
+                  <option value="unlimited">{t("providers.limit.modeUnlimited")}</option>
+                  <option value="soft">{t("providers.limit.modeSoft")}</option>
+                  <option value="hard">{t("providers.limit.modeHard")}</option>
                 </select>
               </div>
               <div className="provider-form-row">
-                <label htmlFor={`edit-metric-${item.id}`}>단위</label>
+                <label htmlFor={`edit-metric-${item.id}`}>
+                  {t("providers.limit.metricLabel")}
+                </label>
                 <select
                   id={`edit-metric-${item.id}`}
                   value={limitMetric}
                   onChange={(event) => setLimitMetric(event.target.value as UsageMetric)}
                 >
-                  <option value="requests">요청 수 (requests)</option>
-                  <option value="tokens">토큰 (tokens)</option>
-                  <option value="cost">비용 (cost)</option>
+                  <option value="requests">{t("providers.limit.metricRequests")}</option>
+                  <option value="tokens">{t("providers.limit.metricTokens")}</option>
+                  <option value="cost">{t("providers.limit.metricCost")}</option>
                 </select>
               </div>
               <div className="provider-form-row">
-                <label htmlFor={`edit-window-${item.id}`}>기간</label>
+                <label htmlFor={`edit-window-${item.id}`}>
+                  {t("providers.limit.windowLabel")}
+                </label>
                 <select
                   id={`edit-window-${item.id}`}
                   value={limitWindow}
                   onChange={(event) => setLimitWindow(event.target.value as UsageWindow)}
                 >
-                  <option value="day">일간 (day)</option>
-                  <option value="month">월간 (month)</option>
+                  <option value="day">{t("providers.limit.windowDay")}</option>
+                  <option value="month">{t("providers.limit.windowMonth")}</option>
                 </select>
               </div>
               {limitMode !== "unlimited" && (
                 <div className="provider-form-row">
-                  <label htmlFor={`edit-threshold-${item.id}`}>임계치</label>
+                  <label htmlFor={`edit-threshold-${item.id}`}>
+                    {t("providers.limit.thresholdLabel")}
+                  </label>
                   <input
                     id={`edit-threshold-${item.id}`}
                     type="number"
@@ -571,7 +621,9 @@ export function ProviderCard({
           )}
           <div className="provider-form-grid">
             <div className="provider-form-row">
-              <label htmlFor={`edit-timeout-${item.id}`}>타임아웃 (초)</label>
+              <label htmlFor={`edit-timeout-${item.id}`}>
+                {t("providers.create.timeoutLabel")}
+              </label>
               <input
                 id={`edit-timeout-${item.id}`}
                 type="number"
@@ -582,7 +634,9 @@ export function ProviderCard({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor={`edit-queue-concurrency-${item.id}`}>동시 요청 상한</label>
+              <label htmlFor={`edit-queue-concurrency-${item.id}`}>
+                {t("providers.create.queueConcurrencyLabel")}
+              </label>
               <input
                 id={`edit-queue-concurrency-${item.id}`}
                 type="number"
@@ -594,7 +648,9 @@ export function ProviderCard({
               />
             </div>
             <div className="provider-form-row">
-              <label htmlFor={`edit-queue-buffer-${item.id}`}>대기 큐 크기</label>
+              <label htmlFor={`edit-queue-buffer-${item.id}`}>
+                {t("providers.create.queueBufferLabel")}
+              </label>
               <input
                 id={`edit-queue-buffer-${item.id}`}
                 type="number"
@@ -607,7 +663,9 @@ export function ProviderCard({
             </div>
             {!isDecision && (
               <div className="provider-form-row">
-                <label htmlFor={`edit-fallback-order-${item.id}`}>Fallback 순서</label>
+                <label htmlFor={`edit-fallback-order-${item.id}`}>
+                  {t("providers.create.fallbackOrderLabel")}
+                </label>
                 <input
                   id={`edit-fallback-order-${item.id}`}
                   type="number"
@@ -619,10 +677,7 @@ export function ProviderCard({
               </div>
             )}
           </div>
-          <p className="provider-meta">
-            요청 큐: 동시 실행 상한과 대기 버퍼 크기입니다. 저장 후 다음 요청부터 적용되며 대기 중인
-            요청은 유지됩니다.
-          </p>
+          <p className="provider-meta">{t("providers.card.queueEditNote")}</p>
           <div className="provider-checkboxes">
             <label>
               <input
@@ -630,7 +685,7 @@ export function ProviderCard({
                 checked={enabled}
                 onChange={(event) => setEnabled(event.target.checked)}
               />
-              활성화
+              {t("providers.card.enabled")}
             </label>
             {!isDecision && (
               <>
@@ -640,7 +695,7 @@ export function ProviderCard({
                     checked={isDefault}
                     onChange={(event) => setIsDefault(event.target.checked)}
                   />
-                  기본 Provider
+                  {t("providers.card.defaultProvider")}
                 </label>
                 <label>
                   <input
@@ -648,30 +703,39 @@ export function ProviderCard({
                     checked={allowFallback}
                     onChange={(event) => setAllowFallback(event.target.checked)}
                   />
-                  Fallback 허용
+                  {t("providers.card.allowFallback")}
                 </label>
               </>
             )}
           </div>
-          <Button type="submit" variant="primary" size="sm" disabled={busy}>변경 저장</Button>
+          <Button type="submit" variant="primary" size="sm" disabled={busy}>
+            {t("providers.card.saveChanges")}
+          </Button>
         </form>
       )}
 
       {slot && (
         <div className="slot-panel">
           <p className="provider-meta">
-            슬롯 상태: <strong>{slot.lifecycle_state}</strong> (epoch {slot.owner_epoch})
-            {slot.request_id ? ` · 요청 ${slot.request_id}` : ""}
-            {slot.unknown_reason ? ` · 사유: ${slot.unknown_reason}` : ""}
+            {t("providers.card.slotStatus")} <strong>{slot.lifecycle_state}</strong>{" "}
+            {t("providers.card.slotEpoch", { epoch: slot.owner_epoch })}
+            {slot.request_id
+              ? ` · ${t("providers.card.slotRequest", { id: slot.request_id })}`
+              : ""}
+            {slot.unknown_reason
+              ? ` · ${t("providers.card.slotReason", { reason: slot.unknown_reason })}`
+              : ""}
           </p>
           {slot.lifecycle_state === "unknown" && slot.request_id && (
             <div className="slot-release-form">
-              <label htmlFor={`release-${item.id}`}>운영자 해제 사유</label>
+              <label htmlFor={`release-${item.id}`}>
+                {t("providers.card.releaseReasonLabel")}
+              </label>
               <input
                 id={`release-${item.id}`}
                 value={releaseReason}
                 onChange={(event) => setReleaseReason(event.target.value)}
-                placeholder="원격 요청 종료 확인 사유 입력"
+                placeholder={t("providers.card.releaseReasonPlaceholder")}
                 maxLength={200}
               />
               <Button
@@ -682,7 +746,7 @@ export function ProviderCard({
                   void onReleaseSlot(item, slot, releaseReason).then(() => setReleaseReason(""))
                 }
               >
-                불명 슬롯 운영자 해제
+                {t("providers.card.releaseButton")}
               </Button>
             </div>
           )}

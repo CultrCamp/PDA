@@ -17,6 +17,7 @@ import type { SpeechDirectionCue } from "./speechSync.ts";
 import { useAvatarPreferences } from "./useAvatarPreferences";
 import type { CharacterBundle } from "./characters";
 import { resolveCharacterAvatarModel } from "./avatarPreferences";
+import { resolveCharacterDisplayName } from "./avatarModels";
 import {
   AVATAR_ZOOM_STEP,
   clampAvatarViewport,
@@ -29,13 +30,15 @@ import {
 } from "./avatarView";
 import type { StoredAvatarViewport } from "./avatarView";
 import { ResetViewIcon, ZoomInIcon, ZoomOutIcon } from "./ui/icons";
+import { useI18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 
-const ERROR_COPY: Record<AvatarErrorCode, string> = {
-  WEBGL_UNAVAILABLE: "이 브라우저에서는 아바타 화면을 표시할 수 없습니다. 텍스트 대화는 계속 사용할 수 있습니다.",
-  MANIFEST_INVALID: "아바타 모델 파일 형식을 확인할 수 없습니다.",
-  ASSET_LOAD_FAILED: "아바타 모델 파일을 불러오지 못했습니다.",
-  LICENSE_NOT_PERMITTED: "모델 경로 또는 라이선스·출처 정보가 올바르지 않아 아바타를 불러올 수 없습니다. 모델 경로와 라이선스·출처를 확인해 주세요.",
-  RENDER_FAILED: "아바타 화면을 그리는 중 오류가 발생했습니다.",
+const ERROR_COPY_KEYS: Record<AvatarErrorCode, MessageKey> = {
+  WEBGL_UNAVAILABLE: "avatar.error.webglUnavailable",
+  MANIFEST_INVALID: "avatar.error.manifestInvalid",
+  ASSET_LOAD_FAILED: "avatar.error.assetLoadFailed",
+  LICENSE_NOT_PERMITTED: "avatar.error.licenseNotPermitted",
+  RENDER_FAILED: "avatar.error.renderFailed",
 };
 
 function modelKey(model: AvatarModelSource): string {
@@ -88,6 +91,7 @@ export function AvatarStage({
   voiceAvailable = true,
   externalGaze = null,
 }: AvatarStageProps) {
+  const { t, locale } = useI18n();
   const { selectedModel: legacyModel, reducedMotion } = useAvatarPreferences();
   const selectedModel = useMemo(
     () => (character ? resolveCharacterAvatarModel(character) : legacyModel),
@@ -533,7 +537,9 @@ export function AvatarStage({
     updateStoredViewport(null);
   }
 
-  const errorText = avatarState.errorCode ? ERROR_COPY[avatarState.errorCode] : null;
+  const errorText = avatarState.errorCode
+    ? t(ERROR_COPY_KEYS[avatarState.errorCode])
+    : null;
   const appliedIntensity = reducedPlan
     ? effectiveExpressionIntensity(reducedPlan, expressionIntensity)
     : avatarState.expressionIntensity;
@@ -545,12 +551,23 @@ export function AvatarStage({
   const swapErrorCode = swapState.status === "error" ? swapState.code : undefined;
   const avatarErrorCode =
     swapErrorCode ?? (avatarState.status === "error" ? avatarState.errorCode ?? undefined : undefined);
-  const canvasLabel = `${personaName} 아바타 (${activeModelName})`;
+  const activeModelDisplayName = resolveCharacterDisplayName(activeModelName, {
+    modelId: activeModelId,
+    locale,
+  });
+  const selectedModelDisplayName = resolveCharacterDisplayName(
+    selectedModel.name,
+    { modelId: selectedModel.id, locale },
+  );
+  const canvasLabel = t("avatar.canvas.label", {
+    persona: personaName,
+    model: activeModelDisplayName,
+  });
 
   return (
     <section
       className="avatar-pane"
-      aria-label="캐릭터 아바타"
+      aria-label={t("avatar.stage.aria")}
       data-avatar-status={avatarState.status}
       data-avatar-model={activeModelId}
       data-avatar-pending-model={pendingModel}
@@ -594,7 +611,7 @@ export function AvatarStage({
 
           {avatarState.status === "loading" && (
             <div className="avatar-overlay" aria-live="polite">
-              <p>아바타 불러오는 중…</p>
+              <p>{t("avatar.loading")}</p>
             </div>
           )}
 
@@ -608,13 +625,15 @@ export function AvatarStage({
                 <img
                   className="avatar-fallback-portrait"
                   src={selectedModel.avatarUrl}
-                  alt={`${selectedModel.name} 대체 초상화`}
+                  alt={t("avatar.fallbackPortraitAlt", {
+                    name: selectedModelDisplayName,
+                  })}
                 />
               )}
-              <p className="avatar-error-title">아바타 초기화에 실패했습니다</p>
+              <p className="avatar-error-title">{t("avatar.error.title")}</p>
               <p className="avatar-error-detail">{errorText}</p>
               <button type="button" onClick={() => setReloadNonce((n) => n + 1)}>
-                아바타 다시 불러오기
+                {t("avatar.error.reload")}
               </button>
             </div>
           )}
@@ -637,7 +656,7 @@ export function AvatarStage({
                 pointerEvents: "none",
               }}
             >
-              전환 중
+              {t("avatar.swap.loading")}
             </div>
           )}
 
@@ -648,23 +667,23 @@ export function AvatarStage({
               data-error-code={swapState.code}
             >
               <span>
-                {ERROR_COPY[swapState.code] ?? "아바타를 전환하지 못했습니다."}
+                {t(ERROR_COPY_KEYS[swapState.code] ?? "avatar.swap.error")}
               </span>
               <button
                 type="button"
                 onClick={() => setSwapRetryNonce((n) => n + 1)}
               >
-                아바타 전환 다시 시도
+                {t("avatar.swap.retry")}
               </button>
             </div>
           )}
 
           {avatarState.status === "ready" && (
-            <div className="avatar-viewport-controls" role="group" aria-label="아바타 보기">
+            <div className="avatar-viewport-controls" role="group" aria-label={t("avatar.viewport.groupAria")}>
               <button
                 type="button"
                 className="avatar-viewport-control"
-                aria-label="아바타 축소"
+                aria-label={t("avatar.viewport.zoomOut")}
                 onClick={() => applyZoom(1 / AVATAR_ZOOM_STEP)}
               >
                 <ZoomOutIcon />
@@ -672,7 +691,7 @@ export function AvatarStage({
               <button
                 type="button"
                 className="avatar-viewport-control"
-                aria-label="아바타 확대"
+                aria-label={t("avatar.viewport.zoomIn")}
                 onClick={() => applyZoom(AVATAR_ZOOM_STEP)}
               >
                 <ZoomInIcon />
@@ -680,7 +699,7 @@ export function AvatarStage({
               <button
                 type="button"
                 className="avatar-viewport-control"
-                aria-label="아바타 위치 초기화"
+                aria-label={t("avatar.viewport.reset")}
                 onClick={resetViewport}
               >
                 <ResetViewIcon />

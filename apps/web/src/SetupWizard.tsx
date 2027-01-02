@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "./i18n/store.ts";
 import { navigateTo } from "./navigation";
 import { ProviderSettings } from "./ProviderSettings";
 import type { ProviderList } from "./providersApi";
@@ -7,6 +8,7 @@ import {
   ServerConnectionSection,
   useServerConnectionForm,
 } from "./ServerConnectionSection";
+import { ServerLocaleSection } from "./ServerLocaleSection";
 import {
   completeSetup,
   SetupRequestError,
@@ -20,17 +22,18 @@ type Props = {
 };
 
 export function SetupWizard({ status, onRefresh }: Props) {
+  const { t } = useI18n();
   if (status === undefined) {
-    return <p role="status">초기 설정 상태 확인 중</p>;
+    return <p role="status">{t("setup.wizard.checking")}</p>;
   }
   if (status === null) {
     return (
       <div className="setup-wizard">
         <p className="notice" role="alert">
-          초기 설정 상태를 확인할 수 없습니다.
+          {t("setup.wizard.loadError")}
         </p>
         <Button type="button" size="sm" hug onClick={() => void onRefresh()}>
-          다시 확인
+          {t("common.retry")}
         </Button>
       </div>
     );
@@ -39,11 +42,11 @@ export function SetupWizard({ status, onRefresh }: Props) {
     return (
       <div className="setup-wizard">
         <p role="status">
-          초기 설정이 완료되었습니다. 설치용 설정 파일({status.config_file})을 서버 배포
-          볼륨에 저장했습니다. 파일 내용과 비밀값은 표시하지 않습니다.
+          {t("setup.wizard.completed", { file: status.config_file })}
         </p>
+        <ServerLocaleSection />
         <Button type="button" size="sm" hug onClick={() => navigateTo("/app")}>
-          다음
+          {t("setup.next")}
         </Button>
       </div>
     );
@@ -58,6 +61,7 @@ function SetupWizardBody({
   status: SetupStatus;
   onRefresh: () => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [providerReady, setProviderReady] = useState(status.provider_ready);
   const [busy, setBusy] = useState(false);
   const [completeError, setCompleteError] = useState("");
@@ -84,7 +88,7 @@ function SetupWizardBody({
         setCompleteError(
           failure instanceof Error
             ? failure.message
-            : "초기 설정을 완료할 수 없습니다.",
+            : t("setup.completeError"),
         );
       }
     } finally {
@@ -106,36 +110,37 @@ function SetupWizardBody({
   return (
     <div className="setup-wizard">
       <p role="note">
-        일회용 토큰으로 등록한 소유자 세션에서 서버 연결 정보와 Provider를 설정한 뒤 설치용
-        YAML을 생성합니다. 이 마법사는 .env를 읽거나 쓰지 않습니다.
+        {t("setup.wizard.note")}
       </p>
+
+      <ServerLocaleSection />
 
       <ServerConnectionSection
         server={status.server}
-        title="서버 연결 정보"
+        title={t("setup.server.title")}
         form={connection}
         disabled={busy}
         summaryExtra={
           <>
-            <p>서버 주소: {status.server.origin}</p>
-            <p>시간대: {status.server.timezone}</p>
+            <p>{t("setup.server.address", { origin: status.server.origin })}</p>
+            <p>{t("setup.server.timezone", { timezone: status.server.timezone })}</p>
           </>
         }
       />
 
-      <section aria-label="Provider 설정">
-        <h2>Provider 설정</h2>
+      <section aria-label={t("setup.provider.title")}>
+        <h2>{t("setup.provider.title")}</h2>
         <ProviderSettings onListChange={handleProviderList} />
       </section>
 
-      <section aria-label="설치용 YAML 생성">
-        <h2>설치용 YAML 생성</h2>
+      <section aria-label={t("setup.yaml.title")}>
+        <h2>{t("setup.yaml.title")}</h2>
         <p role="note">
-          활성 Provider 중 하나 이상이 마지막 연결·모델 검사를 통과해야 완료할 수 있습니다.
+          {t("setup.yaml.note")}
         </p>
         {!providerReady && (
           <p role="status">
-            활성 Provider 중 하나 이상이 마지막 연결·모델 검사를 통과해야 합니다.
+            {t("setup.yaml.readyNote")}
           </p>
         )}
         {completeError && (
@@ -151,10 +156,10 @@ function SetupWizardBody({
           disabled={completeDisabled}
           onClick={() => void handleComplete()}
         >
-          설치용 YAML 생성
+          {t("setup.yaml.generate")}
         </Button>
         <Button type="button" size="sm" hug onClick={() => navigateTo("/app")}>
-          다음
+          {t("setup.next")}
         </Button>
       </section>
     </div>

@@ -1,3 +1,4 @@
+import { t } from "./i18n/store.ts";
 import { MailRequestError } from "./mailApi.ts";
 import type {
   MailAccountCreatePayload,
@@ -12,30 +13,66 @@ import type {
 export const MAIL_MODES: readonly MailAccountMode[] = ["smtp_imap", "smtp", "imap"];
 
 export const MAIL_MODE_LABELS: Record<MailAccountMode, string> = {
-  smtp_imap: "SMTP+IMAP",
-  smtp: "SMTP만",
-  imap: "IMAP만",
+  get smtp_imap() {
+    return t("integrations.mail.mode.smtpImap");
+  },
+  get smtp() {
+    return t("integrations.mail.mode.smtp");
+  },
+  get imap() {
+    return t("integrations.mail.mode.imap");
+  },
 };
 
 export const DEFAULT_SMTP_PORT = 587;
 export const DEFAULT_IMAP_PORT = 993;
 
 export const MAIL_ERROR_LABELS: Record<string, string> = {
-  mail_account_label_conflict: "같은 이름의 메일 계정이 이미 있습니다.",
-  not_found: "요청한 메일 계정을 찾을 수 없습니다.",
-  storage_unavailable: "메일 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-  invalid_request: "입력값을 확인해 주세요.",
-  auth_required: "로그인이 필요합니다. 다시 로그인해 주세요.",
-  origin_denied: "이 페이지에서 요청을 보낼 수 없습니다.",
-  step_up_required: "본인 확인이 필요합니다. Passkey로 다시 확인해 주세요.",
-  mail_policy_read_not_allowed: "이 계정은 읽기가 꺼져 있어 조회·검색·읽음 처리를 할 수 없습니다.",
-  mail_policy_write_not_allowed: "이 계정은 쓰기가 꺼져 있어 발송할 수 없습니다.",
-  mail_policy_operation_not_allowed: "이 작업은 메일 정책상 허용되지 않습니다.",
-  mail_account_mode_not_supported: "계정 모드에서 지원하지 않는 작업입니다.",
-  mail_account_disabled: "비활성화된 메일 계정입니다.",
-  mail_recipient_not_allowed: "수신자가 메일 화이트리스트에 없어 발송할 수 없습니다.",
-  mail_allowlist_empty: "수신자 화이트리스트가 비어 있어 발송할 수 없습니다.",
-  mail_credentials_missing: "메일 자격 증명이 저장되지 않았습니다. 사용자 이름과 비밀번호를 입력해 주세요.",
+  get mail_account_label_conflict() {
+    return t("integrations.mail.error.labelConflict");
+  },
+  get not_found() {
+    return t("integrations.mail.error.notFound");
+  },
+  get storage_unavailable() {
+    return t("integrations.mail.error.storageUnavailable");
+  },
+  get invalid_request() {
+    return t("integrations.errorCode.invalidRequest");
+  },
+  get auth_required() {
+    return t("integrations.mail.error.authRequired");
+  },
+  get origin_denied() {
+    return t("integrations.mail.error.originDenied");
+  },
+  get step_up_required() {
+    return t("auth.device.stepUp");
+  },
+  get mail_policy_read_not_allowed() {
+    return t("integrations.mail.error.policyReadNotAllowed");
+  },
+  get mail_policy_write_not_allowed() {
+    return t("integrations.mail.error.policyWriteNotAllowed");
+  },
+  get mail_policy_operation_not_allowed() {
+    return t("integrations.mail.error.policyOperationNotAllowed");
+  },
+  get mail_account_mode_not_supported() {
+    return t("integrations.mail.error.modeNotSupported");
+  },
+  get mail_account_disabled() {
+    return t("integrations.mail.error.accountDisabled");
+  },
+  get mail_recipient_not_allowed() {
+    return t("integrations.mail.error.recipientNotAllowed");
+  },
+  get mail_allowlist_empty() {
+    return t("integrations.mail.error.allowlistEmpty");
+  },
+  get mail_credentials_missing() {
+    return t("integrations.mail.error.credentialsMissing");
+  },
 };
 
 export type MailAccountFormState = {
@@ -106,8 +143,10 @@ function parsePort(raw: string): number | null {
 }
 
 function portError(raw: string): string | null {
-  if (raw.trim() === "") return "포트를 입력해 주세요.";
-  return parsePort(raw) === null ? "포트는 1~65535 범위의 정수여야 합니다." : null;
+  if (raw.trim() === "") return t("integrations.mail.validation.portRequired");
+  return parsePort(raw) === null
+    ? t("integrations.mail.validation.portRange")
+    : null;
 }
 
 function trimmedOrUndefined(value: string): string | undefined {
@@ -126,20 +165,20 @@ export function validateMailAccountForm(
   const errors: MailAccountFormErrors = {};
   const label = form.label.trim();
   if (label === "") {
-    errors.label = "이름을 입력해 주세요.";
+    errors.label = t("integrations.mail.validation.labelRequired");
   } else if (label.length > 64) {
-    errors.label = "이름은 64자 이하로 입력해 주세요.";
+    errors.label = t("integrations.mail.validation.labelTooLong");
   }
   if (modeIncludesSmtp(form.mode)) {
     if (form.smtpHost.trim() === "") {
-      errors.smtpHost = "호스트를 입력해 주세요.";
+      errors.smtpHost = t("integrations.mail.validation.hostRequired");
     }
     const smtpPortError = portError(form.smtpPort);
     if (smtpPortError !== null) errors.smtpPort = smtpPortError;
   }
   if (modeIncludesImap(form.mode)) {
     if (form.imapHost.trim() === "") {
-      errors.imapHost = "호스트를 입력해 주세요.";
+      errors.imapHost = t("integrations.mail.validation.hostRequired");
     }
     const imapPortError = portError(form.imapPort);
     if (imapPortError !== null) errors.imapPort = imapPortError;
@@ -270,16 +309,18 @@ function errorDetails(error: unknown): { code: string; status: number } | null {
 
 export function mailErrorMessage(error: unknown): string {
   const details = errorDetails(error);
-  if (details === null) return "메일 요청을 처리할 수 없습니다.";
+  if (details === null) return t("integrations.mail.error.requestFailed");
   const mapped = MAIL_ERROR_LABELS[details.code];
   if (mapped !== undefined) return mapped;
-  if (details.status === 401) return "로그인이 필요합니다. 다시 로그인해 주세요.";
-  if (details.status === 403) return "이 작업을 수행할 권한이 없습니다.";
-  if (details.status === 404) return "요청한 메일 계정을 찾을 수 없습니다.";
-  if (details.status === 409) return "같은 이름의 메일 계정이 이미 있습니다.";
-  if (details.status === 422) return "입력값을 확인해 주세요.";
-  if (details.status === 503) return "메일 저장소에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.";
-  return "메일 요청을 처리할 수 없습니다.";
+  if (details.status === 401) return t("integrations.mail.error.authRequired");
+  if (details.status === 403) return t("integrations.mail.error.forbidden");
+  if (details.status === 404) return t("integrations.mail.error.notFound");
+  if (details.status === 409) return t("integrations.mail.error.labelConflict");
+  if (details.status === 422) return t("integrations.errorCode.invalidRequest");
+  if (details.status === 503) {
+    return t("integrations.mail.error.storageUnavailable");
+  }
+  return t("integrations.mail.error.requestFailed");
 }
 
 export function classifyMailLoadFailure(error: unknown, hasData: boolean): MailLoadState {

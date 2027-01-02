@@ -143,7 +143,10 @@ class SmtpNotificationProvider:
         message = EmailMessage()
         message["From"] = sender
         message["To"] = recipient
-        message["Subject"] = f"[PDA] {event.severity} 알림"
+        subject = getattr(event, "email_subject", None)
+        if not isinstance(subject, str) or not subject:
+            subject = f"[PDA] {event.severity} 알림"
+        message["Subject"] = subject
         message["Date"] = format_datetime(created_at)
         message["Message-ID"] = f"<{event.notification_id}@pda.notifications.local>"
         message["X-PDA-Notification-Id"] = str(event.notification_id)

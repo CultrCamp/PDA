@@ -1,5 +1,6 @@
 import { chatRequest, ChatRequestError } from "./chat.ts";
 import { readPushSupport, urlBase64ToUint8Array } from "./notificationPolicy.ts";
+import { t } from "./i18n/store.ts";
 import type {
   ChannelKind,
   ChannelTestStatus,
@@ -295,16 +296,16 @@ export async function subscribeForWebPush(
     throw new Error(support.reason);
   }
   if (!registration) {
-    throw new Error("Service Worker가 등록되지 않아 Web Push를 구독할 수 없습니다.");
+    throw new Error(t("push.error.serviceWorker"));
   }
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error("알림 권한이 허용되지 않았습니다. 인박스에서 알림을 확인할 수 있습니다.");
+    throw new Error(t("push.error.permissionDenied"));
   }
   const controller = new AbortController();
   const vapid = await readVapid(controller.signal);
   if (!vapid.configured || !vapid.public_key) {
-    throw new Error("서버에 VAPID 키가 설정되지 않아 Web Push를 구독할 수 없습니다.");
+    throw new Error(t("push.error.vapidMissing"));
   }
   const existing = await registration.pushManager.getSubscription();
   const subscription =
@@ -316,7 +317,7 @@ export async function subscribeForWebPush(
   const json = subscription.toJSON();
   const keys = json.keys ?? {};
   if (!json.endpoint || !keys.p256dh || !keys.auth) {
-    throw new Error("브라우저가 Push 구독 정보를 제공하지 않았습니다.");
+    throw new Error(t("push.error.noSubscription"));
   }
   return subscribePush({
     device_id: deviceId,
@@ -329,5 +330,5 @@ export async function subscribeForWebPush(
 export function describeError(reason: unknown): string {
   if (reason instanceof ChatRequestError) return `${reason.code}: ${reason.message}`;
   if (reason instanceof Error) return reason.message;
-  return "알림 정보를 불러오지 못했습니다.";
+  return t("notifications.error.loadFallback");
 }

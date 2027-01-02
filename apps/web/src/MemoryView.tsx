@@ -10,6 +10,9 @@ import {
 } from "./chat";
 import type { EphemeralStatus, RetentionSetting } from "./chat";
 import { useKnowledgeCharacter } from "./KnowledgeView";
+import { useI18n } from "./i18n/store.ts";
+import type { I18n } from "./i18n/store.ts";
+import type { MessageKey } from "./i18n/catalogs/ko.ts";
 import { useDisplayTimezone } from "./ServerTimezoneContext";
 import { formatDateTimeInZone } from "./serverTimezoneFormat";
 import { Button } from "./ui/primitives";
@@ -76,10 +79,42 @@ const TYPES = ["short_term", "episodic", "semantic", "procedural", "relational",
 const AREAS = ["personal", "knowledge", "infrastructure", "external", "self"];
 const FACT_KINDS = ["explicit", "inferred", "verified_external"];
 
-function errorText(reason: unknown): string {
+type Translate = I18n["t"];
+
+const layerLabelKeys: Record<string, MessageKey> = {
+  core: "memory.layer.core", working: "memory.layer.working", recent: "memory.layer.recent",
+  long_term: "memory.layer.long_term", archive: "memory.layer.archive",
+};
+const typeLabelKeys: Record<string, MessageKey> = {
+  short_term: "memory.type.short_term", episodic: "memory.type.episodic", semantic: "memory.type.semantic",
+  procedural: "memory.type.procedural", relational: "memory.type.relational", self: "memory.type.self",
+};
+const areaLabelKeys: Record<string, MessageKey> = {
+  personal: "memory.area.personal", knowledge: "memory.area.knowledge", infrastructure: "memory.area.infrastructure",
+  external: "memory.area.external", self: "memory.area.self",
+};
+const factKindLabelKeys: Record<string, MessageKey> = {
+  explicit: "memory.factKind.explicit", inferred: "memory.factKind.inferred",
+  verified_external: "memory.factKind.verified_external",
+};
+const statusLabelKeys: Record<string, MessageKey> = {
+  active: "memory.status.active", pending_review: "memory.status.pending_review",
+  archived: "memory.status.archived", merged: "memory.status.merged", deleted: "memory.status.deleted",
+};
+const sourceKindLabelKeys: Record<string, MessageKey> = {
+  conversation: "memory.sourceKind.conversation", document: "memory.sourceKind.document",
+  external: "memory.sourceKind.external", manual: "memory.sourceKind.manual", system: "memory.sourceKind.system",
+};
+
+function localizedLabel(t: Translate, keys: Record<string, MessageKey>, value: string): string {
+  const key = keys[value];
+  return key ? t(key) : value;
+}
+
+function errorText(reason: unknown, t: Translate): string {
   return reason instanceof ChatRequestError
     ? `${reason.code}: ${reason.message}`
-    : "기억을 불러오지 못했습니다.";
+    : t("memory.error.loadFallback");
 }
 
 export type MemoryPanelScope =
@@ -92,24 +127,26 @@ type MemoryScopeConfig = {
   params: Record<string, string>;
 };
 
-function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConfig {
+function memoryScopeConfig(scope: MemoryPanelScope | undefined, t: Translate): MemoryScopeConfig {
   if (scope?.kind === "character") {
     return {
-      heading: `캐릭터 기억${scope.characterName ? ` · ${scope.characterName}` : ""}`,
-      description: "이 캐릭터의 경험·감정·관계·자기 기억만 조회합니다. 공통 기억과 다른 캐릭터의 기억은 보이지 않습니다.",
+      heading: scope.characterName
+        ? t("memory.scope.characterHeadingWithName", { name: scope.characterName })
+        : t("memory.scope.characterHeading"),
+      description: t("memory.scope.characterDescription"),
       params: { character_id: scope.characterId },
     };
   }
   if (scope?.kind === "shared") {
     return {
-      heading: "공통 기억",
-      description: "모든 캐릭터가 공유하는 사용자 정보·업무·지식 기억만 조회합니다.",
+      heading: t("memory.scope.sharedHeading"),
+      description: t("memory.scope.sharedDescription"),
       params: { scope: "owner_shared", include_shared: "true" },
     };
   }
   return {
-    heading: "기억",
-    description: "공유 기억과 현재 활성 캐릭터의 기억만 조회합니다. 다른 캐릭터의 기억은 기본적으로 보이지 않습니다.",
+    heading: t("memory.scope.allHeading"),
+    description: t("memory.scope.allDescription"),
     params: {},
   };
 }
@@ -121,6 +158,7 @@ function memoryScopeConfig(scope: MemoryPanelScope | undefined): MemoryScopeConf
  * - legacy (no scope prop): current behavior (shared + active character).
  */
 function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
+  const { t } = useI18n();
   const timeZone = useDisplayTimezone();
   const [items, setItems] = useState<MemoryRecord[]>([]);
   const [query, setQuery] = useState("");
@@ -139,25 +177,25 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const config = memoryScopeConfig(scope);
+  const config = memoryScopeConfig(scope, t);
   function scopedPath(path: string, extra: Record<string, string> = {}) {
     const params = new URLSearchParams({ ...config.params, ...extra });
     return params.size ? `${path}?${params}` : path;
   }
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams({ limit: "50", ...memoryScopeConfig(scope).params });
+    const params = new URLSearchParams({ limit: "50", ...memoryScopeConfig(scope, t).params });
     if (query.trim()) params.set("query", query.trim());
     if (layer) params.set("layer", layer);
     if (type) params.set("type", type);
     if (area) params.set("area", area);
     const page = await chatRequest<{ items: MemoryRecord[] }>(`/memories?${params.toString()}`);
     setItems(page.items);
-  }, [query, layer, type, area, scope]);
+  }, [query, layer, type, area, scope, t]);
 
   useEffect(() => {
-    void load().catch((reason) => setError(errorText(reason)));
-  }, [load]);
+    void load().catch((reason) => setError(errorText(reason, t)));
+  }, [load, t]);
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -167,7 +205,7 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
     try {
       await load();
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     } finally {
       setBusy(false);
     }
@@ -190,7 +228,7 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       setHistory(revisions.items);
       setLinks(linked.items);
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     }
   }
 
@@ -219,9 +257,9 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       });
       await select(updated);
       await load();
-      setFeedback("기억을 수정했습니다.");
+      setFeedback(t("memory.feedback.updated"));
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     } finally {
       setBusy(false);
     }
@@ -243,9 +281,9 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       });
       await select(updated);
       await load();
-      setFeedback(updated.pinned ? "기억을 고정했습니다." : "고정을 해제했습니다.");
+      setFeedback(updated.pinned ? t("memory.feedback.pinned") : t("memory.feedback.unpinned"));
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     } finally {
       setBusy(false);
     }
@@ -265,9 +303,9 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       setHistory([]);
       setLinks([]);
       await load();
-      setFeedback("기억을 삭제했습니다.");
+      setFeedback(t("memory.feedback.deleted"));
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     } finally {
       setBusy(false);
     }
@@ -285,9 +323,9 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       anchor.download = `pda-memories-${data.exported_at.slice(0, 10)}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setFeedback("기억을 JSON으로 내보냈습니다.");
+      setFeedback(t("memory.feedback.exported"));
     } catch (reason) {
-      setError(errorText(reason));
+      setError(errorText(reason, t));
     } finally {
       setBusy(false);
     }
@@ -302,12 +340,12 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
       {error && <p role="alert">{error}</p>}
       {feedback && <p role="status">{feedback}</p>}
       <form className="memory-search" onSubmit={(event) => void search(event)}>
-        <label>검색<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-        <label>계층<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">전체</option>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label>유형<select value={type} onChange={(event) => setType(event.target.value)}><option value="">전체</option>{TYPES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label>영역<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">전체</option>{AREAS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <Button type="submit" variant="primary" size="sm" disabled={busy}>{busy ? "조회 중…" : "검색"}</Button>
-        <Button type="button" size="sm" disabled={busy} onClick={() => void exportAll()}>이 범위 JSON 내보내기</Button>
+        <label>{t("memory.search.label")}<input maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label>{t("memory.filter.layer")}<select value={layer} onChange={(event) => setLayer(event.target.value)}><option value="">{t("memory.filter.all")}</option>{LAYERS.map((value) => <option key={value} value={value}>{localizedLabel(t, layerLabelKeys, value)}</option>)}</select></label>
+        <label>{t("memory.filter.type")}<select value={type} onChange={(event) => setType(event.target.value)}><option value="">{t("memory.filter.all")}</option>{TYPES.map((value) => <option key={value} value={value}>{localizedLabel(t, typeLabelKeys, value)}</option>)}</select></label>
+        <label>{t("memory.filter.area")}<select value={area} onChange={(event) => setArea(event.target.value)}><option value="">{t("memory.filter.all")}</option>{AREAS.map((value) => <option key={value} value={value}>{localizedLabel(t, areaLabelKeys, value)}</option>)}</select></label>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>{busy ? t("memory.search.loading") : t("memory.search.submit")}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void exportAll()}>{t("memory.export.button")}</Button>
       </form>
       <ul className="memory-list">
         {items.map((item) => (
@@ -320,59 +358,59 @@ function MemoryPanelContent({ scope }: { scope?: MemoryPanelScope }) {
               disabled={busy}
               onClick={() => void select(item)}
             >
-              {item.pinned ? "📌 " : ""}{item.content} · {item.layer}/{item.type}/{item.area} · {item.scope_kind === "owner_shared" ? "공유" : "캐릭터"} · {item.fact_kind} · v{item.version}
+              {item.pinned ? "📌 " : ""}{item.content} · {localizedLabel(t, layerLabelKeys, item.layer)}/{localizedLabel(t, typeLabelKeys, item.type)}/{localizedLabel(t, areaLabelKeys, item.area)} · {item.scope_kind === "owner_shared" ? t("memory.scope.badge.shared") : t("memory.scope.badge.character")} · {localizedLabel(t, factKindLabelKeys, item.fact_kind)} · v{item.version}
             </Button>
           </li>
         ))}
-        {items.length === 0 && <li>조건에 맞는 기억이 없습니다.</li>}
+        {items.length === 0 && <li>{t("memory.list.empty")}</li>}
       </ul>
 
       {selected && (
-        <div className="memory-detail" aria-label="기억 상세">
-          <h4>기억 상세</h4>
+        <div className="memory-detail" aria-label={t("memory.detail.aria")}>
+          <h4>{t("memory.detail.title")}</h4>
           <dl className="character-meta">
-            <dt>범위</dt><dd>{selected.scope_kind === "owner_shared" ? "공유" : `캐릭터 ${selected.character_id}`}</dd>
-            <dt>분류</dt><dd>{selected.layer} / {selected.type} / {selected.area} / {selected.fact_kind}</dd>
-            <dt>중요도·신뢰도</dt><dd>{selected.importance} · {selected.confidence}</dd>
-            <dt>상태</dt><dd>{selected.status}{selected.pinned ? " · 고정" : ""} · v{selected.version}</dd>
-            <dt>출처</dt><dd><ul aria-label="기억 출처">
+            <dt>{t("memory.detail.scope")}</dt><dd>{selected.scope_kind === "owner_shared" ? t("memory.scope.badge.shared") : t("memory.detail.characterScope", { id: selected.character_id ?? "" })}</dd>
+            <dt>{t("memory.detail.classification")}</dt><dd>{localizedLabel(t, layerLabelKeys, selected.layer)} / {localizedLabel(t, typeLabelKeys, selected.type)} / {localizedLabel(t, areaLabelKeys, selected.area)} / {localizedLabel(t, factKindLabelKeys, selected.fact_kind)}</dd>
+            <dt>{t("memory.detail.importanceConfidence")}</dt><dd>{selected.importance} · {selected.confidence}</dd>
+            <dt>{t("memory.detail.status")}</dt><dd>{localizedLabel(t, statusLabelKeys, selected.status)}{selected.pinned ? ` · ${t("memory.detail.pinned")}` : ""} · v{selected.version}</dd>
+            <dt>{t("memory.detail.sources")}</dt><dd><ul aria-label={t("memory.detail.sourcesAria")}>
               {selected.sources.map((source, index) => (
                 <li key={index}>
-                  {source.source_kind}
-                  {source.source_character_id && ` · 캐릭터 ${source.source_character_id}`}
+                  {localizedLabel(t, sourceKindLabelKeys, source.source_kind)}
+                  {source.source_character_id && ` · ${t("memory.source.character", { id: source.source_character_id })}`}
                   {source.source_time && <> · <time dateTime={source.source_time}>{formatDateTimeInZone(source.source_time, timeZone)}</time></>}
-                  {source.source_deleted ? " · 원문 삭제됨" :
-                    source.source_kind === "conversation" && !source.conversation_id ? " · 원문 접근 제한" :
+                  {source.source_deleted ? ` · ${t("memory.source.deleted")}` :
+                    source.source_kind === "conversation" && !source.conversation_id ? ` · ${t("memory.source.accessRestricted")}` :
                     source.citation_label ? ` · ${source.citation_label}` : ""}
                 </li>
               ))}
-              {selected.sources.length === 0 && <li>없음</li>}
+              {selected.sources.length === 0 && <li>{t("memory.detail.none")}</li>}
             </ul></dd>
           </dl>
           <form className="character-create-form" onSubmit={(event) => void save(event)}>
-            <label>내용<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
-            <label>계층<select value={editLayer} onChange={(event) => setEditLayer(event.target.value)}>{LAYERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-            <label>사실 종류<select value={factKind} onChange={(event) => setFactKind(event.target.value)}>{FACT_KINDS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-            <label>중요도<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
-            <label>신뢰도<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
+            <label>{t("memory.edit.content")}<textarea rows={4} maxLength={4000} value={content} onChange={(event) => setContent(event.target.value)} /></label>
+            <label>{t("memory.edit.layer")}<select value={editLayer} onChange={(event) => setEditLayer(event.target.value)}>{LAYERS.map((value) => <option key={value} value={value}>{localizedLabel(t, layerLabelKeys, value)}</option>)}</select></label>
+            <label>{t("memory.edit.factKind")}<select value={factKind} onChange={(event) => setFactKind(event.target.value)}>{FACT_KINDS.map((value) => <option key={value} value={value}>{localizedLabel(t, factKindLabelKeys, value)}</option>)}</select></label>
+            <label>{t("memory.edit.importance")}<input type="number" min={0} max={1} step={0.05} value={importance} onChange={(event) => setImportance(Number(event.target.value))} /></label>
+            <label>{t("memory.edit.confidence")}<input type="number" min={0} max={1} step={0.05} value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
             <div className="character-motion-row">
-              <Button type="submit" variant="primary" size="sm" disabled={busy}>기억 저장</Button>
-              <Button type="button" size="sm" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? "고정 해제" : "고정"}</Button>
-              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>삭제</Button>
+              <Button type="submit" variant="primary" size="sm" disabled={busy}>{t("memory.edit.save")}</Button>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void togglePin()}>{selected.pinned ? t("memory.edit.unpin") : t("memory.edit.pin")}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>{t("memory.edit.delete")}</Button>
             </div>
           </form>
-          <h4>수정 이력</h4>
+          <h4>{t("memory.history.title")}</h4>
           <ul>
             {history.map((revision) => (
-              <li key={revision.id}><time dateTime={revision.created_at}>{formatDateTimeInZone(revision.created_at, timeZone)}</time> · {revision.actor} · {revision.fact_kind} · {revision.reason || "사유 없음"} · {revision.content}</li>
+              <li key={revision.id}><time dateTime={revision.created_at}>{formatDateTimeInZone(revision.created_at, timeZone)}</time> · {revision.actor} · {localizedLabel(t, factKindLabelKeys, revision.fact_kind)} · {revision.reason || t("memory.history.noReason")} · {revision.content}</li>
             ))}
           </ul>
-          <h4>링크</h4>
+          <h4>{t("memory.links.title")}</h4>
           <ul>
             {links.map((link) => (
               <li key={link.id}>{link.kind} · {link.from_memory_id} → {link.to_memory_id}</li>
             ))}
-            {links.length === 0 && <li>연결된 기억이 없습니다.</li>}
+            {links.length === 0 && <li>{t("memory.links.empty")}</li>}
           </ul>
         </div>
       )}
@@ -386,6 +424,7 @@ export function MemoryPanel({ scope }: { scope?: MemoryPanelScope }) {
 }
 
 export function RetentionSettings() {
+  const { t } = useI18n();
   const [retention, setRetention] = useState<RetentionSetting | null>(null);
   const [retentionDays, setRetentionDays] = useState(30);
   const [archiveDays, setArchiveDays] = useState("");
@@ -405,7 +444,7 @@ export function RetentionSettings() {
         setArchiveDays(setting.archive_days === null ? "" : String(setting.archive_days));
       })
       .catch((reason) => {
-        if (!controller.signal.aborted) setRetentionError(errorText(reason));
+        if (!controller.signal.aborted) setRetentionError(errorText(reason, t));
       });
     void readEphemeralStatus(controller.signal)
       .then((status) => {
@@ -430,9 +469,9 @@ export function RetentionSettings() {
       setRetention(saved);
       setRetentionDays(saved.retention_days);
       setArchiveDays(saved.archive_days === null ? "" : String(saved.archive_days));
-      setRetentionFeedback("보존 설정을 저장했습니다. 다음 원문부터 적용되며 기존 원문 만료 시각도 다시 계산합니다.");
+      setRetentionFeedback(t("memory.retention.saved"));
     } catch (reason) {
-      setRetentionError(errorText(reason));
+      setRetentionError(errorText(reason, t));
     } finally {
       setRetentionBusy(false);
     }
@@ -444,7 +483,7 @@ export function RetentionSettings() {
     try {
       setEphemeral(await setEphemeralRecall(recall));
     } catch (reason) {
-      setRetentionError(errorText(reason));
+      setRetentionError(errorText(reason, t));
     } finally {
       setEphemeralBusy(false);
     }
@@ -452,18 +491,15 @@ export function RetentionSettings() {
 
   return (
     <>
-      <section className="provider-section" aria-label="원문 보존 기간">
-        <h2>원문 보존 기간</h2>
-        <p>
-          대화 원문은 선택한 기간이 지나면 삭제되고, 추출된 기억은 별도로 보존됩니다.
-          원문이 만료되면 기억의 출처는 비식별 포인터와 시각만 남습니다.
-        </p>
+      <section className="provider-section" aria-label={t("memory.retention.aria")}>
+        <h2>{t("memory.retention.title")}</h2>
+        <p>{t("memory.retention.description")}</p>
         {retentionError && <p role="alert">{retentionError}</p>}
         {retentionFeedback && <p role="status">{retentionFeedback}</p>}
         {retention && (
           <form className="character-create-form" onSubmit={(event) => void submitRetention(event)}>
             <label>
-              원문 보존 기간(일)
+              {t("memory.retention.retentionDays")}
               <input
                 type="number"
                 min={1}
@@ -473,7 +509,7 @@ export function RetentionSettings() {
               />
             </label>
             <label>
-              대화 아카이브 기간(일, 비우면 자동 아카이브 안 함)
+              {t("memory.retention.archiveDays")}
               <input
                 type="number"
                 min={1}
@@ -482,9 +518,9 @@ export function RetentionSettings() {
                 onChange={(event) => setArchiveDays(event.target.value)}
               />
             </label>
-            <Button type="submit" variant="primary" size="sm" hug disabled={retentionBusy}>{retentionBusy ? "저장 중…" : "보존 설정 저장"}</Button>
+            <Button type="submit" variant="primary" size="sm" hug disabled={retentionBusy}>{retentionBusy ? t("memory.retention.saving") : t("memory.retention.save")}</Button>
             <p>
-              제어 가능한 삭제 범위: {retention.controllable_deletion_scope.join(", ")} (v{retention.version})
+              {t("memory.retention.deletionScope", { scope: retention.controllable_deletion_scope.join(", "), version: retention.version })}
             </p>
             <p>{retention.external_retention_note}</p>
             <p>{retention.backup_delay_note}</p>
@@ -492,12 +528,9 @@ export function RetentionSettings() {
         )}
       </section>
 
-      <section className="provider-section" aria-label="임시 모드 설정">
-        <h2>임시 대화 설정</h2>
-        <p>
-          임시 대화는 저장·학습하지 않으며 재시작하면 복구되지 않습니다. 임시 모드에서도
-          기존 기억 조회 여부를 선택할 수 있습니다.
-        </p>
+      <section className="provider-section" aria-label={t("memory.ephemeral.aria")}>
+        <h2>{t("memory.ephemeral.title")}</h2>
+        <p>{t("memory.ephemeral.description")}</p>
         {ephemeral?.active ? (
           <label className="ephemeral-recall">
             <input
@@ -506,10 +539,10 @@ export function RetentionSettings() {
               disabled={ephemeralBusy}
               onChange={(event) => void toggleRecall(event.target.checked)}
             />
-            임시 대화에서 기존 기억 조회
+            {t("memory.ephemeral.recall")}
           </label>
         ) : (
-          <p>현재 임시 대화가 아닙니다.</p>
+          <p>{t("memory.ephemeral.inactive")}</p>
         )}
       </section>
     </>
@@ -517,13 +550,14 @@ export function RetentionSettings() {
 }
 
 export function MemoryView() {
+  const { t } = useI18n();
   const context = useKnowledgeCharacter(true);
   return (
     <div className="memory-view">
       <RetentionSettings />
-      <section className="provider-section" aria-label="기억 검색">
-        <h2>기억</h2>
-        {!context ? <p role="status">활성 캐릭터를 확인하는 중입니다.</p> :
+      <section className="provider-section" aria-label={t("memory.view.searchAria")}>
+        <h2>{t("memory.view.title")}</h2>
+        {!context ? <p role="status">{t("memory.view.loadingCharacter")}</p> :
           context.error ? <p role="alert">{context.error.message}</p> :
           <MemoryPanel key={context.id ?? "shared"} />}
       </section>

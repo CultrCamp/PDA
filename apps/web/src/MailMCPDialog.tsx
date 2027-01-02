@@ -18,6 +18,7 @@ import type {
 import { createMailMCP, updateMailMCP } from "./mailApi.ts";
 import type { MailAccountItem } from "./mailApi.ts";
 import type { IntegrationItem } from "./integrations.ts";
+import { useI18n } from "./i18n/store.ts";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 import { Button } from "./ui/primitives";
 
@@ -57,8 +58,11 @@ export function MailMCPDialog({
   onSaved,
   onDiscoveryFailure,
 }: MailMCPDialogProps) {
+  const { t } = useI18n();
   const isEdit = editing !== null;
-  const title = isEdit ? "메일 MCP 수정" : "메일 MCP 추가";
+  const title = isEdit
+    ? t("integrations.mailMcp.editTitle")
+    : t("integrations.mailMcp.addTitle");
   const [form, setForm] = useState<MailMCPFormState>(() =>
     createInitialMailMCPForm(existingIntegrations, editing),
   );
@@ -153,7 +157,7 @@ export function MailMCPDialog({
             className="chip"
             onClick={onClose}
           >
-            취소
+            {t("history.cancel")}
           </Button>
         </div>
         {displayedError && (
@@ -163,7 +167,7 @@ export function MailMCPDialog({
         )}
         <form onSubmit={(event) => void handleSubmit(event)} className="provider-form">
           <div className="settings-field-row">
-            <label htmlFor={FIELD_IDS.label}>이름</label>
+            <label htmlFor={FIELD_IDS.label}>{t("integrations.create.label")}</label>
             <input
               id={FIELD_IDS.label}
               value={form.label}
@@ -190,7 +194,7 @@ export function MailMCPDialog({
             )}
           </div>
           <div className="settings-field-row">
-            <span id="mail-mcp-scope-label">계정 범위</span>
+            <span id="mail-mcp-scope-label">{t("integrations.mailMcp.scopeLabel")}</span>
             <div
               className="provider-checkboxes"
               role="radiogroup"
@@ -205,7 +209,7 @@ export function MailMCPDialog({
                   checked={form.scopeMode === "all"}
                   onChange={() => setScope("all")}
                 />
-                <span>모든 메일 계정</span>
+                <span>{t("integrations.mailMcp.scopeAll")}</span>
               </label>
               <label className="settings-check-row" htmlFor={FIELD_IDS.scopeSelected}>
                 <input
@@ -220,15 +224,15 @@ export function MailMCPDialog({
                     fieldErrors.accountIds ? "mail-mcp-accounts-error" : undefined
                   }
                 />
-                <span>특정 메일 계정 선택</span>
+                <span>{t("integrations.mailMcp.scopeSelected")}</span>
               </label>
             </div>
           </div>
           {form.scopeMode === "selected" && (
             <div className="settings-field-row">
-              <span id="mail-mcp-accounts-label">메일 계정</span>
+              <span id="mail-mcp-accounts-label">{t("integrations.mailMcp.accountsLabel")}</span>
               {accounts.length === 0 ? (
-                <p className="provider-meta">등록된 메일 계정이 없습니다.</p>
+                <p className="provider-meta">{t("integrations.mailMcp.accountsEmpty")}</p>
               ) : (
                 <div
                   className="provider-checkboxes"
@@ -282,12 +286,16 @@ export function MailMCPDialog({
                   setForm((prev) => ({ ...prev, enabled }));
                 }}
               />
-              <span>활성</span>
+              <span>{t("integrations.create.enabled")}</span>
             </label>
           </div>
           <div className="provider-actions">
             <Button type="submit" variant="primary" size="sm" disabled={isBusy}>
-              {isBusy ? "저장 중" : isEdit ? "저장" : "추가"}
+              {isBusy
+                ? t("integrations.create.submitting")
+                : isEdit
+                  ? t("notifications.form.save")
+                  : t("integrations.mail.account.add")}
             </Button>
           </div>
         </form>

@@ -4,6 +4,7 @@ import type { OpsDiagnostics } from "./slotDiagnostics";
 import type { CharacterBundle } from "./characters";
 import { isChatEvent, isOwnerEvent } from "./events.ts";
 import type { ChatEvent, OwnerEvent } from "./events.ts";
+import { t } from "./i18n/store.ts";
 
 export type { ChatEvent, ChatEventEnvelope, OwnerEvent } from "./events.ts";
 
@@ -162,7 +163,7 @@ export async function chatRequest<T>(path: string, options?: RequestInit, timeou
     };
     throw new ChatRequestError(
       response.status,
-      error.message ?? "대화 서비스에 연결할 수 없습니다.",
+      error.message ?? t("chat.error.connect"),
       error.code ?? "request_error",
       typeof error.reason === "string" ? error.reason : null,
     );

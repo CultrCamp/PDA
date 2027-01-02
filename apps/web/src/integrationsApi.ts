@@ -1,4 +1,5 @@
 import { authenticatedFetch, csrfToken, passkey } from "./authApi.ts";
+import { t } from "./i18n/store.ts";
 import { IntegrationRequestError, integrationErrorMessage } from "./integrations";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 
@@ -41,7 +42,7 @@ async function integrationFailure(response: Response): Promise<{
   }
   return integrationErrorMessage(
     payload,
-    "MCP 통합 요청을 처리할 수 없습니다.",
+    t("integrations.error.requestFailed"),
   );
 }
 

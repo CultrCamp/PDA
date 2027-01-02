@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { t } from "./i18n/store.ts";
 
 export interface CommandAction {
   readonly busy: boolean;
@@ -25,7 +26,7 @@ export function useCommandAction(after: () => Promise<void> | void): CommandActi
       await afterRef.current();
     } catch (failure) {
       setError(
-        failure instanceof Error ? failure.message : "요청을 처리할 수 없습니다.",
+        failure instanceof Error ? failure.message : t("chat.error.requestFailed"),
       );
     } finally {
       await afterRef.current();

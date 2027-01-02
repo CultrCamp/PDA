@@ -1,4 +1,5 @@
 import { authenticatedFetch, csrfToken, passkey } from "./authApi.ts";
+import { t } from "./i18n/store.ts";
 import { expireSession, isSessionExpiredStatus } from "./sessionExpiry.ts";
 import type { IntegrationItem } from "./integrations.ts";
 
@@ -120,7 +121,7 @@ async function mailFailure(response: Response): Promise<{ code: string; message:
   const message =
     typeof body.message === "string" && body.message
       ? body.message
-      : "메일 요청을 처리할 수 없습니다.";
+      : t("integrations.mail.error.requestFailed");
   return { code, message };
 }
 

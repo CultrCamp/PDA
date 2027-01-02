@@ -5,6 +5,7 @@ import {
   registerAppServiceWorker,
 } from "./pwa";
 import type { BeforeInstallPromptEvent } from "./pwa";
+import { t } from "./i18n/store.ts";
 
 export interface PwaPanelOptions {
   /** Called when the browser goes back online (after setting online=true). */
@@ -46,7 +47,7 @@ export function usePwaPanel({ onOnline, onOffline }: PwaPanelOptions) {
     };
     const onAppInstalled = () => {
       setInstallPrompt(null);
-      setInstallFeedback("PWA가 이 기기에 설치되었습니다.");
+      setInstallFeedback(t("pwa.install.installedFeedback"));
     };
 
     window.addEventListener("online", handleOnline);
@@ -81,12 +82,12 @@ export function usePwaPanel({ onOnline, onOffline }: PwaPanelOptions) {
       const choice = await installPrompt.userChoice;
       setInstallFeedback(
         choice.outcome === "accepted"
-          ? "앱 설치를 진행하고 있습니다."
-          : "앱 설치가 취소되었습니다. 언제든 다시 설치할 수 있습니다.",
+          ? t("pwa.install.inProgress")
+          : t("pwa.install.cancelled"),
       );
       if (choice.outcome === "accepted") setInstallPrompt(null);
     } catch {
-      setInstallFeedback("설치 프롬프트를 열 수 없습니다.");
+      setInstallFeedback(t("pwa.install.promptError"));
     } finally {
       setInstalling(false);
     }
